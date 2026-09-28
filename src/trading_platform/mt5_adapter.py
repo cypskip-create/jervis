@@ -234,7 +234,12 @@ class MT5DemoAdapter:
         return tuple(observed)
 
     def place_demo_market_order(
-        self, proposal: TradeProposal, broker_symbol: str, volume: Decimal
+        self,
+        proposal: TradeProposal,
+        broker_symbol: str,
+        volume: Decimal,
+        *,
+        maximum_loss_cash: Decimal | None = None,
     ) -> Any:
         """Send a market order only after demo/account/fresh-quote checks.
 
@@ -277,6 +282,32 @@ class MT5DemoAdapter:
         now = datetime.now(UTC)
         if proposal.expires_at <= now or proposal.generated_at > now:
             raise MT5AdapterError("proposal is expired or has a future generation time")
+        executable = Decimal(str(quote.ask if is_buy else quote.bid))
+        stop = proposal.stop_loss
+        target = proposal.take_profit
+        if not ((stop < executable < target) if is_buy else (target < executable < stop)):
+            raise MT5AdapterError("current quote has crossed the proposal stop or target")
+        digits = int(getattr(symbol, "digits", 5))
+        if maximum_loss_cash is not None:
+            tick_size = Decimal(str(getattr(symbol, "trade_tick_size", 0)))
+            tick_value = Decimal(str(getattr(symbol, "trade_tick_value", 0)))
+            if tick_size <= 0 or tick_value <= 0:
+                raise MT5AdapterError("broker tick size or value is invalid")
+            modeled_risk = (
+                (abs(executable - stop) / tick_size) + Decimal("2")
+            ) * tick_value * volume
+            if not maximum_loss_cash.is_finite() or maximum_loss_cash <= 0:
+                raise MT5AdapterError("approved maximum loss must be finite and positive")
+            if modeled_risk > maximum_loss_cash:
+                raise MT5AdapterError("current quote would exceed the risk-approved loss amount")
+            point = Decimal(str(getattr(symbol, "point", 0)))
+            stops_level = Decimal(str(getattr(symbol, "trade_stops_level", 0)))
+            if point <= 0:
+                raise MT5AdapterError("broker price point is invalid")
+            if stops_level > 0 and min(abs(executable - stop), abs(target - executable)) < (
+                point * stops_level
+            ):
+                raise MT5AdapterError("proposal stop or target violates broker minimum distance")
         client_tag = "J" + hashlib.sha256(proposal.signal_id.encode()).hexdigest()[:10]
         positions = terminal.positions_get()
         orders = terminal.orders_get()
@@ -304,8 +335,8 @@ class MT5DemoAdapter:
             "volume": float(volume),
             "type": order_type,
             "price": quote.ask if is_buy else quote.bid,
-            "sl": float(proposal.stop_loss),
-            "tp": float(proposal.take_profit),
+            "sl": round(float(proposal.stop_loss), digits),
+            "tp": round(float(proposal.take_profit), digits),
             "deviation": self.config.deviation_points,
             "type_time": terminal.ORDER_TIME_GTC,
             "type_filling": filling,

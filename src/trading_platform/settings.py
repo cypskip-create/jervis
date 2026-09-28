@@ -21,6 +21,8 @@ class Settings(BaseModel):
     mode: ExecutionMode = "paper"
     database_url: str = "sqlite:///./dev.sqlite3"
     global_enabled: bool = False
+    demo_auto_trade: bool = False
+    maximum_gold_spread: float = Field(default=0.75, gt=0, le=10)
     risk_per_trade_fraction: float = Field(default=0.0025, gt=0, le=0.01)
     max_daily_loss_fraction: float = Field(default=0.01, gt=0, le=0.05)
     max_weekly_loss_fraction: float = Field(default=0.02, gt=0, le=0.10)
@@ -42,6 +44,8 @@ class Settings(BaseModel):
             raise ValueError("live mode is not implemented and cannot be enabled")
         if self.global_enabled and self.mode == "backtest":
             raise ValueError("global_enabled cannot be true in backtest mode")
+        if self.demo_auto_trade and self.mode != "demo":
+            raise ValueError("demo_auto_trade requires demo mode")
         return self
 
 

@@ -17,6 +17,9 @@ build/
 *.sqlite3
 *.db
 demo-observer*.log
+logs/demo-runner*.log
+.mt5-jervis-demo/
+Jervis MT5 Demo Portable.lnk
 node_modules/
 coverage/
 .DS_Store

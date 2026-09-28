@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from math import isfinite
@@ -198,6 +198,7 @@ class BaseStrategy:
         target: float,
         reasons: tuple[str, ...],
     ) -> TradeProposal | None:
+        generated_at = datetime.now(UTC)
         try:
             proposal = TradeProposal(
                 signal_id=_signal_id(self.key, frame.symbol, frame.bar_index, direction),
@@ -210,8 +211,8 @@ class BaseStrategy:
                 entry=Decimal(str(entry)),
                 stop_loss=Decimal(str(stop)),
                 take_profit=Decimal(str(target)),
-                generated_at=frame.timestamp,
-                expires_at=frame.timestamp + timedelta(seconds=self.config.signal_ttl_seconds),
+                generated_at=generated_at,
+                expires_at=generated_at + timedelta(seconds=self.config.signal_ttl_seconds),
                 reasons=reasons,
             )
         except ValueError:

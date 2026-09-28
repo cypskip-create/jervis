@@ -3,6 +3,8 @@ app_name = "Quant MT5 Platform"
 mode = "paper"
 database_url = "sqlite:///./dev.sqlite3"
 global_enabled = false
+demo_auto_trade = false
+maximum_gold_spread = 0.75
 
 [risk]
 # Explicit null means unset. Do not enable autonomous execution until configured and tested.
