@@ -47,9 +47,17 @@ npm run dev
 
 The initial admin is created interactively; its password is stored as a scrypt hash. API tokens expire after eight hours. Keep the API bound to localhost behind an HTTPS reverse proxy when accessed remotely, restrict CORS to the dashboard origin, and keep the signing key outside source control. Emergency-stop reset requires an administrator. The “disable and close” policy remains unavailable until a broker execution adapter can safely validate and perform closes.
 
-### MT5 demo observer
+### MT5 multi-market demo scanner
 
-On Windows, log in to the allow-listed demo account in MT5, apply migrations, and make sure the local database contains the account and an enabled canonical `XAUUSD` symbol mapping to the broker's gold symbol. Start the read-only strategy observer with `python -m trading_platform.demo_runner`; use `--once` for one snapshot. It reads completed M15/M5 bars, evaluates the gold structural strategy, and records each new M5 state in `market_states`. It prints any proposal candidate but cannot submit orders. Keep the dashboard global execution control disabled. This is an observation harness, not proof of profitability or a substitute for demo validation.
+On Windows, log in to the allow-listed demo account in the isolated portable MT5 terminal. The Jervis Python runner scans enabled, explicitly mapped gold and FX symbols on completed M5 bars, applying the gold structural strategy or the FX continuation/liquidity strategies. If multiple candidates appear on a scan, it selects the highest reward/risk candidate. It allows one account position at a time, requires the terminal's **Algo Trading** switch, checks the demo account allow-list, and routes orders through the risk gate. Auto-trading remains opt-in with `TRADING_PLATFORM_DEMO_AUTO_TRADE=true`; keep dashboard global execution disabled. This is a demo validation tool, not proof of profitability.
+
+To start it manually, open **Jervis MT5 Demo Portable**, confirm the demo account is connected, and enable **Algo Trading** on MT5's toolbar (the icon should be green). If the toggle will not stay enabled, open **Tools → Options → Expert Advisors**, check **Allow algorithmic trading**, and apply. Then open PowerShell in the repository root and run:
+
+```powershell
+.\.venv\Scripts\python.exe -m trading_platform.demo_runner --poll-seconds 5
+```
+
+This project uses a Python MT5 bridge, so you do not attach a Jervis Expert Advisor to a chart. Leave the portable terminal and PowerShell runner open; press `Ctrl+C` in that PowerShell window to stop scanning. Enabled symbols without an active broker mapping are skipped. Broker-specific mappings are stored locally in the database and must match the names shown by that broker's MT5 terminal.
 
 For the optional Docker Compose deployment, see [docs/DEPLOYMENT_OPERATIONS.md](docs/DEPLOYMENT_OPERATIONS.md). Do not expose its loopback-only ports directly to the internet.
 

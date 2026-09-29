@@ -5,6 +5,7 @@ database_url = "sqlite:///./dev.sqlite3"
 global_enabled = false
 demo_auto_trade = false
 maximum_gold_spread = 0.75
+maximum_forex_spread_pips = 2.0
 
 [risk]
 # Explicit null means unset. Do not enable autonomous execution until configured and tested.
@@ -16,7 +17,7 @@ max_open_positions = 3
 max_total_open_risk_fraction = 0.01
 
 [symbols]
-enabled = ["XAUUSD", "NAS100", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF"]
+enabled = ["XAUUSD", "NAS100", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "EURGBP", "EURJPY", "GBPJPY"]
 
 [symbol_mappings]
 # Fill broker-specific symbols only after the target broker is known.

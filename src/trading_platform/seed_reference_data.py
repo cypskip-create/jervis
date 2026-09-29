@@ -17,6 +17,9 @@ SYMBOLS = (
     ("AUDUSD", "forex"),
     ("USDCAD", "forex"),
     ("USDCHF", "forex"),
+    ("EURGBP", "forex"),
+    ("EURJPY", "forex"),
+    ("GBPJPY", "forex"),
 )
 STRATEGIES = (
     ("gold", "Gold structural pullback"),

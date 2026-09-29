@@ -30,6 +30,9 @@ DEFAULT_INSTRUMENTS: tuple[Instrument, ...] = (
     Instrument("AUDUSD", AssetClass.FOREX),
     Instrument("USDCAD", AssetClass.FOREX),
     Instrument("USDCHF", AssetClass.FOREX),
+    Instrument("EURGBP", AssetClass.FOREX),
+    Instrument("EURJPY", AssetClass.FOREX),
+    Instrument("GBPJPY", AssetClass.FOREX),
 )
 
 

@@ -1,7 +1,8 @@
-"""MT5 demo market observer and optionally risk-gated gold order runner.
+"""MT5 demo market scanner and optionally risk-gated order runner.
 
 Demo order routing is opt-in through a dedicated setting, restricted to the
-portable Jervis terminal, and blocks whenever any broker position is open.
+portable Jervis terminal, and scans enabled, explicitly mapped gold and FX
+symbols. It allows one account position at a time.
 """
 
 from __future__ import annotations
@@ -9,32 +10,55 @@ from __future__ import annotations
 import argparse
 import logging
 import time
-from datetime import UTC, datetime, time as datetime_time, timedelta
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from datetime import time as datetime_time
 from decimal import Decimal
 from pathlib import Path
 
-from sqlalchemy.orm import Session, sessionmaker
-
 from dotenv import load_dotenv
 from sqlalchemy import select
+from sqlalchemy.orm import Session, sessionmaker
 
 from .database import make_engine, session_factory
 from .domain import StrategyDecision
+from .market_data import MarketBar
 from .market_structure import (
+    Candle,
     Direction,
+    LiquiditySide,
+    Pivot,
     PivotKind,
     Regime,
     classify_regime,
+    close_breaks_structure,
     confirmed_pivots,
 )
-from .models import MarketState, RiskSnapshot, Symbol
+from .models import Account, MarketState, RiskSnapshot, Strategy, Symbol, SymbolMapping
 from .mt5_adapter import MT5DemoAdapter, config_from_environment
-from .risk import InstrumentRiskSpec, PortfolioState, RiskEngine, RiskEnvironment, RiskLimits
+from .risk import (
+    InstrumentRiskSpec,
+    PortfolioState,
+    RiskEngine,
+    RiskEnvironment,
+    RiskLimits,
+    fx_currency_exposure_per_lot,
+)
 from .settings import Settings, load_settings
-from .strategies.engines import GoldStrategy, StrategyConfig, StrategyFrame
+from .strategies.engines import (
+    ForexContinuationStrategy,
+    ForexLiquidityStrategy,
+    GoldStrategy,
+    LiquidityLevel,
+    StrategyConfig,
+    StrategyFrame,
+    StructuralEvent,
+)
 
 LOG = logging.getLogger("jervis.demo_observer")
 _LAST_DECISION: dict[str, tuple[datetime, StrategyDecision]] = {}
+_FX_STRATEGIES: dict[str, tuple[ForexContinuationStrategy, ForexLiquidityStrategy]] = {}
+_LAST_MARKET_ERROR: dict[str, tuple[str, datetime]] = {}
 
 
 def _ema(values: list[float], period: int) -> float:
@@ -141,7 +165,199 @@ def analyze_gold(
             else None
         ),
         "proposal_object": proposal,
-        "execution": "disabled_observe_only",
+        "execution": "awaiting_risk_gate" if proposal else "no_setup",
+    }
+
+
+def _ema_context(
+    candles: list[Candle], regime: Regime
+) -> tuple[float, float, float, Direction | None]:
+    closes = [c.close for c in candles]
+    fast = _ema(closes[-100:], 9)
+    slow = _ema(closes[-100:], 21)
+    previous_slow = _ema(closes[-101:-1], 21)
+    direction: Direction | None = None
+    if regime == Regime.TRENDING:
+        if fast > slow and slow > previous_slow:
+            direction = Direction.BULLISH
+        elif fast < slow and slow < previous_slow:
+            direction = Direction.BEARISH
+    return fast, slow, slow - previous_slow, direction
+
+
+def _break_event(
+    bars: tuple[MarketBar, ...],
+    pivots: list[Pivot],
+    *,
+    timeframe: str,
+    minutes: int,
+    direction: Direction | None,
+    kind: str,
+) -> StructuralEvent | None:
+    if direction is None or len(bars) < 2:
+        return None
+    previous, current = bars[-2:]
+    if direction == Direction.BULLISH:
+        levels = [
+            p.price for p in pivots
+            if p.kind == PivotKind.HIGH and previous.candle.close <= p.price < current.candle.close
+        ]
+        level = min(levels) if levels else None
+    else:
+        levels = [
+            p.price for p in pivots
+            if p.kind == PivotKind.LOW and previous.candle.close >= p.price > current.candle.close
+        ]
+        level = max(levels) if levels else None
+    if level is None or not close_breaks_structure(
+        current.candle, level=level, direction=direction
+    ):
+        return None
+    return StructuralEvent(
+        kind=kind,
+        direction=direction,
+        level=level,
+        bar_index=int(current.opened_at.timestamp() // (minutes * 60)),
+        confirmed_at=current.opened_at + timedelta(minutes=minutes),
+        timeframe=timeframe,
+    )
+
+
+def analyze_forex(
+    adapter: MT5DemoAdapter,
+    canonical: str,
+    broker: str,
+    enabled_strategy_keys: frozenset[str],
+) -> dict[str, object]:
+    """Analyze a mapped USD major or supported cross with the FX state machines."""
+    quote = adapter.get_quote(broker)
+    htf = adapter.get_bars(broker, "M15", limit=250)
+    ltf = adapter.get_bars(broker, "M5", limit=250)
+    if len(htf) < 30 or len(ltf) < 30:
+        raise RuntimeError(f"MT5 returned too few completed bars for {broker}")
+    htf_candles = [bar.candle for bar in htf]
+    ltf_candles = [bar.candle for bar in ltf]
+    regime = classify_regime(htf_candles)
+    fast, slow, slope, direction = _ema_context(htf_candles, regime.regime)
+    htf_pivots = confirmed_pivots(htf_candles, left=2, right=2)
+    ltf_pivots = confirmed_pivots(ltf_candles, left=2, right=2)
+    supports = tuple(p.price for p in htf_pivots if p.kind == PivotKind.LOW)[-12:]
+    resistances = tuple(p.price for p in htf_pivots if p.kind == PivotKind.HIGH)[-12:]
+    current = ltf[-1]
+    close = current.candle.close
+    pip = 0.01 if canonical.endswith("JPY") else 0.0001
+    long_stops = [p.price for p in htf_pivots if p.kind == PivotKind.LOW and p.price < close]
+    short_stops = [p.price for p in htf_pivots if p.kind == PivotKind.HIGH and p.price > close]
+    long_targets = [p.price for p in htf_pivots if p.kind == PivotKind.HIGH and p.price > close]
+    short_targets = [p.price for p in htf_pivots if p.kind == PivotKind.LOW and p.price < close]
+    if direction == Direction.BULLISH:
+        stop = max(long_stops) - pip if long_stops else None
+        target = min(long_targets) if long_targets else None
+    elif direction == Direction.BEARISH:
+        stop = min(short_stops) + pip if short_stops else None
+        target = max(short_targets) if short_targets else None
+    else:
+        stop = target = None
+    ranges = [
+        max(c.high - c.low, abs(c.high - prev.close), abs(c.low - prev.close))
+        for c, prev in zip(ltf_candles[1:], ltf_candles[:-1], strict=True)
+    ]
+    atr = sum(ranges[-14:]) / min(len(ranges), 14)
+    compression = (sum(ranges[-4:]) / 4 / atr) if atr > 0 else None
+    liquidity = tuple(
+        LiquidityLevel(
+            price=p.price,
+            side=LiquiditySide.BUY_SIDE if p.kind == PivotKind.HIGH else LiquiditySide.SELL_SIDE,
+            label="M15 swing high" if p.kind == PivotKind.HIGH else "M15 swing low",
+        )
+        for p in htf_pivots[-24:]
+    )
+    bar_index = int(current.opened_at.timestamp() // 300)
+    frame = StrategyFrame(
+        symbol=canonical,
+        asset_class="forex",
+        # Strategies compare event confirmation timestamps to the close time.
+        timestamp=current.opened_at + timedelta(minutes=5),
+        bar_index=bar_index,
+        timeframe="M5",
+        candle=current.candle,
+        previous_candle=ltf_candles[-2],
+        context_direction=direction,
+        ema_fast=fast,
+        ema_slow=slow,
+        ema_slope=slope,
+        support_levels=supports,
+        resistance_levels=resistances,
+        liquidity_levels=liquidity,
+        choch=_break_event(
+            htf, htf_pivots, timeframe="M15", minutes=15, direction=direction, kind="choch"
+        ),
+        bos=_break_event(
+            ltf, ltf_pivots, timeframe="M5", minutes=5, direction=direction, kind="bos"
+        ),
+        target_level=target,
+        structural_invalidation=stop,
+        compression_atr=compression,
+    )
+    strategies = _FX_STRATEGIES.get(canonical)
+    if strategies is None:
+        config = StrategyConfig(
+            minimum_rr=Decimal("1.5"),
+            zone_tolerance=12 * pip,
+            sweep_penetration=pip,
+            stop_buffer=pip,
+            retest_tolerance=3 * pip,
+            break_buffer=0.2 * pip,
+        )
+        strategies = (
+            ForexContinuationStrategy(config),
+            ForexLiquidityStrategy(config),
+        )
+        _FX_STRATEGIES[canonical] = strategies
+    results = []
+    proposals = []
+    reasons: dict[str, list[str]] = {}
+    for strategy in strategies:
+        if strategy.key not in enabled_strategy_keys:
+            continue
+        cache_key = f"{canonical}:{strategy.key}"
+        previous = _LAST_DECISION.get(cache_key)
+        decision = (
+            previous[1]
+            if previous is not None and previous[0] == frame.timestamp
+            else strategy.analyze(frame)
+        )
+        _LAST_DECISION[cache_key] = (frame.timestamp, decision)
+        reasons[strategy.key] = list(decision.reasons)
+        if decision.proposal is not None:
+            proposals.append(decision.proposal)
+            results.append({
+                "strategy": strategy.key,
+                "direction": decision.proposal.direction.value,
+                "entry": str(decision.proposal.entry),
+                "stop_loss": str(decision.proposal.stop_loss),
+                "take_profit": str(decision.proposal.take_profit),
+                "reward_risk": str(decision.proposal.reward_risk),
+                "expires_at": decision.proposal.expires_at.isoformat(),
+            })
+    return {
+        "state": ",".join(
+            f"{strategy.key}:{strategy.state}"
+            for strategy in strategies
+            if strategy.key in enabled_strategy_keys
+        ),
+        "reasons": reasons,
+        "regime": regime.regime.value,
+        "context": direction.value if direction else "neutral",
+        "quote_bid": quote.bid,
+        "quote_ask": quote.ask,
+        "quote_at": quote.observed_at.isoformat(),
+        "bar_at": current.opened_at.isoformat(),
+        "close": close,
+        "spread_pips": (quote.ask - quote.bid) / pip,
+        "proposal_candidates": results,
+        "proposal_objects": proposals,
+        "execution": "awaiting_risk_gate" if proposals else "no_setup",
     }
 
 
@@ -187,7 +403,7 @@ def _route_demo_proposal(
     factory: sessionmaker[Session],
     settings: Settings,
 ) -> str:
-    """Submit one risk-approved gold proposal; any existing broker position blocks it."""
+    """Submit one risk-approved proposal; any existing broker position blocks it."""
 
     from .domain import TradeProposal
 
@@ -214,13 +430,64 @@ def _route_demo_proposal(
         return "blocked: broker risk metadata is incomplete"
 
     quote = adapter.get_quote(broker_symbol)
+    account = adapter.account_status()
+    if proposal.asset_class == "gold":
+        maximum_spread = Decimal(str(settings.maximum_gold_spread))
+    elif proposal.asset_class == "forex" and len(proposal.symbol) == 6:
+        pip = Decimal("0.01") if proposal.symbol.endswith("JPY") else Decimal("0.0001")
+        maximum_spread = Decimal(str(settings.maximum_forex_spread_pips)) * pip
+        base, counter = proposal.symbol[:3], proposal.symbol[3:]
+        account_currency = account.currency.upper()
+        midpoint = (Decimal(str(quote.bid)) + Decimal(str(quote.ask))) / Decimal("2")
+        if account_currency != "USD":
+            return "blocked: FX cross-pair exposure conversion requires a USD demo account"
+        conversion = {"USD": Decimal("1")}
+        usd_major_symbols = {
+            "EURUSD": "EURUSDz",
+            "GBPUSD": "GBPUSDz",
+            "AUDUSD": "AUDUSDz",
+            "USDCAD": "USDCADz",
+            "USDCHF": "USDCHFz",
+            "USDJPY": "USDJPYz",
+        }
+        for major, conversion_symbol in usd_major_symbols.items():
+            try:
+                conversion_quote = adapter.get_quote(conversion_symbol)
+            except Exception:
+                continue
+            conversion_mid = (
+                Decimal(str(conversion_quote.bid)) + Decimal(str(conversion_quote.ask))
+            ) / Decimal("2")
+            major_base, major_counter = major[:3], major[3:]
+            if major_counter == "USD":
+                conversion[major_base] = conversion_mid
+            elif major_base == "USD":
+                conversion[major_counter] = Decimal("1") / conversion_mid
+        if base not in conversion or counter not in conversion:
+            return "blocked: fresh USD conversion quote unavailable for FX exposure check"
+        contract_size = Decimal(str(getattr(info, "trade_contract_size", 0)))
+        try:
+            exposures = fx_currency_exposure_per_lot(
+                canonical_symbol=proposal.symbol,
+                direction=proposal.direction,
+                price=midpoint,
+                contract_size=contract_size,
+                account_conversion=conversion,
+            )
+        except ValueError as exc:
+            return f"blocked: FX exposure check failed: {exc}"
+        proposal = replace(
+            proposal,
+            currency_exposure_per_lot=exposures,
+            correlation_groups=(f"fx:{base}", f"fx:{counter}"),
+        )
+    else:
+        return f"blocked: unsupported asset class {proposal.asset_class}"
     now = datetime.now(UTC)
     today = datetime.combine(now.date(), datetime_time.min, tzinfo=UTC)
     week_start = today - timedelta(days=now.weekday())
     daily_pnl = _closed_pnl_since(adapter, today, now)
     weekly_pnl = _closed_pnl_since(adapter, week_start, now)
-    account = adapter.account_status()
-
     with factory() as session:
         snapshots = session.scalars(
             select(RiskSnapshot)
@@ -266,7 +533,7 @@ def _route_demo_proposal(
         market_open=True,
         quote_fresh=True,
         spread=spread,
-        maximum_spread=Decimal(str(settings.maximum_gold_spread)),
+        maximum_spread=maximum_spread,
     )
     portfolio = PortfolioState(
         equity=account.equity,
@@ -302,19 +569,12 @@ def run(*, once: bool = False, poll_seconds: float = 5.0) -> None:
     settings = load_settings()
     if settings.global_enabled:
         raise RuntimeError("observer refuses to start while dashboard global execution is enabled")
-    adapter = MT5DemoAdapter(config_from_environment())
+    config = config_from_environment()
+    adapter = MT5DemoAdapter(config)
     factory = session_factory(make_engine(settings))
-    strategy = GoldStrategy(StrategyConfig(minimum_rr=Decimal("1.5"), zone_tolerance=0.5))
     try:
         account = adapter.connect()
         with factory() as session:
-            symbol = session.scalar(select(Symbol).where(Symbol.canonical == "XAUUSD"))
-            if symbol is None:
-                raise RuntimeError(
-                    "XAUUSD canonical symbol is missing; run seed_reference_data first"
-                )
-            from .models import Account, SymbolMapping
-
             account_row = session.scalar(
                 select(Account).where(
                     Account.server == account.server,
@@ -324,69 +584,174 @@ def run(*, once: bool = False, poll_seconds: float = 5.0) -> None:
             )
             if account_row is None:
                 raise RuntimeError("connected demo account is not registered in the local database")
-            mapping = session.scalar(
-                select(SymbolMapping).where(
-                    SymbolMapping.account_id == account_row.id,
-                    SymbolMapping.symbol_id == symbol.id,
-                    SymbolMapping.enabled.is_(True),
-                    SymbolMapping.valid_until.is_(None),
-                )
+            strategies_enabled = frozenset(
+                strategy.key for strategy in session.scalars(
+                    select(Strategy).where(Strategy.enabled.is_(True))
+                ).all()
             )
-            if mapping is None:
-                raise RuntimeError("no active XAUUSD broker symbol mapping exists for this demo")
-            symbol_id, broker = symbol.id, mapping.broker_symbol
+            symbols = session.scalars(
+                select(Symbol).where(Symbol.enabled.is_(True))
+            ).all()
+            markets = []
+            missing_mappings = []
+            for symbol in sorted(symbols, key=lambda item: item.canonical):
+                if symbol.asset_class == "gold" and "gold" not in strategies_enabled:
+                    continue
+                if symbol.asset_class == "forex" and not (
+                    {"fx_trend_continuation", "fx_liquidity_pullback"} & strategies_enabled
+                ):
+                    continue
+                # This runner currently has validated analyzers for gold and FX.
+                if symbol.asset_class not in {"gold", "forex"}:
+                    continue
+                mapping = session.scalar(
+                    select(SymbolMapping).where(
+                        SymbolMapping.account_id == account_row.id,
+                        SymbolMapping.symbol_id == symbol.id,
+                        SymbolMapping.enabled.is_(True),
+                        SymbolMapping.valid_until.is_(None),
+                    )
+                )
+                if mapping is None:
+                    missing_mappings.append(symbol.canonical)
+                    continue
+                enabled_keys = (
+                    frozenset({"gold"})
+                    if symbol.asset_class == "gold"
+                    else strategies_enabled & {"fx_trend_continuation", "fx_liquidity_pullback"}
+                )
+                markets.append(
+                    {
+                        "canonical": symbol.canonical,
+                        "asset_class": symbol.asset_class,
+                        "symbol_id": symbol.id,
+                        "broker": mapping.broker_symbol,
+                        "strategies": frozenset(enabled_keys),
+                    }
+                )
+            if not markets:
+                raise RuntimeError(
+                    "no enabled, broker-mapped gold or FX symbols are available for this demo"
+                )
+        if missing_mappings:
+            LOG.warning(
+                "Enabled symbols skipped because no active broker mapping exists: %s",
+                missing_mappings,
+            )
         LOG.info(
-            "Connected Jervis demo runner to demo server %s; symbol %s -> %s (auto-trade=%s)",
+            "Connected Jervis demo scanner to %s; markets=%s (auto-trade=%s; max-open=1)",
             account.server,
-            "XAUUSD",
-            broker,
+            [f"{item['canonical']}->{item['broker']}" for item in markets],
             settings.demo_auto_trade,
         )
-        previous_bar: str | None = None
+        gold_strategy = GoldStrategy(
+            StrategyConfig(minimum_rr=Decimal("1.5"), zone_tolerance=0.5)
+        )
+        previous_bars: dict[str, str] = {}
+        LOG.info(
+            "Scanner orders markets deterministically and takes at most one candidate per cycle"
+        )
         while True:
             observed_at = datetime.now(UTC)
-            try:
-                result = analyze_gold(adapter, "XAUUSD", broker, strategy)
-            except Exception:
-                LOG.exception("Demo runner cycle failed; no order was submitted")
-                if once:
-                    raise
-                time.sleep(poll_seconds)
-                continue
-            bar_at = str(result["bar_at"])
-            if bar_at != previous_bar:
-                if settings.demo_auto_trade:
-                    _capture_risk_snapshot(adapter, account_row.id, factory)
-                proposal = result.pop("proposal_object", None)
-                if settings.demo_auto_trade and proposal is not None:
+            scans: list[tuple[dict[str, object], dict[str, object], str]] = []
+            candidates = []
+            updated = False
+            for market in markets:
+                canonical = str(market["canonical"])
+                broker = str(market["broker"])
+                try:
+                    if market["asset_class"] == "gold":
+                        result = analyze_gold(adapter, canonical, broker, gold_strategy)
+                        proposal_objects = [result.pop("proposal_object", None)]
+                        proposal_objects = [proposal for proposal in proposal_objects if proposal]
+                        if "proposal_candidate" in result:
+                            result["proposal_candidates"] = (
+                                [result.pop("proposal_candidate")]
+                                if proposal_objects else []
+                            )
+                    else:
+                        result = analyze_forex(
+                            adapter,
+                            canonical,
+                            broker,
+                            market["strategies"],
+                        )
+                        proposal_objects = result.pop("proposal_objects", [])
+                except Exception as exc:
+                    error = f"{type(exc).__name__}: {exc}"
+                    previous_error = _LAST_MARKET_ERROR.get(canonical)
+                    if (
+                        previous_error is None
+                        or previous_error[0] != error
+                        or (observed_at - previous_error[1]).total_seconds() >= 60
+                    ):
+                        LOG.warning(
+                            "Market analysis failed for %s; continuing to the next market: %s",
+                            canonical,
+                            error,
+                        )
+                        _LAST_MARKET_ERROR[canonical] = (error, observed_at)
+                    if once:
+                        raise
+                    continue
+                _LAST_MARKET_ERROR.pop(canonical, None)
+                result.setdefault("execution", "no_setup")
+                bar_at = str(result["bar_at"])
+                if bar_at == previous_bars.get(canonical):
+                    continue
+                updated = True
+                previous_bars[canonical] = bar_at
+                scans.append((market, result, bar_at))
+                for proposal in proposal_objects:
+                    candidates.append((proposal.reward_risk, proposal, market, result))
+
+            if updated and settings.demo_auto_trade:
+                _capture_risk_snapshot(adapter, account_row.id, factory)
+            if settings.demo_auto_trade and candidates:
+                _, proposal, market, result = max(
+                    candidates, key=lambda item: (item[0], str(item[2]["canonical"]))
+                )
+                try:
                     result["execution"] = _route_demo_proposal(
                         adapter,
                         proposal,
-                        broker_symbol=broker,
+                        broker_symbol=str(market["broker"]),
                         account_id=account_row.id,
                         factory=factory,
                         settings=settings,
                     )
+                except Exception as exc:
+                    result["execution"] = f"route_error: {type(exc).__name__}: {exc}"
+                    LOG.exception(
+                        "Demo order route failed for %s; remaining markets will still be scanned",
+                        market["canonical"],
+                    )
+            for market, result, bar_at in scans:
+                evidence = {
+                    key: value
+                    for key, value in result.items()
+                    if key not in {"proposal_objects", "proposal_object"}
+                }
                 with factory.begin() as session:
                     session.add(
                         MarketState(
-                            symbol_id=symbol_id,
+                            symbol_id=str(market["symbol_id"]),
                             timeframe="M5",
                             state=str(result["state"]),
-                            evidence=result,
+                            evidence=evidence,
                             observed_at=observed_at,
                         )
                     )
                 LOG.info(
-                    "M5 %s regime=%s context=%s state=%s candidate=%s execution=%s",
+                    "M5 %s %s regime=%s context=%s state=%s candidates=%s execution=%s",
+                    market["canonical"],
                     bar_at,
                     result["regime"],
                     result["context"],
                     result["state"],
-                    result["proposal_candidate"],
-                    result["execution"],
+                    result.get("proposal_candidates", []),
+                    result.get("execution", "no_setup"),
                 )
-                previous_bar = bar_at
             if once:
                 break
             time.sleep(poll_seconds)

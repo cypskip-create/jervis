@@ -23,6 +23,7 @@ class Settings(BaseModel):
     global_enabled: bool = False
     demo_auto_trade: bool = False
     maximum_gold_spread: float = Field(default=0.75, gt=0, le=10)
+    maximum_forex_spread_pips: float = Field(default=2.0, gt=0, le=20)
     risk_per_trade_fraction: float = Field(default=0.0025, gt=0, le=0.01)
     max_daily_loss_fraction: float = Field(default=0.01, gt=0, le=0.05)
     max_weekly_loss_fraction: float = Field(default=0.02, gt=0, le=0.10)
