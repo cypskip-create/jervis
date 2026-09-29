@@ -679,10 +679,11 @@ def run(*, once: bool = False, poll_seconds: float = 5.0) -> None:
                         proposal_objects = result.pop("proposal_objects", [])
                 except Exception as exc:
                     error = f"{type(exc).__name__}: {exc}"
+                    error_key = "stale_quote" if "stale quote:" in error else error
                     previous_error = _LAST_MARKET_ERROR.get(canonical)
                     if (
                         previous_error is None
-                        or previous_error[0] != error
+                        or previous_error[0] != error_key
                         or (observed_at - previous_error[1]).total_seconds() >= 60
                     ):
                         LOG.warning(
@@ -690,7 +691,7 @@ def run(*, once: bool = False, poll_seconds: float = 5.0) -> None:
                             canonical,
                             error,
                         )
-                        _LAST_MARKET_ERROR[canonical] = (error, observed_at)
+                        _LAST_MARKET_ERROR[canonical] = (error_key, observed_at)
                     if once:
                         raise
                     continue
