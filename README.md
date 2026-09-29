@@ -51,13 +51,13 @@ The initial admin is created interactively; its password is stored as a scrypt h
 
 On Windows, log in to the allow-listed demo account in the isolated portable MT5 terminal. The Jervis Python runner scans enabled, explicitly mapped gold and FX symbols on completed M5 bars, applying the gold structural strategy or the FX continuation/liquidity strategies. If multiple candidates appear on a scan, it selects the highest reward/risk candidate. It allows one account position at a time, requires the terminal's **Algo Trading** switch, checks the demo account allow-list, and routes orders through the risk gate. Auto-trading remains opt-in with `TRADING_PLATFORM_DEMO_AUTO_TRADE=true`; keep dashboard global execution disabled. This is a demo validation tool, not proof of profitability.
 
-To start it manually, open **Jervis MT5 Demo Portable**, confirm the demo account is connected, and enable **Algo Trading** on MT5's toolbar (the icon should be green). If the toggle will not stay enabled, open **Tools → Options → Expert Advisors**, check **Allow algorithmic trading**, and apply. Then open PowerShell in the repository root and run:
+To start the Python observer/runner manually, open **Jervis MT5 Demo Portable**, confirm the demo account is connected, and enable **Algo Trading** on MT5's toolbar (the icon should be green). If the toggle will not stay enabled, open **Tools → Options → Expert Advisors**, check **Allow algorithmic trading**, and apply. Then open PowerShell in the repository root and run:
 
 ```powershell
 .\.venv\Scripts\python.exe -m trading_platform.demo_runner --poll-seconds 5
 ```
 
-This project uses a Python MT5 bridge, so you do not attach a Jervis Expert Advisor to a chart. Leave the portable terminal and PowerShell runner open; press `Ctrl+C` in that PowerShell window to stop scanning. Enabled symbols without an active broker mapping are skipped. Broker-specific mappings are stored locally in the database and must match the names shown by that broker's MT5 terminal.
+The native chart-attached EA is `mt5/JervisMultiMarketEA.mq5`. Compile it in MetaEditor (F7), then attach **JervisMultiMarketEA** to any one chart; it scans the configured `InpSymbols` list on a timer, so one chart is enough. The default list is XAUUSDz plus nine FX pairs. It requires a demo account on the configured Exness demo server, Algo Trading enabled, SL/TP on every order, 0.25% equity risk, spread filters and at most one account-wide open position. Review its Experts log and chart status panel. Remove the EA from the chart to stop it. Do not run the Python auto-trader and this EA together: both can otherwise submit orders. The Python scanner remains available as an alternative; broker-specific mappings are stored locally in the database and must match the names shown by that broker's MT5 terminal.
 
 For the optional Docker Compose deployment, see [docs/DEPLOYMENT_OPERATIONS.md](docs/DEPLOYMENT_OPERATIONS.md). Do not expose its loopback-only ports directly to the internet.
 
