@@ -19,9 +19,13 @@ Multi-timeframe algorithmic Forex & Gold trading system built to work with **any
   - Blocks new entries **30 min before to 20 min after** High-Impact economic news.
   - **Actively closes open trades 15 min before** High-Impact news on affected currencies.
   - **Unscheduled Flash-Volatility Circuit Breaker**: exits open trades on sudden adverse spread/ATR shocks and enforces a 15-minute cooldown.
-- **Two Ready-to-Run Implementations**:
-  1. **Native MT5 Expert Advisor**: [mt5/JervisMultiMarketEA.mq5](mt5/JervisMultiMarketEA.mq5) — attach to any one chart on any MT5 broker (uses MT5's built-in Economic Calendar).
-  2. **Python MT5 Bot**: [src/trading_platform/demo_runner.py](src/trading_platform/demo_runner.py) — standalone or platform-integrated Python runner (uses cached ForexFactory calendar feed).
+- **Two Dedicated Broker-Agnostic Trading Systems**:
+  1. **Forex & Gold Bot** (Magic `26092902`):
+     - Native MT5 EA: [mt5/JervisMultiMarketEA.mq5](mt5/JervisMultiMarketEA.mq5)
+     - Python Bot: [src/trading_platform/demo_runner.py](src/trading_platform/demo_runner.py)
+  2. **Dedicated NASDAQ-100 Bot** (Magic `26092903` — NY Cash Session 15m ORB + Session VWAP + Pullback + Failed-ORB Stop + 15:50 ET EOD Flatten):
+     - Native MT5 EA: [mt5/JervisNasdaqEA.mq5](mt5/JervisNasdaqEA.mq5)
+     - Python Bot: [src/trading_platform/nasdaq_runner.py](src/trading_platform/nasdaq_runner.py)
 
 ## Quick Start
 

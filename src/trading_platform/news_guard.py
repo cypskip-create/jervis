@@ -87,20 +87,26 @@ def symbol_currencies(symbol: str) -> frozenset[str]:
         "GOLD+"      -> {"USD"}
         "XAUEUR"     -> {"EUR", "USD"}
     """
-    cleaned = re.sub(r"[^A-Za-z]", "", symbol).upper()
-    if "XAU" in cleaned or "GOLD" in cleaned or "XAG" in cleaned or "SILVER" in cleaned:
+    cleaned = re.sub(r"[^A-Za-z0-9]", "", symbol).upper()
+    if any(
+        tag in cleaned
+        for tag in ("NAS100", "US100", "USTEC", "NDX", "NQ100", "USA100", "NASDAQ", "TECH100")
+    ):
+        return frozenset({"USD"})
+    alpha = re.sub(r"[^A-Za-z]", "", symbol).upper()
+    if "XAU" in alpha or "GOLD" in alpha or "XAG" in alpha or "SILVER" in alpha:
         currencies = {"USD"}
         for code in KNOWN_CURRENCIES:
-            if code in cleaned:
+            if code in alpha:
                 currencies.add(code)
         return frozenset(currencies)
-    if len(cleaned) >= 6:
-        base = cleaned[:3]
-        quote = cleaned[3:6]
+    if len(alpha) >= 6:
+        base = alpha[:3]
+        quote = alpha[3:6]
         found = {c for c in (base, quote) if c in KNOWN_CURRENCIES}
         if found:
             return frozenset(found)
-    return frozenset(c for c in KNOWN_CURRENCIES if c in cleaned)
+    return frozenset(c for c in KNOWN_CURRENCIES if c in alpha)
 
 
 def parse_forexfactory_json(raw_json: str) -> tuple[EconomicEvent, ...]:

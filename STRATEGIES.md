@@ -42,3 +42,25 @@ Every order carries a broker-side **hard Stop Loss** and **hard Take Profit** at
    - Closes open positions early if the M15 `EMA(20)/EMA(50)` trend flips decisively against the trade.
 6. **Pre-Weekend & Stagnant Trade Protection:**
    - Flattens open trades Friday at **20:30 UTC** and closes stagnant trades (`< +0.5R`) held longer than 8 hours.
+
+---
+
+# Dedicated NASDAQ-100 Bot (`nasdaq_orb_vwap_v2.0.0`)
+
+Because NASDAQ-100 (`NAS100` / `US100` / `USTEC` / `NDX100`) exhibits sharp New York equities open auction sweeps, strong intraday trend extensions, and overnight gap risk, it runs as a **separate dedicated bot** (distinct Magic Number `26092903`) with exact **US DST-aware New York (`America/New_York`)** timing.
+
+## 1. Dual-Engine NY Cash Session Architecture
+
+| Engine | Window (New York ET) | Setup Rules |
+| :--- | :--- | :--- |
+| **Engine A (`orb_vwap_retest`)** | `09:45 – 12:00 ET` | Measures the **15-minute Opening Range** (`09:30–09:45 ET`, `ORH`/`ORL`). Validates range sanity (`0.35–2.20 × M15 ATR`). Requires a clean M5 breakout close outside `ORH`/`ORL` on the correct side of **Session-Anchored VWAP** (anchored at `09:30 ET`), aligned with M15 structure, then triggers on a **retest of ORH/ORL/VWAP + candle confirmation** (or a non-extended high-conviction displacement bar within `1.25 × M5 ATR`). |
+| **Engine B (`ny_vwap_pullback`)** | `10:15 – 15:00 ET` | Requires full **H1 + M15 trend alignment** (`H1 ADX >= 20`). Enters on an M5 pullback into the **Session VWAP / EMA(20)** confluence zone with `RSI(14)` turn and candle confirmation closing on the trend side of VWAP. |
+
+## 2. NASDAQ-Specific Risk & Full Trade Lifecycle
+
+- **Daily Limits**: Max **2 trades per NY session**, max 1 open NASDAQ position, spread filter (`<= 4.0 index points` & `<= 0.20 × M5 ATR`).
+- **Hard SL & TP**: ATR-calibrated structural stop (`1.2–2.5× ATR` for ORB; `1.4–2.8× ATR` for VWAP pullback) with `2.2R` hard Take Profit.
+- **USD High-Impact News Exit**: Maps all NASDAQ broker tickers to `USD`; blocks new entries 30m before / 20m after and **closes open positions 15m before** High-Impact USD releases (CPI, NFP, FOMC, PPI, etc.).
+- **Failed-Breakout Time Stop**: Exits early if open `>= 20 minutes`, never reached `+0.5R`, currently negative, and price falls back across Session VWAP or OR midpoint.
+- **Scale-Out & Runner Trail**: Takes **50% partial profit + Breakeven+** at `+1.0R`, starts ATR trailing at `+1.3R`, and tightens runners behind **M5 EMA(9)** at `+1.5R+`.
+- **Mandatory End-of-Day Flatten (`15:50 ET`)**: Closes all open NASDAQ positions 10 minutes before the `16:00 ET` US equities cash close (zero overnight gap risk).

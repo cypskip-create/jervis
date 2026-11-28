@@ -26,9 +26,24 @@ from .trade_manager import ManagedPosition
 
 LOG = logging.getLogger("jervis.mt5_adapter")
 
-# Standard Forex & Gold canonical aliases for automatic broker symbol discovery
+# Standard Forex, Gold, and NASDAQ-100 canonical aliases for broker symbol discovery
 SYMBOL_ALIASES: dict[str, tuple[str, ...]] = {
     "XAUUSD": ("XAUUSD", "GOLD", "XAU/USD"),
+    "NAS100": (
+        "NAS100",
+        "USTEC",
+        "US100",
+        "US100CASH",
+        "NAS100CASH",
+        "USTECH",
+        "USTECH100",
+        "NDX100",
+        "NDX",
+        "USA100",
+        "NQ100",
+        "TECH100",
+        "NASDAQ",
+    ),
     "EURUSD": ("EURUSD", "EUR/USD"),
     "GBPUSD": ("GBPUSD", "GBP/USD"),
     "USDJPY": ("USDJPY", "USD/JPY"),

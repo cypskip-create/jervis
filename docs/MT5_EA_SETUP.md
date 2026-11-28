@@ -47,3 +47,28 @@ You can run **either**:
    - `--risk 0.005`: equity risk fraction per trade (default 0.5%).
    - `--max-positions 2`: max simultaneous open positions.
    - `--terminal-path "C:\Path\To\terminal64.exe"`: target a specific MT5 install if multiple are installed.
+
+---
+
+# Setup Guide: Dedicated NASDAQ-100 Bot (`NAS100` / `US100` / `USTEC`)
+
+The NASDAQ-100 bot uses its own **Magic Number (`26092903`)** so it can safely run alongside the Forex & Gold bot (`26092902`) on the same MT5 account, or completely standalone. It automatically discovers your broker's NASDAQ ticker (`NAS100`, `USTEC`, `USTECz`, `US100`, `US100.cash`, `NDX100`, `USTECH`, `NQ100`, etc.).
+
+## Option A: Native MT5 NASDAQ EA (`mt5/JervisNasdaqEA.mq5`)
+
+1. Copy `mt5/JervisNasdaqEA.mq5` into your MT5 data folder under `MQL5\Experts\`.
+2. Open **MetaEditor** (**F4**), open `JervisNasdaqEA.mq5`, and press **F7** to compile (**0 errors, 0 warnings**).
+3. Attach **JervisNasdaqEA** onto your NASDAQ chart (e.g. `USTEC` / `US100` / `NAS100` M5) and enable **Allow Algo Trading**.
+4. Leave `InpBrokerSymbolOverride` blank to auto-discover your broker's NASDAQ symbol automatically.
+
+## Option B: Python NASDAQ Bot (`trading_platform.nasdaq_runner`)
+
+```powershell
+# Dry-run scanner (no orders sent)
+python -m trading_platform.nasdaq_runner --poll-seconds 3
+
+# Active Demo auto-trading + full NASDAQ trade & USD news management
+python -m trading_platform.nasdaq_runner --auto-trade --poll-seconds 3
+```
+
+> Do not run both `JervisNasdaqEA.mq5` and `trading_platform.nasdaq_runner` simultaneously on the same account.

@@ -1,4 +1,4 @@
-"""Proposal-only, deterministic multi-timeframe strategy engine."""
+"""Proposal-only, deterministic multi-timeframe strategy engines."""
 
 from .mtf_pullback import (
     FOREX_JPY_CROSS_PROFILE,
@@ -21,6 +21,18 @@ from .mtf_pullback import (
     wilder_atr_series,
     wilder_rsi_series,
 )
+from .nasdaq_orb_vwap import (
+    NasdaqMarketSnapshot,
+    NasdaqORBVWAPStrategy,
+    NasdaqStrategyConfig,
+    NasdaqTradeManager,
+    NasdaqTradeManagerConfig,
+    OpeningRange,
+    compute_opening_range,
+    compute_session_vwap,
+    is_us_eastern_dst,
+    to_new_york_time,
+)
 
 __all__ = [
     "ADXPoint",
@@ -31,13 +43,23 @@ __all__ = [
     "MTFMarketSnapshot",
     "MTFStrategyConfig",
     "MTFTrendPullbackStrategy",
+    "NasdaqMarketSnapshot",
+    "NasdaqORBVWAPStrategy",
+    "NasdaqStrategyConfig",
+    "NasdaqTradeManager",
+    "NasdaqTradeManagerConfig",
+    "OpeningRange",
     "check_m15_trend_direction",
+    "compute_opening_range",
+    "compute_session_vwap",
     "detect_entry_confirmation",
     "ema_series",
     "is_in_active_session",
+    "is_us_eastern_dst",
     "pip_size_for_symbol",
     "profile_for_symbol",
     "sma",
+    "to_new_york_time",
     "true_range_series",
     "wilder_adx_series",
     "wilder_atr_series",
