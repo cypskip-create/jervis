@@ -1,281 +1,280 @@
+"""Unit and synthetic multi-timeframe tests for MTFTrendPullbackStrategy."""
+
+from __future__ import annotations
+
 import unittest
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 
-from trading_platform.domain import StrategyDecision
-from trading_platform.market_structure import Candle, Direction, LiquiditySide
+from trading_platform.market_structure import Candle, Direction
 from trading_platform.strategies import (
-    ConfirmationMode,
-    ForexContinuationStrategy,
-    ForexLiquidityStrategy,
-    GoldStrategy,
-    LiquidityLevel,
-    NasdaqStrategy,
-    StrategyConfig,
-    StrategyFrame,
-    StructuralEvent,
-    candle_confirmation,
+    GOLD_PROFILE,
+    MTFMarketSnapshot,
+    MTFStrategyConfig,
+    MTFTrendPullbackStrategy,
+    check_m15_trend_direction,
+    detect_entry_confirmation,
+    ema_series,
+    is_in_active_session,
+    profile_for_symbol,
+    wilder_adx_series,
+    wilder_atr_series,
+    wilder_rsi_series,
 )
 
-NOW = datetime.now(UTC)
+LONDON_NY_TIME = datetime(2026, 6, 10, 13, 15, tzinfo=UTC)  # Wednesday 13:15 UTC
 
 
-def frame(index: int, candle: Candle, **changes: object) -> StrategyFrame:
-    values: dict[str, object] = {
-        "symbol": "NAS100",
-        "asset_class": "index",
-        "timestamp": NOW + timedelta(minutes=index),
-        "bar_index": index,
-        "timeframe": "M5",
-        "candle": candle,
-        "context_direction": Direction.BULLISH,
-        "target_level": 112.0,
-    }
-    values.update(changes)
-    return StrategyFrame(**values)  # type: ignore[arg-type]
+def _trend_candles(
+    count: int,
+    *,
+    start: float,
+    step: float,
+    spread_bar: float,
+) -> list[Candle]:
+    """Generate clean directional trending OHLC bars."""
+    candles: list[Candle] = []
+    price = start
+    for _ in range(count):
+        o = price
+        c = price + step
+        hi = max(o, c) + spread_bar * 0.4
+        lo = min(o, c) - spread_bar * 0.4
+        candles.append(Candle(o, hi, lo, c))
+        price = c
+    return candles
 
 
-def config(**changes: object) -> StrategyConfig:
-    values: dict[str, object] = {
-        "minimum_rr": Decimal("2"),
-        "maximum_setup_bars": 20,
-        "zone_tolerance": 0.5,
-        "sweep_penetration": 0.05,
-        "stop_buffer": 0.05,
-        "retest_tolerance": 0.15,
-        "confirmation_mode": ConfirmationMode.DISPLACEMENT,
-    }
-    values.update(changes)
-    return StrategyConfig(**values)  # type: ignore[arg-type]
+def _bullish_pullback_m5(
+    *,
+    base: float = 1.1000,
+    step: float = 0.00025,
+    bar_size: float = 0.0005,
+) -> list[Candle]:
+    """Build a realistic oscillating M5 uptrend with a pullback into EMA20 + engulfing turn."""
+    bars: list[Candle] = []
+    price = base
+    # 72 oscillating bullish-trend bars (realistic swings so RSI hovers ~55-65)
+    pattern = (step * 1.6, step * 1.2, -step * 0.9, step * 1.1, -step * 0.7, step * 0.9)
+    for i in range(72):
+        delta = pattern[i % len(pattern)]
+        o = price
+        c = price + delta
+        bars.append(Candle(o, max(o, c) + bar_size * 0.3, min(o, c) - bar_size * 0.3, c))
+        price = c
+    # 4-bar corrective pullback dipping into EMA20 and pushing RSI <= 48
+    for d in (-0.0005, -0.0006, -0.0006, -0.0004):
+        o = price
+        c = price + d
+        bars.append(Candle(o, o + 0.00015, c - 0.00020, c))
+        price = c
+    # Final confirmation bar: strong bullish engulfing candle closing high
+    prev = bars[-1]
+    confirm = Candle(
+        open=prev.close - 0.00005,
+        high=prev.open + 0.00055,
+        low=prev.low - 0.00010,
+        close=prev.open + 0.00045,
+    )
+    bars.append(confirm)
+    return bars
 
 
-def bullish_bos(index: int, when: datetime, timeframe: str = "M5") -> StructuralEvent:
-    return StructuralEvent("bos", Direction.BULLISH, 102.0, index, when, timeframe)
+def _bearish_pullback_m5(
+    *,
+    base: float = 1.1500,
+    step: float = -0.00025,
+    bar_size: float = 0.0005,
+) -> list[Candle]:
+    """Build a realistic oscillating M5 downtrend with a rally into EMA20 + bearish engulfing."""
+    bars: list[Candle] = []
+    price = base
+    pattern = (step * 1.6, step * 1.2, -step * 0.9, step * 1.1, -step * 0.7, step * 0.9)
+    for i in range(72):
+        delta = pattern[i % len(pattern)]
+        o = price
+        c = price + delta
+        bars.append(Candle(o, max(o, c) + bar_size * 0.3, min(o, c) - bar_size * 0.3, c))
+        price = c
+    for rise in (0.0005, 0.0006, 0.0006, 0.0004):
+        o = price
+        c = price + rise
+        bars.append(Candle(o, c + 0.00020, o - 0.00015, c))
+        price = c
+    prev = bars[-1]
+    confirm = Candle(
+        open=prev.close + 0.00005,
+        high=prev.high + 0.00010,
+        low=prev.open - 0.00055,
+        close=prev.open - 0.00045,
+    )
+    bars.append(confirm)
+    return bars
 
 
-def bullish_choch(index: int, when: datetime, timeframe: str = "M5") -> StructuralEvent:
-    return StructuralEvent("choch", Direction.BULLISH, 101.0, index, when, timeframe)
+class MTFStrategyTests(unittest.TestCase):
+    def test_wilder_indicators_produce_expected_directional_values(self) -> None:
+        up = _trend_candles(240, start=1.0500, step=0.0004, spread_bar=0.0008)
+        closes = [c.close for c in up]
+        e50 = ema_series(closes, 50)
+        e200 = ema_series(closes, 200)
+        self.assertGreater(e50[-1], e200[-1])
 
+        atr = wilder_atr_series(up, 14)
+        self.assertGreater(atr[-1], 0.0)
 
-class StrategyTests(unittest.TestCase):
-    def test_gold_requires_aligned_context_pullback_and_confirmed_break(self) -> None:
-        strategy = GoldStrategy(config())
-        location = frame(
-            1,
-            Candle(100.5, 101, 99.8, 100.2),
+        rsi = wilder_rsi_series(closes, 14)
+        self.assertGreater(rsi[-1], 80.0)
+
+        adx = wilder_adx_series(up, 14)
+        self.assertGreater(adx[-1].adx, 25.0)
+        self.assertGreater(adx[-1].plus_di, adx[-1].minus_di)
+
+    def test_session_filter_allows_london_ny_and_blocks_asian_and_weekend(self) -> None:
+        cfg = MTFStrategyConfig(enable_session_filter=True)
+        self.assertTrue(is_in_active_session(datetime(2026, 6, 10, 8, 0, tzinfo=UTC), cfg)[0])
+        self.assertTrue(is_in_active_session(datetime(2026, 6, 10, 15, 30, tzinfo=UTC), cfg)[0])
+        self.assertFalse(is_in_active_session(datetime(2026, 6, 10, 3, 0, tzinfo=UTC), cfg)[0])
+        self.assertFalse(is_in_active_session(datetime(2026, 6, 12, 19, 0, tzinfo=UTC), cfg)[0])
+        self.assertFalse(is_in_active_session(datetime(2026, 6, 13, 12, 0, tzinfo=UTC), cfg)[0])
+
+    def test_bullish_eurusd_mtf_pullback_emits_valid_proposal(self) -> None:
+        h1 = tuple(_trend_candles(240, start=1.0500, step=0.0003, spread_bar=0.0008))
+        m15 = tuple(_trend_candles(100, start=1.1000, step=0.0002, spread_bar=0.0006))
+        m5 = tuple(_bullish_pullback_m5(base=1.1050))
+        last_close = m5[-1].close
+        snap = MTFMarketSnapshot(
+            symbol="EURUSD",
+            asset_class="forex",
+            timestamp=LONDON_NY_TIME,
+            bid=last_close,
+            ask=last_close + 0.00008,
+            h1_candles=h1,
+            m15_candles=m15,
+            m5_candles=m5,
+            digits=5,
+        )
+        decision = MTFTrendPullbackStrategy().analyze(snap)
+        self.assertEqual(decision.state, "PROPOSED", f"unexpected: {decision}")
+        assert decision.proposal is not None
+        self.assertEqual(decision.proposal.direction, Direction.BULLISH)
+        self.assertLess(decision.proposal.stop_loss, decision.proposal.entry)
+        self.assertGreater(decision.proposal.take_profit, decision.proposal.entry)
+        self.assertGreaterEqual(decision.proposal.reward_risk, Decimal("1.95"))
+
+    def test_bearish_gbpusd_mtf_pullback_emits_valid_short_proposal(self) -> None:
+        h1 = tuple(_trend_candles(240, start=1.3500, step=-0.0003, spread_bar=0.0008))
+        m15 = tuple(_trend_candles(100, start=1.2900, step=-0.0002, spread_bar=0.0006))
+        m5 = tuple(_bearish_pullback_m5(base=1.2800))
+        last_close = m5[-1].close
+        snap = MTFMarketSnapshot(
+            symbol="GBPUSD",
+            asset_class="forex",
+            timestamp=LONDON_NY_TIME,
+            bid=last_close,
+            ask=last_close + 0.00010,
+            h1_candles=h1,
+            m15_candles=m15,
+            m5_candles=m5,
+            digits=5,
+        )
+        decision = MTFTrendPullbackStrategy().analyze(snap)
+        self.assertEqual(decision.state, "PROPOSED", f"unexpected: {decision}")
+        assert decision.proposal is not None
+        self.assertEqual(decision.proposal.direction, Direction.BEARISH)
+        self.assertGreater(decision.proposal.stop_loss, decision.proposal.entry)
+        self.assertLess(decision.proposal.take_profit, decision.proposal.entry)
+        self.assertGreaterEqual(decision.proposal.reward_risk, Decimal("1.95"))
+
+    def test_gold_profile_uses_gold_rr_and_spread_rules(self) -> None:
+        self.assertEqual(profile_for_symbol("XAUUSD"), GOLD_PROFILE)
+        self.assertEqual(profile_for_symbol("GOLD"), GOLD_PROFILE)
+        h1 = tuple(_trend_candles(240, start=2300.0, step=0.6, spread_bar=2.0))
+        m15 = tuple(_trend_candles(100, start=2400.0, step=0.4, spread_bar=1.5))
+        # Build scaled oscillating gold M5 pullback
+        bars: list[Candle] = []
+        p = 2420.0
+        gold_pat = (0.70, 0.55, -0.40, 0.50, -0.35, 0.45)
+        for i in range(72):
+            delta = gold_pat[i % len(gold_pat)]
+            bars.append(Candle(p, max(p, p + delta) + 0.4, min(p, p + delta) - 0.4, p + delta))
+            p += delta
+        for d in (-0.9, -1.0, -1.0, -0.7):
+            bars.append(Candle(p, p + 0.25, p + d - 0.3, p + d))
+            p += d
+        prev = bars[-1]
+        bars.append(Candle(prev.close - 0.1, prev.open + 1.0, prev.low - 0.1, prev.open + 0.9))
+        last_close = bars[-1].close
+
+        # Wide spread on Gold is blocked
+        wide_snap = MTFMarketSnapshot(
             symbol="XAUUSD",
             asset_class="gold",
-            ema_fast=101.0,
-            ema_slow=100.0,
-            ema_slope=0.1,
-            support_levels=(100.0,),
-            structural_invalidation=99.0,
-            confirmation_level=101.0,
-            target_level=110.0,
+            timestamp=LONDON_NY_TIME,
+            bid=last_close,
+            ask=last_close + 1.20,
+            h1_candles=h1,
+            m15_candles=m15,
+            m5_candles=tuple(bars),
+            digits=2,
         )
-        self.assertEqual(strategy.analyze(location).state, "WAIT_CONFIRMATION")
-        decision = strategy.analyze(
-            frame(
-                2,
-                Candle(101.2, 102.5, 101.1, 102.4),
-                symbol="XAUUSD",
-                asset_class="gold",
-                ema_fast=101.0,
-                ema_slow=100.0,
-                ema_slope=0.1,
-                support_levels=(100.0,),
-                structural_invalidation=99.0,
-                confirmation_level=101.0,
-                target_level=110.0,
-            )
-        )
-        self.assertIsNotNone(decision.proposal)
-        self.assertGreaterEqual(decision.proposal.reward_risk, Decimal("2"))
+        self.assertEqual(MTFTrendPullbackStrategy().analyze(wide_snap).state, "SPREAD_BLOCKED")
 
-    def test_gold_neutral_or_unaligned_context_blocks_setup(self) -> None:
-        strategy = GoldStrategy(config())
-        decision = strategy.analyze(
-            frame(
-                1,
-                Candle(100, 101, 99, 100.2),
-                symbol="XAUUSD",
-                asset_class="gold",
-                context_direction=None,
-                ema_fast=101,
-                ema_slow=100,
-                ema_slope=0.1,
-                support_levels=(100,),
-            )
+        # Normal tight spread emits Gold 2.2R proposal
+        tight_snap = MTFMarketSnapshot(
+            symbol="XAUUSD",
+            asset_class="gold",
+            timestamp=LONDON_NY_TIME,
+            bid=last_close,
+            ask=last_close + 0.25,
+            h1_candles=h1,
+            m15_candles=m15,
+            m5_candles=tuple(bars),
+            digits=2,
         )
-        self.assertIsNone(decision.proposal)
-        self.assertEqual(decision.state, "CONTEXT")
+        decision = MTFTrendPullbackStrategy().analyze(tight_snap)
+        self.assertEqual(decision.state, "PROPOSED", f"unexpected: {decision}")
+        assert decision.proposal is not None
+        self.assertGreaterEqual(decision.proposal.reward_risk, Decimal("2.15"))
 
-    def test_nasdaq_full_sequence_emits_only_after_confirmation(self) -> None:
-        strategy = NasdaqStrategy(config())
-        swept = strategy.analyze(
-            frame(
-                100,
-                Candle(100.5, 101, 99.8, 100.2),
-                liquidity_levels=(LiquidityLevel(100, LiquiditySide.SELL_SIDE, "equal lows"),),
-            )
-        )
-        self.assertEqual(swept.state, "WAIT_CHOCH")
-        self.assertIsNone(swept.proposal)
-
-        choch_time = NOW + timedelta(minutes=102)
-        choch = strategy.analyze(
-            frame(102, Candle(100.2, 101.5, 100, 101.3), choch=bullish_choch(102, choch_time))
-        )
-        self.assertEqual(choch.state, "WAIT_BOS")
-
-        bos_time = NOW + timedelta(minutes=103)
-        bos = strategy.analyze(
-            frame(103, Candle(101.4, 102.5, 101.2, 102.3), bos=bullish_bos(103, bos_time))
-        )
-        self.assertEqual(bos.state, "WAIT_RETEST")
-
-        retest = strategy.analyze(frame(104, Candle(102.1, 102.3, 101.9, 102.05)))
-        self.assertEqual(retest.state, "WAIT_CONFIRMATION")
-        self.assertIsNone(retest.proposal)
-
-        confirmed = strategy.analyze(
-            frame(
-                105,
-                Candle(102.1, 103.4, 102.0, 103.2),
-                previous_candle=Candle(102.5, 102.7, 101.8, 102.0),
-                target_level=112,
-            )
-        )
-        self.assertEqual(confirmed.state, "PROPOSED")
-        self.assertIsNotNone(confirmed.proposal)
-        self.assertEqual(confirmed.proposal.strategy_key, "nasdaq_sweep")
-
-    def test_nasdaq_does_not_chase_missed_retest_and_expires(self) -> None:
-        strategy = NasdaqStrategy(config(maximum_setup_bars=3))
-        strategy.analyze(
-            frame(
-                10,
-                Candle(100.5, 101, 99.8, 100.2),
-                liquidity_levels=(LiquidityLevel(100, LiquiditySide.SELL_SIDE, "PDL"),),
-            )
-        )
-        strategy.analyze(
-            frame(
-                11,
-                Candle(100, 101.3, 99.9, 101.2),
-                choch=bullish_choch(11, NOW + timedelta(minutes=10, seconds=30)),
-            )
-        )
-        strategy.analyze(
-            frame(
-                12,
-                Candle(101.3, 102.4, 101.2, 102.3),
-                bos=bullish_bos(12, NOW + timedelta(minutes=11, seconds=30)),
-            )
-        )
-        no_retest = strategy.analyze(frame(13, Candle(104, 105, 103.8, 104.8)))
-        self.assertIn("will not be chased", no_retest.reasons[0])
-        expired = strategy.analyze(frame(14, Candle(104, 105, 103.8, 104.8)))
-        self.assertEqual(expired.state, "EXPIRED")
-
-    def test_forex_a_uses_m15_choch_and_m5_bos(self) -> None:
-        strategy = ForexLiquidityStrategy(config())
-        strategy.analyze(
-            frame(
-                100,
-                Candle(100.5, 101, 99.8, 100.2),
-                symbol="EURUSD",
-                asset_class="forex",
-                liquidity_levels=(LiquidityLevel(100, LiquiditySide.SELL_SIDE, "Asian low"),),
-            )
-        )
-        m15_time = NOW + timedelta(minutes=101)
-        self.assertEqual(
-            strategy.analyze(
-                frame(
-                    101, Candle(100.2, 101.4, 100.1, 101.2), choch=bullish_choch(8, m15_time, "M15")
-                )
-            ).state,
-            "WAIT_BOS",
-        )
-        m5_time = NOW + timedelta(minutes=102)
-        self.assertEqual(
-            strategy.analyze(
-                frame(102, Candle(101.3, 102.5, 101.2, 102.3), bos=bullish_bos(102, m5_time))
-            ).state,
-            "WAIT_RETEST",
-        )
-
-    def test_forex_continuation_completes_without_a_liquidity_sweep(self) -> None:
-        strategy = ForexContinuationStrategy(config())
-        start = frame(
-            1,
-            Candle(100.3, 100.5, 99.9, 100.2),
+    def test_m15_misalignment_blocks_entry(self) -> None:
+        h1 = tuple(_trend_candles(240, start=1.0500, step=0.0003, spread_bar=0.0008))
+        # M15 trending DOWN against H1 UP
+        m15 = tuple(_trend_candles(100, start=1.1500, step=-0.0002, spread_bar=0.0006))
+        m5 = tuple(_bullish_pullback_m5(base=1.1050))
+        self.assertEqual(check_m15_trend_direction(m15), Direction.BEARISH)
+        snap = MTFMarketSnapshot(
             symbol="EURUSD",
             asset_class="forex",
-            support_levels=(100,),
+            timestamp=LONDON_NY_TIME,
+            bid=m5[-1].close,
+            ask=m5[-1].close + 0.00008,
+            h1_candles=h1,
+            m15_candles=m15,
+            m5_candles=m5,
         )
-        self.assertEqual(strategy.analyze(start).state, "WAIT_COMPRESSION_OR_REJECTION")
-        compression = frame(
-            2,
-            Candle(100.1, 100.3, 100, 100.2),
-            symbol="EURUSD",
-            asset_class="forex",
-            support_levels=(100,),
-            compression_atr=0.5,
-        )
-        self.assertEqual(strategy.analyze(compression).state, "WAIT_BOS")
-        bos = strategy.analyze(
-            frame(
-                3,
-                Candle(100.4, 101.5, 100.3, 101.3),
-                symbol="EURUSD",
-                asset_class="forex",
-                support_levels=(100,),
-                bos=bullish_bos(3, NOW + timedelta(minutes=3)),
-            )
-        )
-        self.assertEqual(bos.state, "WAIT_RETEST")
-        self.assertIsNone(bos.proposal)
-        retest = strategy.analyze(
-            frame(
-                4, Candle(101.9, 102.2, 101.8, 102.05), symbol="EURUSD",
-                asset_class="forex", target_level=112,
-            )
-        )
-        self.assertEqual(retest.state, "WAIT_CONFIRMATION")
-        confirmed = strategy.analyze(
-            frame(
-                5, Candle(102.1, 103.5, 102.0, 103.2),
-                previous_candle=Candle(102.2, 102.3, 101.8, 102.0),
-                symbol="EURUSD", asset_class="forex", target_level=112,
-                structural_invalidation=99,
-            )
-        )
-        self.assertEqual(confirmed.state, "PROPOSED")
-        self.assertEqual(confirmed.proposal.strategy_key, "fx_trend_continuation")
+        self.assertEqual(MTFTrendPullbackStrategy().analyze(snap).state, "M15_MISALIGNED")
 
-    def test_confirmation_models_are_explicit_and_strategy_only_proposes(self) -> None:
-        previous = Candle(10, 10.5, 9.5, 9.7)
-        bullish_engulf = Candle(9.6, 10.7, 9.5, 10.6)
-        self.assertTrue(candle_confirmation(
-            bullish_engulf, previous, Direction.BULLISH,
-            config(confirmation_mode=ConfirmationMode.ENGULFING),
-        ))
-        self.assertTrue(candle_confirmation(
-            Candle(10, 10.8, 9.8, 10.7), previous, Direction.BULLISH,
-            config(confirmation_mode=ConfirmationMode.DISPLACEMENT),
-        ))
-        self.assertFalse(candle_confirmation(
-            Candle(10, 10.4, 9.8, 10.2), previous, Direction.BULLISH,
-            config(confirmation_mode=ConfirmationMode.DISPLACEMENT),
-        ))
-        self.assertTrue(candle_confirmation(
-            Candle(10.4, 10.5, 9.3, 10.45), previous, Direction.BULLISH,
-            config(confirmation_mode=ConfirmationMode.REJECTION),
-        ))
-        strategy = ForexContinuationStrategy(config(confirmation_mode=ConfirmationMode.ENGULFING))
-        self.assertIsInstance(strategy.analyze(frame(2, previous)), StrategyDecision)
+    def test_confirmation_patterns_detect_pin_bar_engulfing_and_displacement(self) -> None:
+        prev_bear = Candle(1.1020, 1.1025, 1.1005, 1.1010)
+        self.assertEqual(
+            detect_entry_confirmation(
+                Candle(1.1009, 1.1028, 1.1004, 1.1025), prev_bear, Direction.BULLISH
+            ),
+            "bullish_engulfing",
+        )
+        self.assertEqual(
+            detect_entry_confirmation(
+                Candle(1.1015, 1.1020, 1.0990, 1.1018), prev_bear, Direction.BULLISH
+            ),
+            "bullish_rejection_pin",
+        )
+        self.assertEqual(
+            detect_entry_confirmation(
+                Candle(1.1015, 1.1035, 1.1014, 1.1033), prev_bear, Direction.BULLISH
+            ),
+            "bullish_displacement",
+        )
 
 
 if __name__ == "__main__":

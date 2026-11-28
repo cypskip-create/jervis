@@ -36,6 +36,7 @@ class SettingsTests(unittest.TestCase):
             "os.environ",
             {
                 "TRADING_PLATFORM_CONFIG": "config/defaults.toml",
+                "TRADING_PLATFORM_DOTENV": "nonexistent.env",
                 "TRADING_PLATFORM_MAX_OPEN_POSITIONS": "7",
                 "TRADING_PLATFORM_UNRELATED": "ignored",
             },

@@ -1,59 +1,44 @@
-# Strategy State Machines (research baselines)
+# Strategy Specification: Multi-Timeframe Trend Pullback (`mtf_trend_pullback_v2.0.0`)
 
-All strategies are proposal generators. Every threshold below is configuration, not a claim of edge. No setup may use an unconfirmed future pivot. A pivot with `left=L, right=R` becomes usable only after R bars have closed; historical signals are timestamped no earlier than that confirmation bar.
+Designed specifically for liquid **Forex pairs** (`EURUSD`, `GBPUSD`, `USDJPY`, `AUDUSD`, `USDCAD`, `USDCHF`, `EURGBP`, `EURJPY`, `GBPJPY`) and **Spot Gold** (`XAUUSD`). *(NASDAQ / US100 is intentionally excluded and will be built as a separate dedicated bot with index-specific logic.)*
 
-## Shared objective definitions
+## 1. Multi-Timeframe Architecture
 
-- **Confirmed pivot high/low:** bar extreme strictly exceeds/is below the corresponding `L` bars before and `R` bars after; tie policy (`reject` by default) is configurable. Right-side bars are confirmation delay, never available at the pivot timestamp.
-- **Equal highs/lows:** two or more confirmed pivots within `tolerance = max(min_ticks, ATR × tolerance_atr)` over a configurable lookback; cluster count is configurable.
-- **Break of structure (BOS):** completed close beyond the latest relevant confirmed pivot by `break_buffer` ticks/ATR. Wick-only crossing does not qualify.
-- **Change of character (CHoCH):** first qualifying close through the opposing structural pivot after a directional context/sweep; requires a configurable prior structure direction.
-- **Liquidity sweep:** quote/bar extreme crosses a known liquidity level by a minimum buffer and closes back on the unswept side within that bar (or configured reclaim window). Wick excursion is recorded.
-- **Retest:** after a confirmed close break, price revisits the broken level within a tolerance band before expiry; no entry on the BOS bar unless the configured minimum delay is zero.
-- **Displacement:** body/range and close-location thresholds, optionally normalized by ATR; all values configurable. **Rejection:** wick/body ratio plus close location relative to candle range. **Engulfing:** current real body contains prior real body and closes in the intended direction.
-- **Support/resistance:** clusters of confirmed pivots/reactions, ranked by reaction count, recency and timeframe. Minimum reactions, clustering tolerance and recency decay are parameters; a single arbitrary candle is insufficient.
-- **Ranging/trending/abnormal:** quantified using normalized ATR, structure direction/persistence and configurable trend-strength thresholds. Undefined evidence is neutral.
+| Timeframe | Role | Rules |
+| :--- | :--- | :--- |
+| **H1** | Macro Trend & Strength | **Bullish:** `Close > EMA(50) > EMA(200)`, `EMA(50)` sloping up over 3 bars, `ADX(14) >= 20`, `+DI > -DI`. **Bearish:** inverse. Otherwise **Neutral** (no trades). |
+| **M15** | Intermediate Alignment & Volatility Regime | `EMA(20)` aligned with H1 trend vs `EMA(50)` and `M15 Close` holding beyond `EMA(50)`. M15 `ATR(14) / SMA(ATR, 20) >= 0.55` (blocks dead/choppy ranges). |
+| **M5** | Precision Execution | Pullback into `EMA(20)` value zone (`±0.35 × ATR`) within the last 4 closed bars without breaking `EMA(50)` (`±0.50 × ATR`), short-term `RSI(14)` pullback (`<= 46` long / `>= 54` short) turning back in trend direction, plus closed-bar candle confirmation (**Engulfing**, **Pin-Bar Rejection**, or **Displacement Close**). |
 
-## Gold (`gold_v1.0.0`)
+## 2. Asset-Calibrated Volatility & Spread Parameters
 
-Configurable context timeframe(s), setup M15 and execution M5 by default. States: `CONTEXT → WAIT_PULLBACK → WAIT_CONFIRMATION → PROPOSED → INVALID/EXPIRED`.
+| Profile | Symbols | SL Bounds (M5 ATR) | Target R:R | Max Spread | Trail Multiplier |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `forex_major` | EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, EURGBP | `1.3 – 2.5 × ATR` | `2.0R` | `2.5 pips` & `<= 0.25 × ATR` | `1.20 × ATR` |
+| `forex_jpy_cross` | GBPJPY, EURJPY | `1.6 – 3.0 × ATR` | `2.0R` | `3.5 pips` & `<= 0.25 × ATR` | `1.40 × ATR` |
+| `gold` | XAUUSD / GOLD | `1.8 – 3.2 × ATR` | `2.2R` | `0.65 price` & `<= 0.25 × ATR` | `1.50 × ATR` |
 
-1. **CONTEXT:** require aligned higher-timeframe structure and EMA(9/21) ordering, slope and minimum separation. Neutral/mixed structure blocks trend-following setup.
-2. **WAIT_PULLBACK:** price enters a support/resistance zone built from confirmed multi-timeframe pivots/reactions. Optional Fibonacci confluence derives retracement from the most recent confirmed impulse swing; candidate levels default 0.618/0.786/0.886. Fib touch alone never advances state.
-3. **WAIT_CONFIRMATION:** require configured M15/M5 close-based confirmation (structure break/displacement/rejection). Record each gate and its evidence.
-4. **PROPOSED:** entry after confirmation, structural invalidation beyond the relevant swing/zone plus spread/volatility buffer. Target is the next opposing structural/liquidity zone. Reject if achievable RR is below configurable baseline 2.5. No target stretching to pass RR.
-5. Invalidate on context reversal, structural invalidation, maximum setup age, or target becoming unreachable under configured rules.
+## 3. Session Liquidity Filter
 
-Empirical parameters: EMA periods/slope window; pivot L/R; zone clustering/reaction count; fib swing selection/level tolerance; confirmation model; buffers; expiry; minimum RR; target selection and session filters.
+- Active trading window: **07:00 – 17:00 UTC** (London Open through London/NY overlap and NY morning).
+- Friday entry cutoff: **18:00 UTC** (no new trades before the weekend).
 
-## NASDAQ (`nasdaq_sweep_v1.0.0`)
+## 4. Full Active Trade Lifecycle Management (Entry to Close)
 
-States: `CONTEXT → WAIT_SWEEP → WAIT_CHOCH → WAIT_BOS → WAIT_RETEST → WAIT_CONFIRMATION → PROPOSED → INVALID/EXPIRED`.
+Every order carries a broker-side **hard Stop Loss** and **hard Take Profit** at entry as a permanent fail-safe. In addition, the active trade manager supervises every open position continuously:
 
-1. **CONTEXT:** 4H confirmed HH/HL or LH/LL swing sequence defines bullish/bearish; mixed/ranging is neutral and blocks trend mode. 1H levels include confirmed pivots, PDH/PDL, prior-week high/low and configured reaction zones. 15M bias must agree unless counter-trend mode is explicitly enabled (off by default).
-2. **WAIT_SWEEP:** require wick penetration and reclaim of a meaningful level: longs take sell-side liquidity below a low; shorts take buy-side liquidity above a high. Sweep alone never enters.
-3. **WAIT_CHOCH:** after sell-side sweep require a 5M close above the relevant confirmed bearish structural high for long; after buy-side sweep require close below relevant bullish structural low for short. Exact reference-pivot selection is deterministic and recorded.
-4. **WAIT_BOS:** require a subsequent close beyond the next qualifying structure in the intended direction within `bos_expiry_bars`.
-5. **WAIT_RETEST:** revisit BOS level/zone within configured tick/ATR tolerance and before retest expiry. Never chase a missed retest.
-6. **WAIT_CONFIRMATION:** require one configured rejection, engulfing or displacement model. Then propose entry; SL beyond sweep extreme plus buffer; TP at next opposing liquidity/structure. Reject if genuine target gives RR under configurable default 2.0 (2.0/3.0 research variants).
-7. Any opposite structural break, expired sequence, changed context or invalid stop/target resets/invalidate state.
-
-Empirical parameters: swing L/R; trend sequence definition; level salience and equality tolerance; sweep buffer/reclaim; CHoCH/BOS pivot selection and buffers; BOS/retest expiry; retest tolerance; confirmation thresholds; target ranking; stop buffer; min RR; session and volatility filters.
-
-## Forex (`forex_v1.0.0`)
-
-Separate setup IDs: `fx_liquidity_pullback` and `fx_trend_continuation`; report and backtest independently. Timeframe defaults D1 context, H4 regime/trend, H1 structure, M15 setup, M5 execution. Sessions use IANA time zones and DST-aware boundaries.
-
-Common regime states: `TRENDING`, `RANGING`, `ABNORMAL_VOLATILITY`, `NEUTRAL`. Classification combines structure persistence, normalized ATR and EMA slope/separation under explicit configurable thresholds. Abnormal volatility blocks entries by default.
-
-Common context/location levels: PDH/PDL, prior-week high/low, session highs/lows, confirmed H1 pivots/equal highs-lows, clustered S/R and optional round-number bands. Level provenance and source timeframe are retained.
-
-- **Setup A liquidity/pullback:** `CONTEXT → WAIT_LOCATION → WAIT_SWEEP → WAIT_CHOCH_M15 → WAIT_BOS_M5 → WAIT_RETEST → WAIT_CONFIRMATION → PROPOSED`. Require aligned H4/H1 trend, meaningful pullback location, opposite-side liquidity sweep, close-confirmed M15 CHoCH/displacement, M5 BOS, retest and confirmation. Fib 0.618/0.786/0.886 is optional confluence only.
-- **Setup B continuation:** `CONTEXT → WAIT_PULLBACK → WAIT_LOCATION → WAIT_COMPRESSION_OR_REJECTION → WAIT_BOS → WAIT_RETEST → WAIT_CONFIRMATION → PROPOSED`. Require aligned trend, important level, quantified compression/rejection, close BOS, retest and confirmation. A sweep is not mandatory.
-- **Proposal:** structural invalidation plus spread/volatility buffer; target nearest genuine opposing structure/liquidity; enforce configurable achievable RR. Reject when regime, quote freshness, session/news policy or risk disallows entry.
-
-Empirical parameters: regime windows/thresholds; timeframe hierarchy; pivot and equal-level definitions; level ranking; session timezone/window; pullback depth/location; compression/rejection/displacement; confirmation; optional fib tolerance; buffers; expiry; minimum RR; news windows/provider.
-
-## Reproducibility
-
-Every decision stores state transitions, evidence values, strategy version, parameter snapshot/hash, data timestamps and rejection reason. Backtests must replay only information available at each decision time. Definitions and parameters are unit-test targets before live use.
+1. **High-Impact Financial News Protection:**
+   - Blocks new entries **30 minutes before** through **20 minutes after** high-impact economic releases matching the symbol's currencies (`EUR`/`USD` for EURUSD, `GBP`/`JPY` for GBPJPY, `USD` for XAUUSD).
+   - **Proactively closes open positions 15 minutes before** a high-impact release on an affected currency so trades are not caught in news whipsaws or spread explosions.
+   - **MQL5 EA:** uses MT5's built-in Economic Calendar (`CalendarValueHistory`).
+   - **Python Bot:** uses cached ForexFactory weekly JSON feed (`ff_calendar_thisweek.json`) with offline cache fallback.
+2. **Unscheduled Flash-Volatility Circuit Breaker:**
+   - Detects sudden breaking news shocks (spread `>= 3.5×` limit or forming M5 bar `>= 3.0× ATR` moving adversely against the position) -> exits immediately and enforces a 15-minute cooldown.
+3. **Breakeven + 50% Partial Profit at `+1.0R`:**
+   - At `+1.0R`, closes 50% of volume (when volume allows splitting above broker `volume_min`) and moves SL to `entry + 0.10R` (risk-free).
+4. **Dynamic ATR Trailing Stop after `+1.3R`:**
+   - Smoothly trails SL behind price using asset-calibrated M5 ATR, strictly respecting broker `stops_level` and `freeze_level`.
+5. **M15 Trend Reversal Early Exit:**
+   - Closes open positions early if the M15 `EMA(20)/EMA(50)` trend flips decisively against the trade.
+6. **Pre-Weekend & Stagnant Trade Protection:**
+   - Flattens open trades Friday at **20:30 UTC** and closes stagnant trades (`< +0.5R`) held longer than 8 hours.

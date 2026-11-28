@@ -50,7 +50,7 @@ class Settings(BaseModel):
         return self
 
 
-def load_settings() -> Settings:
+def load_settings(dotenv_path: Path | None = None) -> Settings:
     """Load defaults, optional TOML overrides, .env, then process environment."""
 
     values: dict[str, object] = {}
@@ -62,9 +62,13 @@ def load_settings() -> Settings:
         values.update(document.get("application", {}))
         values.update(document.get("risk", {}))
 
-    dotenv_path = Path(".env")
-    if dotenv_path.is_file():
-        for raw_line in dotenv_path.read_text(encoding="utf-8").splitlines():
+    env_file = (
+        dotenv_path
+        if dotenv_path is not None
+        else Path(os.getenv("TRADING_PLATFORM_DOTENV", ".env"))
+    )
+    if env_file.is_file():
+        for raw_line in env_file.read_text(encoding="utf-8").splitlines():
             line = raw_line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue

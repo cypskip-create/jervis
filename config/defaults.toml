@@ -4,20 +4,20 @@ mode = "paper"
 database_url = "sqlite:///./dev.sqlite3"
 global_enabled = false
 demo_auto_trade = false
-maximum_gold_spread = 0.75
-maximum_forex_spread_pips = 2.0
+maximum_gold_spread = 0.65
+maximum_forex_spread_pips = 2.5
 
 [risk]
-# Explicit null means unset. Do not enable autonomous execution until configured and tested.
-risk_per_trade_fraction = 0.0025
-max_daily_loss_fraction = 0.01
-max_weekly_loss_fraction = 0.02
-max_drawdown_fraction = 0.05
-max_open_positions = 3
-max_total_open_risk_fraction = 0.01
+risk_per_trade_fraction = 0.005
+max_daily_loss_fraction = 0.02
+max_weekly_loss_fraction = 0.04
+max_drawdown_fraction = 0.08
+max_open_positions = 2
+max_total_open_risk_fraction = 0.02
 
 [symbols]
-enabled = ["XAUUSD", "NAS100", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "EURGBP", "EURJPY", "GBPJPY"]
+# Forex majors, JPY crosses, and Gold (NASDAQ will be built as a separate dedicated bot)
+enabled = ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "EURGBP", "EURJPY", "GBPJPY", "XAUUSD"]
 
 [symbol_mappings]
-# Fill broker-specific symbols only after the target broker is known.
+# Broker-specific symbol suffixes are now auto-discovered at runtime on any MT5 broker.

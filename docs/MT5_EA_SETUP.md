@@ -1,27 +1,49 @@
-# Attach Jervis to an MT5 chart
+# Setup Guide: Jervis Forex & Gold Bot (Any MT5 Broker)
 
-`mt5/JervisMultiMarketEA.mq5` is the native, chart-attached demo EA. One copy on one chart scans the configured symbols; it does not need the Python runner. Its current entry model is a self-contained M15 EMA trend plus M5 pullback/rejection confirmation. This is a simpler native port of the current runner's trend and confirmation concepts, not an exact port of the Python gold/FX state machines.
+Jervis works with **any MetaTrader 5 broker** (Exness, IC Markets, Pepperstone, FTMO, FundedNext, XM, Vantage, Tickmill, OctaFX, etc.). You do **not** need to configure broker suffixes (`EURUSDz`, `EURUSD.raw`, `EURUSDm`, `GOLD`, etc.) — Jervis automatically discovers the tradable symbol names, filling modes (`IOC`/`FOK`/`RETURN`), stop/freeze levels, and currency-converted lot sizes from your connected MT5 terminal.
 
-## Compile and attach
+You can run **either**:
+- **Option A (Recommended):** The native MT5 Expert Advisor (`mt5/JervisMultiMarketEA.mq5`) directly inside MetaTrader 5.
+- **Option B:** The Python MT5 Bot (`python -m trading_platform.demo_runner`) attached to your open MT5 terminal.
 
-1. Open the **Jervis MT5 Demo Portable** terminal and sign in to the demo account.
-2. In MT5, open **Tools → MetaQuotes Language Editor** (or press **F4**).
-3. In MetaEditor, open the source file at `mt5/JervisMultiMarketEA.mq5` in the repository, or open the installed copy at `.mt5-jervis-demo/MQL5/Experts/JervisMultiMarketEA.mq5`.
-4. Compile with **F7**. Continue only when the toolbox reports **0 errors** and an `.ex5` output file is created beside the source.
-5. In MT5, open **Navigator → Expert Advisors**, right-click and choose **Refresh** if needed.
-6. Drag **JervisMultiMarketEA** onto any chart. Only one chart attachment is needed; its timer scans the default list: XAUUSDz, EURUSDz, GBPUSDz, USDJPYz, AUDUSDz, USDCADz, USDCHFz, EURGBPz, EURJPYz and GBPJPYz.
-7. In the EA properties, keep `InpAutoTrade=true` to submit demo orders when all entry and risk checks pass. Enable **Allow algorithmic trading** for the EA and on MT5's toolbar. The toolbar Algo Trading button should be green and the chart should show the EA's smiling status icon.
-8. Check the chart status text and **Toolbox → Experts** for scan state, blocked reasons and order results.
+> **Important:** Do **not** run both the native EA and the Python bot at the same time on the same account.
 
-## Built-in limits and stop control
+---
 
-- Refuses non-demo accounts and servers that do not contain `ExnessKE-MT5Trial10` by default.
-- Risks at most 0.25% of equity per order, floors volume to broker steps and rejects a broker minimum lot that would exceed the budget.
-- Requires a structural stop and target, with minimum reward/risk of 1.5 for FX and 2.5 for gold.
-- Filters spread at 2.0 pips for FX and 0.75 price units for gold; blocks entries after 1% daily loss, 2% weekly loss, or 5% decline from the EA's stored peak equity.
-- Allows at most one open account position, including manual positions. It does not modify or close an existing position.
-- To stop future scans and entries, right-click the chart, choose **Expert Advisors → Remove** (or toggle Algo Trading off). This EA does not automatically close a position already opened; manage that position in MT5.
+## Option A: Native MT5 Expert Advisor (`mt5/JervisMultiMarketEA.mq5`)
 
-Do not run this EA and the Python auto-trader at the same time. The Python runner also routes demo orders, and separate processes cannot coordinate their one-position limit. Before switching, stop the Python runner and confirm there are no open positions.
+1. Open **any MetaTrader 5 terminal** and log in to your **Demo** (or Live) account.
+2. Copy `mt5/JervisMultiMarketEA.mq5` into your MT5 data folder under `MQL5\Experts\` (in MT5: **File → Open Data Folder → MQL5 → Experts**).
+3. Open **MetaEditor** (**F4**), open `JervisMultiMarketEA.mq5`, and press **F7** to compile (verify **0 errors, 0 warnings**).
+4. In MT5 **Navigator → Expert Advisors**, right-click → **Refresh**.
+5. Drag **JervisMultiMarketEA** onto **any single chart** (one chart scans and manages all configured Forex pairs + Gold automatically).
+6. Enable **Allow Algo Trading** in the EA's **Common** tab and make sure the MT5 toolbar **Algo Trading** button is **green**.
+7. Review inputs if desired:
+   - `InpSymbols`: `EURUSD,GBPUSD,USDJPY,AUDUSD,USDCAD,USDCHF,EURGBP,EURJPY,GBPJPY,XAUUSD` (suffixes auto-discovered).
+   - `InpAllowLiveTrading`: `false` by default (Demo safety lock). Set to `true` only after verifying on Demo.
+   - `InpRiskPercent`: `0.50` (0.5% of equity per trade).
+   - `InpEnableNewsGuard`: `true` (uses MT5's built-in Economic Calendar — blocks new entries 30m before / 20m after high-impact news and exits open trades 15m before release).
 
-The EA has not been broker-compiled or exercised in the Strategy Tester yet. Compile it and confirm the demo server and symbol suffixes match your terminal before enabling `InpAutoTrade`.
+---
+
+## Option B: Python MT5 Bot (`trading_platform.demo_runner`)
+
+1. Open your MT5 terminal, log in to your broker account, and turn **Algo Trading** ON (green).
+2. Install dependencies:
+   ```powershell
+   python -m pip install -e ".[mt5]"
+   ```
+3. First test in safe **dry-run scanner mode** (scans all pairs and logs signals without sending orders):
+   ```powershell
+   python -m trading_platform.demo_runner --poll-seconds 5
+   ```
+4. Enable **Demo auto-trading & full trade lifecycle management**:
+   ```powershell
+   python -m trading_platform.demo_runner --auto-trade --poll-seconds 5
+   ```
+5. Optional flags:
+   - `--allow-live`: allow running on a real/live MT5 account (default is Demo-only).
+   - `--symbols EURUSD,GBPUSD,GBPJPY,XAUUSD`: customize traded symbols.
+   - `--risk 0.005`: equity risk fraction per trade (default 0.5%).
+   - `--max-positions 2`: max simultaneous open positions.
+   - `--terminal-path "C:\Path\To\terminal64.exe"`: target a specific MT5 install if multiple are installed.

@@ -10,7 +10,6 @@ from .settings import load_settings
 
 SYMBOLS = (
     ("XAUUSD", "gold"),
-    ("NAS100", "index"),
     ("EURUSD", "forex"),
     ("GBPUSD", "forex"),
     ("USDJPY", "forex"),
@@ -22,10 +21,7 @@ SYMBOLS = (
     ("GBPJPY", "forex"),
 )
 STRATEGIES = (
-    ("gold", "Gold structural pullback"),
-    ("nasdaq_sweep", "NASDAQ liquidity sweep"),
-    ("fx_liquidity_pullback", "Forex liquidity pullback"),
-    ("fx_trend_continuation", "Forex trend continuation"),
+    ("mtf_trend_pullback", "Multi-Timeframe Trend Pullback & Momentum Resumption (H1/M15 -> M5)"),
 )
 
 
