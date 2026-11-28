@@ -301,6 +301,27 @@ class UniversalMT5Tests(unittest.TestCase):
         self.assertEqual(term.sent_requests[0]["position"], 7777)
         self.assertEqual(term.sent_requests[0]["type"], term.ORDER_TYPE_SELL)
 
+    def test_post_loss_cooldown_blocks_reentry_after_recent_stop_out(self) -> None:
+        term = FakeBrokerTerminal(suffix=".raw")
+        now = datetime(2026, 6, 10, 13, 0, tzinfo=UTC)
+        term.history_deals_get = lambda *_: (  # type: ignore[method-assign]
+            SimpleNamespace(
+                symbol="EURUSD.raw",
+                entry=1,
+                profit=-45.0,
+                swap=0.0,
+                commission=-2.0,
+                fee=0.0,
+            ),
+        )
+        client = UniversalMT5Client(UniversalMT5Config(), terminal=term)
+        self.assertTrue(
+            client.last_loss_closed_within("EURUSD.raw", now_utc=now, cooldown_minutes=15)
+        )
+        self.assertFalse(
+            client.last_loss_closed_within("GBPJPY.raw", now_utc=now, cooldown_minutes=15)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

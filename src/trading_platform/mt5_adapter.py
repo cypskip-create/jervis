@@ -283,6 +283,22 @@ def calculate_broker_risk_volume(
         return 0.0, 0.0
 
     raw_vol = risk_budget / loss_per_lot
+
+    # Margin / leverage safety cap: never let a tight stop consume > 25% of equity in margin
+    calc_margin = getattr(terminal, "order_calc_margin", None)
+    if callable(calc_margin):
+        try:
+            margin_per_lot = calc_margin(order_type, broker_symbol, 1.0, entry)
+            if (
+                margin_per_lot is not None
+                and math.isfinite(float(margin_per_lot))
+                and float(margin_per_lot) > 0.0
+            ):
+                max_margin_vol = (equity * 0.25) / float(margin_per_lot)
+                raw_vol = min(raw_vol, max_margin_vol)
+        except Exception:
+            pass
+
     vol = normalize_volume(
         raw_vol,
         vol_min=float(getattr(info, "volume_min", 0.0)),
@@ -1031,6 +1047,35 @@ class UniversalMT5Client:
                     + float(getattr(deal, "fee", 0.0))
                 )
         return total
+
+    def last_loss_closed_within(
+        self, broker_symbol: str, *, now_utc: datetime, cooldown_minutes: int = 15
+    ) -> bool:
+        """Return True if a deal on `broker_symbol` closed at a net loss within cooldown."""
+        if cooldown_minutes <= 0:
+            return False
+        terminal = self.terminal
+        offset = timedelta(seconds=self._server_offset_seconds or 0.0)
+        since = now_utc - timedelta(minutes=cooldown_minutes)
+        deals = terminal.history_deals_get(since + offset, now_utc + offset)
+        if not deals:
+            return False
+        deal_out = int(getattr(terminal, "DEAL_ENTRY_OUT", 1))
+        for deal in deals:
+            if str(getattr(deal, "symbol", "")) != broker_symbol:
+                continue
+            entry_kind = int(getattr(deal, "entry", deal_out))
+            if entry_kind != deal_out:
+                continue
+            net = (
+                float(getattr(deal, "profit", 0.0))
+                + float(getattr(deal, "swap", 0.0))
+                + float(getattr(deal, "commission", 0.0))
+                + float(getattr(deal, "fee", 0.0))
+            )
+            if net < 0.0:
+                return True
+        return False
 
 
 def config_from_environment() -> MT5Config:

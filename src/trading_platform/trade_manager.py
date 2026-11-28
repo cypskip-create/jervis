@@ -64,6 +64,7 @@ class TradeManagerConfig:
     exit_on_high_impact_news: bool = True
     exit_on_flash_shock: bool = True
     exit_on_m15_trend_flip: bool = True
+    m15_flip_max_r: float = 0.80  # Only early-exit losers/flat trades; let +0.8R+ winners trail!
     enable_friday_close: bool = True
     friday_close_hour_utc: int = 20
     friday_close_minute_utc: int = 30
@@ -146,6 +147,7 @@ class ActiveTradeManager:
         news_decision: NewsDecision | None = None,
         flash_shock_adverse: bool = False,
         trail_atr_multiplier_override: float | None = None,
+        chandelier_anchor: float | None = None,
     ) -> TradeManagementAction:
         """Inspect one open position and return the single highest-priority action."""
         cfg = self.config
@@ -217,16 +219,17 @@ class ActiveTradeManager:
                 reason=f"max_hold_stagnant_exit ({held_minutes:.0f}m, {r_multiple:+.2f}R)",
             )
 
-        # 5. Confirmed M15 Intermediate Trend Flip Against Position
+        # 5. Confirmed M15 Trend Flip Exit (only below +0.8R; let runners trail)
         if (
             cfg.exit_on_m15_trend_flip
             and m15_direction is not None
             and m15_direction != position.direction
+            and r_multiple < cfg.m15_flip_max_r
         ):
             return TradeManagementAction(
                 action=ManagementActionType.CLOSE_FULL,
                 ticket=position.ticket,
-                reason=f"m15_trend_reversal_exit ({m15_direction.value})",
+                reason=f"m15_trend_reversal_exit ({m15_direction.value}, {r_multiple:+.2f}R)",
             )
 
         # Ensure SL modification won't violate broker freeze_level around current SL
@@ -288,14 +291,22 @@ class ActiveTradeManager:
                     new_tp=position.current_tp if position.current_tp > 0 else None,
                 )
 
-        # 7. Stage 2: Dynamic ATR Trailing Stop after +1.3R
+        # 7. Stage 2: Adaptive Chandelier / ATR Trailing Stop after +1.3R
         if initial_r > 0 and m5_atr > 0 and r_multiple >= cfg.trail_start_r:
             trail_mult = trail_atr_multiplier_override or cfg.trail_atr_multiplier
             trail_dist = m5_atr * trail_mult
+            # Use smooth 5-bar Chandelier extreme when supplied, else live mark price
+            anchor = mark_price
+            if chandelier_anchor is not None:
+                anchor = (
+                    max(mark_price, chandelier_anchor)
+                    if position.direction == Direction.BULLISH
+                    else min(mark_price, chandelier_anchor)
+                )
             candidate_sl = round(
-                mark_price - trail_dist
+                anchor - trail_dist
                 if position.direction == Direction.BULLISH
-                else mark_price + trail_dist,
+                else anchor + trail_dist,
                 position.digits,
             )
             min_step = max(cfg.min_sl_step_atr * m5_atr, position.point * 2)

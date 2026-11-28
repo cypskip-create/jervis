@@ -87,6 +87,7 @@ class BotConfig:
     news_block_after_minutes: int = 20
     enable_partial_close: bool = True
     enable_friday_close: bool = True
+    post_loss_cooldown_minutes: int = 15
     magic_number: int = 26092902
     terminal_path: str | None = None
     server_filter: str = ""
@@ -229,6 +230,12 @@ class JervisForexGoldBot:
                     (pos.direction == Direction.BULLISH and forming_m5.close < forming_m5.open)
                     or (pos.direction == Direction.BEARISH and forming_m5.close > forming_m5.open)
                 )
+                recent_5 = completed_m5[-5:]
+                chandelier = (
+                    max(c.high for c in recent_5)
+                    if pos.direction == Direction.BULLISH
+                    else min(c.low for c in recent_5)
+                )
 
                 action = self.trade_manager.evaluate(
                     pos,
@@ -238,6 +245,7 @@ class JervisForexGoldBot:
                     news_decision=news_dec,
                     flash_shock_adverse=adverse_shock,
                     trail_atr_multiplier_override=profile.trail_atr_multiplier,
+                    chandelier_anchor=chandelier,
                 )
 
                 if action.action == ManagementActionType.HOLD:
@@ -330,6 +338,12 @@ class JervisForexGoldBot:
                 news_dec = self.news_guard.evaluate(canonical, now)
                 if news_dec.action != NewsAction.ALLOW:
                     continue
+                if self.client.last_loss_closed_within(
+                    broker_sym,
+                    now_utc=now,
+                    cooldown_minutes=self.config.post_loss_cooldown_minutes,
+                ):
+                    continue
 
                 m5_bars = self.client.get_bars(broker_sym, "M5", limit=120)
                 if len(m5_bars) < 60:
@@ -341,6 +355,15 @@ class JervisForexGoldBot:
 
                 h1_bars = self.client.get_bars(broker_sym, "H1", limit=260)
                 m15_bars = self.client.get_bars(broker_sym, "M15", limit=120)
+                pdh: float | None = None
+                pdl: float | None = None
+                try:
+                    d1_bars = self.client.get_bars(broker_sym, "D1", limit=2)
+                    if d1_bars:
+                        pdh = d1_bars[-1].candle.high
+                        pdl = d1_bars[-1].candle.low
+                except Exception:
+                    pass
                 quote = self.client.get_live_quote(broker_sym)
                 info = self.client.terminal.symbol_info(broker_sym)
                 digits = int(getattr(info, "digits", 5)) if info is not None else 5
@@ -356,6 +379,8 @@ class JervisForexGoldBot:
                     m15_candles=tuple(b.candle for b in m15_bars),
                     m5_candles=tuple(b.candle for b in m5_bars),
                     digits=digits,
+                    prev_day_high=pdh,
+                    prev_day_low=pdl,
                 )
                 decision = self.strategy.analyze(snapshot)
                 LOG.info(

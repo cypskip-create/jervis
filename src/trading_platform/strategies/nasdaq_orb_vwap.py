@@ -577,6 +577,8 @@ class NasdaqORBVWAPStrategy:
         tol = 0.40 * m5_atr
 
         if direction == Direction.BULLISH:
+            if not (ema20[-1] > ema50[-1] and ema20[-1] > ema20[-2]):
+                return None
             if cur.close <= session_vwap or cur.close < ema50[-1] - 0.50 * m5_atr:
                 return None
             touched = any(
@@ -589,6 +591,8 @@ class NasdaqORBVWAPStrategy:
                 and 42.0 <= rsi[-1] <= 68.0
             )
         else:
+            if not (ema20[-1] < ema50[-1] and ema20[-1] < ema20[-2]):
+                return None
             if cur.close >= session_vwap or cur.close > ema50[-1] + 0.50 * m5_atr:
                 return None
             touched = any(
@@ -738,6 +742,7 @@ class NasdaqTradeManager:
         m15_direction: Direction | None = None,
         news_decision: NewsDecision | None = None,
         flash_shock_adverse: bool = False,
+        chandelier_anchor: float | None = None,
     ) -> TradeManagementAction:
         cfg = self.config
         utc_now = now.astimezone(UTC)
@@ -813,7 +818,7 @@ class NasdaqTradeManager:
                     reason=f"failed_breakout_time_stop ({held_min:.0f}m, {r_mult:+.2f}R)",
                 )
 
-        # 5. Delegate BE, Partial Close, M15 Reversal, and ATR Trail to shared ActiveTradeManager
+        # 5. Delegate BE, Partial Close, M15 Reversal, and Adaptive Trail to ActiveTradeManager
         base_action = self.base_manager.evaluate(
             position,
             now=now,
@@ -821,6 +826,7 @@ class NasdaqTradeManager:
             m15_direction=m15_direction,
             news_decision=news_decision,
             flash_shock_adverse=flash_shock_adverse,
+            chandelier_anchor=chandelier_anchor,
         )
 
         # 6. Runner Enhancement: When trailing at +1.5R+, tighten behind M5 EMA(9) if better

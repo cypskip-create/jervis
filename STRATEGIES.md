@@ -8,7 +8,7 @@ Designed specifically for liquid **Forex pairs** (`EURUSD`, `GBPUSD`, `USDJPY`, 
 | :--- | :--- | :--- |
 | **H1** | Macro Trend & Strength | **Bullish:** `Close > EMA(50) > EMA(200)`, `EMA(50)` sloping up over 3 bars, `ADX(14) >= 20`, `+DI > -DI`. **Bearish:** inverse. Otherwise **Neutral** (no trades). |
 | **M15** | Intermediate Alignment & Volatility Regime | `EMA(20)` aligned with H1 trend vs `EMA(50)` and `M15 Close` holding beyond `EMA(50)`. M15 `ATR(14) / SMA(ATR, 20) >= 0.55` (blocks dead/choppy ranges). |
-| **M5** | Precision Execution | Pullback into `EMA(20)` value zone (`±0.35 × ATR`) within the last 4 closed bars without breaking `EMA(50)` (`±0.50 × ATR`), short-term `RSI(14)` pullback (`<= 46` long / `>= 54` short) turning back in trend direction, plus closed-bar candle confirmation (**Engulfing**, **Pin-Bar Rejection**, or **Displacement Close**). |
+| **M5** | Precision Execution | **M5 EMA(20) aligned & sloping with trend** vs `EMA(50)` (V-reversal guard), pullback into `EMA(20)` value zone (`±0.35 × ATR`) within the last 4 closed bars without breaking `EMA(50)` (`±0.50 × ATR`), short-term `RSI(14)` pullback (`<= 48` long / `>= 52` short) turning back in trend direction, closed-bar candle confirmation (**Engulfing**, **Pin-Bar Rejection**, or **Displacement Close**), and **>= 1.0R room** before Prior Day High/Low (`PDH`/`PDL`). |
 
 ## 2. Asset-Calibrated Volatility & Spread Parameters
 
@@ -36,12 +36,12 @@ Every order carries a broker-side **hard Stop Loss** and **hard Take Profit** at
    - Detects sudden breaking news shocks (spread `>= 3.5×` limit or forming M5 bar `>= 3.0× ATR` moving adversely against the position) -> exits immediately and enforces a 15-minute cooldown.
 3. **Breakeven + 50% Partial Profit at `+1.0R`:**
    - At `+1.0R`, closes 50% of volume (when volume allows splitting above broker `volume_min`) and moves SL to `entry + 0.10R` (risk-free).
-4. **Dynamic ATR Trailing Stop after `+1.3R`:**
-   - Smoothly trails SL behind price using asset-calibrated M5 ATR, strictly respecting broker `stops_level` and `freeze_level`.
-5. **M15 Trend Reversal Early Exit:**
-   - Closes open positions early if the M15 `EMA(20)/EMA(50)` trend flips decisively against the trade.
-6. **Pre-Weekend & Stagnant Trade Protection:**
-   - Flattens open trades Friday at **20:30 UTC** and closes stagnant trades (`< +0.5R`) held longer than 8 hours.
+4. **Adaptive 5-Bar Chandelier Trailing Stop after `+1.3R`:**
+   - Smoothly trails SL behind the 5-bar high/low extreme using asset-calibrated M5 ATR, strictly respecting broker `stops_level` and `freeze_level`.
+5. **Winner-Protected M15 Trend Reversal Early Exit:**
+   - Closes losing or stagnant open positions (`< +0.8R`) early if the M15 `EMA(20)/EMA(50)` trend flips decisively against the trade, while letting `+0.8R+` winners trail smoothly.
+6. **Pre-Weekend, Margin Cap & Post-Loss Cooldown Protection:**
+   - Flattens open trades Friday at **20:30 UTC**, closes stagnant trades (`< +0.5R`) held longer than 8 hours, caps per-trade margin usage at 25% of equity (`OrderCalcMargin`), and pauses re-entries on a symbol for **15 minutes** after a losing close.
 
 ---
 

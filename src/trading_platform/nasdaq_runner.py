@@ -77,6 +77,7 @@ class NasdaqBotConfig:
     news_exit_before_minutes: int = 15
     news_block_after_minutes: int = 20
     enable_eod_flatten: bool = True
+    post_loss_cooldown_minutes: int = 15
     magic_number: int = 26092903  # Distinct from Forex/Gold bot (26092902)
     terminal_path: str | None = None
     server_filter: str = ""
@@ -240,6 +241,12 @@ class JervisNasdaqBot:
                     (pos.direction == Direction.BULLISH and forming_m5.close < forming_m5.open)
                     or (pos.direction == Direction.BEARISH and forming_m5.close > forming_m5.open)
                 )
+                recent_5 = completed_candles[-5:]
+                chandelier = (
+                    max(c.high for c in recent_5)
+                    if pos.direction == Direction.BULLISH
+                    else min(c.low for c in recent_5)
+                )
                 action = self.trade_manager.evaluate(
                     pos,
                     now=now,
@@ -250,6 +257,7 @@ class JervisNasdaqBot:
                     m15_direction=m15_dir,
                     news_decision=news_dec,
                     flash_shock_adverse=adverse_shock,
+                    chandelier_anchor=chandelier,
                 )
                 if action.action == ManagementActionType.HOLD:
                     continue
@@ -331,6 +339,13 @@ class JervisNasdaqBot:
         news_dec = self.news_guard.evaluate(self.config.canonical_symbol, now)
         if news_dec.action != NewsAction.ALLOW:
             LOG.info("NASDAQ entry blocked by news guard: %s", news_dec.reason)
+            return events
+        if self.client.last_loss_closed_within(
+            self.broker_symbol,
+            now_utc=now,
+            cooldown_minutes=self.config.post_loss_cooldown_minutes,
+        ):
+            LOG.info("NASDAQ entry paused: post-loss cooldown active")
             return events
 
         m5_bars = self.client.get_bars(self.broker_symbol, "M5", limit=140)

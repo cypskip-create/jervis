@@ -68,13 +68,13 @@ def _bullish_pullback_m5(
         c = price + d
         bars.append(Candle(o, o + 0.00015, c - 0.00020, c))
         price = c
-    # Final confirmation bar: strong bullish engulfing candle closing high
+    # Final confirmation bar: strong bullish engulfing reclaiming EMA20 cleanly
     prev = bars[-1]
     confirm = Candle(
         open=prev.close - 0.00005,
-        high=prev.open + 0.00055,
+        high=prev.open + 0.00110,
         low=prev.low - 0.00010,
-        close=prev.open + 0.00045,
+        close=prev.open + 0.00100,
     )
     bars.append(confirm)
     return bars
@@ -105,8 +105,8 @@ def _bearish_pullback_m5(
     confirm = Candle(
         open=prev.close + 0.00005,
         high=prev.high + 0.00010,
-        low=prev.open - 0.00055,
-        close=prev.open - 0.00045,
+        low=prev.open - 0.00110,
+        close=prev.open - 0.00100,
     )
     bars.append(confirm)
     return bars
@@ -275,6 +275,62 @@ class MTFStrategyTests(unittest.TestCase):
             ),
             "bullish_displacement",
         )
+
+    def test_key_level_pdh_blocks_long_entry_with_insufficient_room(self) -> None:
+        h1 = tuple(_trend_candles(240, start=1.0500, step=0.0003, spread_bar=0.0008))
+        m15 = tuple(_trend_candles(100, start=1.1000, step=0.0002, spread_bar=0.0006))
+        m5 = tuple(_bullish_pullback_m5(base=1.1050))
+        last_close = m5[-1].close
+        # Place Prior Day High right above entry (only 0.0003 room < 1R)
+        blocked_snap = MTFMarketSnapshot(
+            symbol="EURUSD",
+            asset_class="forex",
+            timestamp=LONDON_NY_TIME,
+            bid=last_close,
+            ask=last_close + 0.00008,
+            h1_candles=h1,
+            m15_candles=m15,
+            m5_candles=m5,
+            digits=5,
+            prev_day_high=last_close + 0.00030,
+            prev_day_low=last_close - 0.01000,
+        )
+        blocked_dec = MTFTrendPullbackStrategy().analyze(blocked_snap)
+        self.assertEqual(blocked_dec.state, "KEY_LEVEL_BLOCKED")
+
+        # When PDH is far above (> 1R room), entry is allowed
+        clear_snap = MTFMarketSnapshot(
+            symbol="EURUSD",
+            asset_class="forex",
+            timestamp=LONDON_NY_TIME,
+            bid=last_close,
+            ask=last_close + 0.00008,
+            h1_candles=h1,
+            m15_candles=m15,
+            m5_candles=m5,
+            digits=5,
+            prev_day_high=last_close + 0.00800,
+            prev_day_low=last_close - 0.01000,
+        )
+        self.assertEqual(MTFTrendPullbackStrategy().analyze(clear_snap).state, "PROPOSED")
+
+    def test_m5_ema_misalignment_blocks_v_reversal_trap(self) -> None:
+        h1 = tuple(_trend_candles(240, start=1.0500, step=0.0003, spread_bar=0.0008))
+        m15 = tuple(_trend_candles(100, start=1.1000, step=0.0002, spread_bar=0.0006))
+        # M5 falling hard below EMA20 so EMA20 slopes down against H1/M15 bull bias
+        m5 = tuple(_trend_candles(75, start=1.1200, step=-0.0002, spread_bar=0.0005))
+        snap = MTFMarketSnapshot(
+            symbol="EURUSD",
+            asset_class="forex",
+            timestamp=LONDON_NY_TIME,
+            bid=m5[-1].close,
+            ask=m5[-1].close + 0.00008,
+            h1_candles=h1,
+            m15_candles=m15,
+            m5_candles=m5,
+            digits=5,
+        )
+        self.assertEqual(MTFTrendPullbackStrategy().analyze(snap).state, "M5_EMA_MISALIGNED")
 
 
 if __name__ == "__main__":

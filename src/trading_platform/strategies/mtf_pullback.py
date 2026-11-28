@@ -284,6 +284,9 @@ class MTFStrategyConfig:
     short_rsi_resume_min: float = 32.0
     short_rsi_resume_max: float = 58.0
     swing_lookback_bars: int = 8
+    require_m5_ema_alignment: bool = True
+    min_key_level_room_r: float = 1.0
+    key_level_break_atr: float = 0.15
     enable_session_filter: bool = True
     session_start_hour_utc: int = 7
     session_end_hour_utc: int = 17
@@ -314,6 +317,8 @@ class MTFMarketSnapshot:
     m15_candles: tuple[Candle, ...]
     m5_candles: tuple[Candle, ...]
     digits: int = 5
+    prev_day_high: float | None = None
+    prev_day_low: float | None = None
 
     def __post_init__(self) -> None:
         if not self.symbol.strip() or not self.asset_class.strip():
@@ -592,8 +597,9 @@ class MTFTrendPullbackStrategy:
                 evidence=evidence,
             )
 
-        # 6. M5 Pullback Value Zone + RSI Exhaustion & Resumption
+        # 6. M5 Alignment, Pullback Value Zone + RSI Exhaustion & Resumption
         fast_now = m5_ema_fast[-1]
+        fast_prev = m5_ema_fast[-2]
         slow_now = m5_ema_slow[-1]
         rsi_now = m5_rsi[-1]
         rsi_prev = m5_rsi[-2]
@@ -603,6 +609,19 @@ class MTFTrendPullbackStrategy:
         evidence["m5_ema20"] = round(fast_now, snapshot.digits)
         evidence["m5_ema50"] = round(slow_now, snapshot.digits)
         evidence["m5_rsi"] = round(rsi_now, 2)
+
+        if cfg.require_m5_ema_alignment:
+            m5_aligned = (
+                (fast_now > slow_now and fast_now > fast_prev)
+                if direction == Direction.BULLISH
+                else (fast_now < slow_now and fast_now < fast_prev)
+            )
+            if not m5_aligned:
+                return StrategyDecision(
+                    state="M5_EMA_MISALIGNED",
+                    reasons=("M5 EMA(20) slope/order unaligned with trend (V-reversal guard)",),
+                    evidence=evidence,
+                )
 
         if direction == Direction.BULLISH:
             touched_value_zone = any(
@@ -663,6 +682,35 @@ class MTFTrendPullbackStrategy:
         min_dist = profile.min_sl_atr * m5_atr
         max_dist = profile.max_sl_atr * m5_atr
         sl_dist = max(min_dist, min(raw_sl_dist, max_dist))
+
+        # 8b. Key-Level Room-to-Run Guard (avoid buying directly under PDH or selling into PDL)
+        if cfg.min_key_level_room_r > 0:
+            break_buf = cfg.key_level_break_atr * m5_atr
+            if (
+                direction == Direction.BULLISH
+                and snapshot.prev_day_high is not None
+                and entry_price < snapshot.prev_day_high + break_buf
+                and (snapshot.prev_day_high - entry_price) < sl_dist * cfg.min_key_level_room_r
+            ):
+                evidence["blocked_key_level"] = round(snapshot.prev_day_high, snapshot.digits)
+                return StrategyDecision(
+                    state="KEY_LEVEL_BLOCKED",
+                    reasons=("insufficient room below Prior Day High (PDH)",),
+                    evidence=evidence,
+                )
+            if (
+                direction == Direction.BEARISH
+                and snapshot.prev_day_low is not None
+                and entry_price > snapshot.prev_day_low - break_buf
+                and (entry_price - snapshot.prev_day_low) < sl_dist * cfg.min_key_level_room_r
+            ):
+                evidence["blocked_key_level"] = round(snapshot.prev_day_low, snapshot.digits)
+                return StrategyDecision(
+                    state="KEY_LEVEL_BLOCKED",
+                    reasons=("insufficient room above Prior Day Low (PDL)",),
+                    evidence=evidence,
+                )
+
         tp_dist = sl_dist * float(profile.target_rr)
 
         if direction == Direction.BULLISH:

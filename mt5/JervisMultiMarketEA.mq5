@@ -54,7 +54,9 @@ input bool   InpEnablePartialClose    = true;    // Take 50% partial profit at B
 input double InpTrailStartR           = 1.30;    // Start dynamic ATR trailing at +R profit
 input double InpForexTrailAtrMult     = 1.20;    // ATR trailing multiplier (FX Majors)
 input double InpVolatileTrailAtrMult  = 1.50;    // ATR trailing multiplier (Gold / JPY crosses)
-input bool   InpExitOnM15Flip         = true;    // Close early if M15 trend reverses cleanly
+input bool   InpExitOnM15Flip         = true;    // Close early (< +0.8R) if M15 trend reverses cleanly
+input bool   InpEnableKeyLevelGuard   = true;    // Require >= 1.0R room before Prior Day High/Low
+input int    InpPostLossCooldownMin   = 15;      // Cooldown minutes per symbol after a losing close
 input bool   InpEnableFridayFlatten   = true;    // Close open trades Friday 20:30 UTC
 input int    InpMaxHoldMinutes        = 480;     // Close stagnant trades (<0.5R) after N minutes
 
@@ -773,8 +775,8 @@ void ManageOpenPositions()
          continue;
         }
 
-      // 5. Confirmed M15 Intermediate Trend Reversal Exit
-      if(InpExitOnM15Flip && idx >= 0 && g_markets[idx].ready)
+      // 5. Confirmed M15 Intermediate Trend Reversal Exit (only below +0.8R; let winners trail!)
+      if(InpExitOnM15Flip && r_mult < 0.80 && idx >= 0 && g_markets[idx].ready)
         {
          int m15_dir = GetM15Direction(g_markets[idx]);
          if((is_buy && m15_dir == -1) || (!is_buy && m15_dir == 1))
@@ -840,14 +842,25 @@ void ManageOpenPositions()
            }
         }
 
-      // 7. Stage 2: Dynamic ATR Trailing Stop after +1.3R
+      // 7. Stage 2: Adaptive 5-Bar Chandelier / ATR Trailing Stop after +1.3R
       if(init_r > 0.0 && m5_atr_val > 0.0 && r_mult >= InpTrailStartR)
         {
          double trail_mult = (idx >= 0 && (g_markets[idx].is_gold || g_markets[idx].is_jpy_cross))
                              ? InpVolatileTrailAtrMult : InpForexTrailAtrMult;
          double trail_dist = m5_atr_val * trail_mult;
+         double anchor = mark;
+         MqlRates recent5[];
+         ArraySetAsSeries(recent5, true);
+         if(CopyRates(sym, PERIOD_M5, 1, 5, recent5) == 5)
+           {
+            for(int k = 0; k < 5; k++)
+              {
+               if(is_buy) anchor = MathMax(anchor, recent5[k].high);
+               else       anchor = MathMin(anchor, recent5[k].low);
+              }
+           }
          double cand_sl = NormalizeDouble(
-            is_buy ? (mark - trail_dist) : (mark + trail_dist), digits
+            is_buy ? (anchor - trail_dist) : (anchor + trail_dist), digits
          );
          double min_step = MathMax(0.15 * m5_atr_val, point * 2.0);
          bool improves = is_buy ? (cur_sl <= 0.0 || cand_sl >= cur_sl + min_step)
@@ -892,10 +905,15 @@ void ScanMarket(const int i)
       return;
      }
 
-   // Post-shock cooldown
+   // Post-shock or post-loss cooldown
    if(TimeTradeServer() < g_markets[i].shock_cooldown_until)
      {
       g_markets[i].status = "flash-shock cooldown";
+      return;
+     }
+   if(HasRecentSymbolLoss(sym, InpPostLossCooldownMin))
+     {
+      g_markets[i].status = "post-loss cooldown";
       return;
      }
 
@@ -1015,7 +1033,16 @@ void ScanMarket(const int i)
       return;
      }
 
-   // 4. M5 Value-Zone Pullback + RSI Resumption
+   // 4. M5 EMA(20) Alignment/Slope Guard + Value-Zone Pullback + RSI Resumption
+   bool m5_aligned = (dir == 1)
+                     ? (m5_e20[0] > m5_e50[0] && m5_e20[0] > m5_e20[1])
+                     : (m5_e20[0] < m5_e50[0] && m5_e20[0] < m5_e20[1]);
+   if(!m5_aligned)
+     {
+      g_markets[i].status = StringFormat("%s trend | M5 EMA20 slope unaligned", dir == 1 ? "BULL" : "BEAR");
+      return;
+     }
+
    bool touched_zone = false;
    double min_rsi = 100.0, max_rsi = 0.0;
    for(int b = 0; b < 4; b++)
@@ -1077,6 +1104,27 @@ void ScanMarket(const int i)
 
    double raw_dist = (dir == 1 ? (entry - swing) : (swing - entry)) + buf_mult * atr;
    double sl_dist  = MathMax(min_sl_mult * atr, MathMin(raw_dist, max_sl_mult * atr));
+
+   // Key-Level Room-to-Run Guard (avoid buying directly under PDH or selling into PDL)
+   if(InpEnableKeyLevelGuard)
+     {
+      MqlRates d1[];
+      ArraySetAsSeries(d1, true);
+      if(CopyRates(sym, PERIOD_D1, 1, 1, d1) == 1)
+        {
+         double brk_buf = 0.15 * atr;
+         if(dir == 1 && entry < d1[0].high + brk_buf && (d1[0].high - entry) < sl_dist)
+           {
+            g_markets[i].status = "blocked: too close to Prior Day High";
+            return;
+           }
+         if(dir == -1 && entry > d1[0].low - brk_buf && (entry - d1[0].low) < sl_dist)
+           {
+            g_markets[i].status = "blocked: too close to Prior Day Low";
+            return;
+           }
+        }
+     }
 
    // Respect broker stops level
    double point     = SymbolInfoDouble(sym, SYMBOL_POINT);
@@ -1266,6 +1314,29 @@ double ClosedTradingPnl(const datetime since)
    return result;
   }
 
+bool HasRecentSymbolLoss(const string sym, const int cooldown_minutes)
+  {
+   if(cooldown_minutes <= 0)
+      return false;
+   datetime now_srv = TimeTradeServer();
+   if(!HistorySelect(now_srv - cooldown_minutes * 60, now_srv))
+      return false;
+   for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = HistoryDealGetTicket(i);
+      if(tk == 0) continue;
+      if(HistoryDealGetString(tk, DEAL_SYMBOL) != sym) continue;
+      if(HistoryDealGetInteger(tk, DEAL_ENTRY) != DEAL_ENTRY_OUT) continue;
+      double net = HistoryDealGetDouble(tk, DEAL_PROFIT)
+                   + HistoryDealGetDouble(tk, DEAL_SWAP)
+                   + HistoryDealGetDouble(tk, DEAL_COMMISSION)
+                   + HistoryDealGetDouble(tk, DEAL_FEE);
+      if(net < 0.0)
+         return true;
+     }
+   return false;
+  }
+
 //+------------------------------------------------------------------+
 //| Broker-agnostic risk-based lot sizing (works on ANY currency)    |
 //+------------------------------------------------------------------+
@@ -1290,8 +1361,18 @@ double CalculateRiskVolume(const string sym, const int dir, const double entry, 
    if(loss_per_lot <= 0.0)
       return 0.0;
 
-   double risk_cash = AccountInfoDouble(ACCOUNT_EQUITY) * (InpRiskPercent / 100.0);
+   double equity    = AccountInfoDouble(ACCOUNT_EQUITY);
+   double risk_cash = equity * (InpRiskPercent / 100.0);
    double raw_vol   = risk_cash / loss_per_lot;
+
+   // Margin / leverage safety cap: never consume > 25% of equity in margin on one trade
+   double margin_1lot = 0.0;
+   if(OrderCalcMargin(otype, sym, 1.0, entry, margin_1lot) && margin_1lot > 0.0)
+     {
+      double max_margin_vol = (equity * 0.25) / margin_1lot;
+      if(raw_vol > max_margin_vol)
+         raw_vol = max_margin_vol;
+     }
    double step      = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
    double min_vol   = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN);
    double max_vol   = SymbolInfoDouble(sym, SYMBOL_VOLUME_MAX);

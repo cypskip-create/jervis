@@ -134,8 +134,9 @@ class TradeManagerTests(unittest.TestCase):
         )
         self.assertEqual(hold.action, ManagementActionType.HOLD)
 
-    def test_m15_trend_reversal_exits_trade_early(self) -> None:
+    def test_m15_trend_reversal_exits_loser_but_lets_winning_runner_trail(self) -> None:
         mgr = ActiveTradeManager()
+        # Below +0.8R -> exit early on M15 trend reversal
         action = mgr.evaluate(
             _pos(direction=Direction.BULLISH, bid=1.09950, ask=1.09960),
             now=datetime(2026, 6, 10, 11, 0, tzinfo=UTC),
@@ -144,6 +145,25 @@ class TradeManagerTests(unittest.TestCase):
         )
         self.assertEqual(action.action, ManagementActionType.CLOSE_FULL)
         self.assertIn("m15_trend_reversal_exit", action.reason)
+
+        # Above +1.5R -> DO NOT prematurely close on M15 micro-dip; let Chandelier trail manage it
+        runner = mgr.evaluate(
+            _pos(
+                direction=Direction.BULLISH,
+                volume=0.05,
+                sl=1.10020,
+                bid=1.10320,  # +1.6R
+                ask=1.10330,
+                partial_taken=True,
+            ),
+            now=datetime(2026, 6, 10, 11, 10, tzinfo=UTC),
+            m5_atr=0.0008,
+            m15_direction=Direction.BEARISH,
+            chandelier_anchor=1.10360,
+        )
+        self.assertEqual(runner.action, ManagementActionType.MOVE_SL)
+        assert runner.new_sl is not None
+        self.assertAlmostEqual(runner.new_sl, 1.10260, places=5)  # 1.10360 - 1.25 * 0.0008
 
     def test_friday_flatten_and_max_hold_exit(self) -> None:
         mgr = ActiveTradeManager()

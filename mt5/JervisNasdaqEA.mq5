@@ -51,7 +51,8 @@ input double InpTrailStartR           = 1.30;     // Start ATR trailing stop at 
 input double InpTrailAtrMult          = 1.25;     // Dynamic ATR trailing multiplier
 input bool   InpEnableEMA9RunnerTrail = true;     // Tighten runner behind M5 EMA(9) at +1.5R+
 input bool   InpEnableFailedOrbStop   = true;     // Exit failed breakouts after 20m back across VWAP/OR
-input bool   InpExitOnM15Flip         = true;     // Exit early if M15 trend reverses cleanly
+input bool   InpExitOnM15Flip         = true;     // Exit early (< +0.8R) if M15 trend reverses cleanly
+input int    InpPostLossCooldownMin   = 15;       // Cooldown minutes after a losing NASDAQ close
 input bool   InpEnableEODFlatten      = true;     // Mandatory flatten at 15:50 ET (no overnight gap risk)
 
 //--- 5. USD High-Impact News & Flash-Shock Protection
@@ -710,8 +711,8 @@ void ManageOpenNasdaqPositions(const datetime ny_now)
            }
         }
 
-      // 5. Confirmed M15 Trend Reversal Early Exit
-      if(InpExitOnM15Flip && ((is_buy && m15_dir == -1) || (!is_buy && m15_dir == 1)))
+      // 5. Confirmed M15 Trend Reversal Early Exit (only below +0.8R; let runners trail!)
+      if(InpExitOnM15Flip && r_mult < 0.80 && ((is_buy && m15_dir == -1) || (!is_buy && m15_dir == 1)))
         {
          PrintFormat("Jervis NASDAQ M15 REVERSAL EXIT #%I64u (%.2fR)", ticket, r_mult);
          if(InpAutoTrade && ClosePositionWithFallback(ticket, 0.0))
@@ -765,11 +766,22 @@ void ManageOpenNasdaqPositions(const datetime ny_now)
            }
         }
 
-      // 7. Stage 2: Dynamic ATR Trail (+1.3R+) & Fast M5 EMA(9) Runner Trail (+1.5R+)
+      // 7. Stage 2: Adaptive 5-Bar Chandelier Trail (+1.3R+) & Fast M5 EMA(9) Runner Trail (+1.5R+)
       if(init_r > 0.0 && m5_atr > 0.0 && r_mult >= InpTrailStartR)
         {
+         double anchor = mark;
+         MqlRates recent5[];
+         ArraySetAsSeries(recent5, true);
+         if(CopyRates(g_symbol, PERIOD_M5, 1, 5, recent5) == 5)
+           {
+            for(int k = 0; k < 5; k++)
+              {
+               if(is_buy) anchor = MathMax(anchor, recent5[k].high);
+               else       anchor = MathMin(anchor, recent5[k].low);
+              }
+           }
          double cand_sl = NormalizeDouble(
-            is_buy ? (mark - m5_atr * InpTrailAtrMult) : (mark + m5_atr * InpTrailAtrMult), digits
+            is_buy ? (anchor - m5_atr * InpTrailAtrMult) : (anchor + m5_atr * InpTrailAtrMult), digits
          );
          if(InpEnableEMA9RunnerTrail && r_mult >= 1.50 && m5_ema9 > 0.0)
            {
@@ -826,6 +838,11 @@ void ScanNasdaqEntry(const datetime ny_now)
    if(TimeTradeServer() < g_shock_cooldown_end)
      {
       g_status = "flash-shock cooldown";
+      return;
+     }
+   if(HasRecentNasdaqLoss(InpPostLossCooldownMin))
+     {
+      g_status = "post-loss cooldown";
       return;
      }
 
@@ -973,7 +990,10 @@ void ScanNasdaqEntry(const datetime ny_now)
 
    // --- ENGINE B: NY Session VWAP + EMA(20) Pullback Continuation (10:15-15:00 ET)
    bool in_pb_win = (!InpEnableSessionFilter || ny_mins >= 10 * 60 + 15);
-   if(side == 0 && in_pb_win && h1_bias != 0 && m15_dir == h1_bias && h1_adx[0] >= InpMinH1ADX)
+   bool m5_ema_aligned = (h1_bias == 1)
+                         ? (m5_e20[0] > m5_e50[0] && m5_e20[0] > m5_e20[1])
+                         : (m5_e20[0] < m5_e50[0] && m5_e20[0] < m5_e20[1]);
+   if(side == 0 && in_pb_win && h1_bias != 0 && m15_dir == h1_bias && m5_ema_aligned && h1_adx[0] >= InpMinH1ADX)
      {
       double tol = 0.40 * atr;
       bool touched = false;
@@ -1174,6 +1194,29 @@ double ClosedTradingPnl(const datetime since)
    return total;
   }
 
+bool HasRecentNasdaqLoss(const int cooldown_minutes)
+  {
+   if(cooldown_minutes <= 0)
+      return false;
+   datetime now_srv = TimeTradeServer();
+   if(!HistorySelect(now_srv - cooldown_minutes * 60, now_srv))
+      return false;
+   for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
+     {
+      ulong tk = HistoryDealGetTicket(i);
+      if(tk == 0) continue;
+      if(HistoryDealGetString(tk, DEAL_SYMBOL) != g_symbol) continue;
+      if(HistoryDealGetInteger(tk, DEAL_ENTRY) != DEAL_ENTRY_OUT) continue;
+      double net = HistoryDealGetDouble(tk, DEAL_PROFIT)
+                   + HistoryDealGetDouble(tk, DEAL_SWAP)
+                   + HistoryDealGetDouble(tk, DEAL_COMMISSION)
+                   + HistoryDealGetDouble(tk, DEAL_FEE);
+      if(net < 0.0)
+         return true;
+     }
+   return false;
+  }
+
 double CalculateRiskVolume(const int dir, const double entry, const double sl)
   {
    double loss_per_lot = 0.0;
@@ -1191,13 +1234,25 @@ double CalculateRiskVolume(const int dir, const double entry, const double sl)
      }
    if(loss_per_lot <= 0.0) return 0.0;
 
-   double risk_cash = AccountInfoDouble(ACCOUNT_EQUITY) * (InpRiskPercent / 100.0);
+   double equity    = AccountInfoDouble(ACCOUNT_EQUITY);
+   double risk_cash = equity * (InpRiskPercent / 100.0);
+   double raw_vol   = risk_cash / loss_per_lot;
+
+   // Margin safety cap: never consume > 25% of equity in margin on one trade
+   double margin_1lot = 0.0;
+   if(OrderCalcMargin(otype, g_symbol, 1.0, entry, margin_1lot) && margin_1lot > 0.0)
+     {
+      double max_margin_vol = (equity * 0.25) / margin_1lot;
+      if(raw_vol > max_margin_vol)
+         raw_vol = max_margin_vol;
+     }
+
    double step      = SymbolInfoDouble(g_symbol, SYMBOL_VOLUME_STEP);
    double vmin      = SymbolInfoDouble(g_symbol, SYMBOL_VOLUME_MIN);
    double vmax      = SymbolInfoDouble(g_symbol, SYMBOL_VOLUME_MAX);
    if(step <= 0.0 || vmin <= 0.0 || vmax <= 0.0) return 0.0;
 
-   double vol = MathFloor(((risk_cash / loss_per_lot) + 1e-12) / step) * step;
+   double vol = MathFloor((raw_vol + 1e-12) / step) * step;
    if(vol < vmin) return 0.0;
    if(vol > vmax) vol = MathFloor(vmax / step) * step;
 
