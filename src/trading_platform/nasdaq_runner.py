@@ -66,7 +66,6 @@ class NasdaqBotConfig:
     allow_live: bool = False
     risk_per_trade_fraction: float = 0.005  # 0.5% risk per trade
     max_trades_per_day: int = 2
-    max_consecutive_losses_per_day: int = 2
     max_daily_loss_fraction: float = 0.015  # 1.5% daily loss stop
     max_weekly_loss_fraction: float = 0.035  # 3.5% weekly loss stop
     max_drawdown_fraction: float = 0.07  # 7% peak-equity drawdown stop
@@ -131,7 +130,6 @@ class JervisNasdaqBot:
         self._peak_equity: float = 0.0
         self._session_date_et: date | None = None
         self._trades_today: int = 0
-        self._directions_traded_today: set[Direction] = set()
 
     def connect_and_discover(self) -> str:
         account = self.client.connect()
@@ -168,7 +166,6 @@ class JervisNasdaqBot:
         if self._session_date_et != ny_date:
             self._session_date_et = ny_date
             self._trades_today = 0
-            self._directions_traded_today.clear()
 
     def _risk_circuit_breakers_ok(self, now: datetime) -> tuple[bool, str]:
         account = self.client.account_status()
@@ -432,7 +429,6 @@ class JervisNasdaqBot:
         if ticket > 0:
             self.trade_manager.register_position(ticket, abs(entry_f - sl_f))
         self._trades_today += 1
-        self._directions_traded_today.add(proposal.direction)
         msg = (
             f"OPENED NASDAQ {proposal.direction.value.upper()} {self.broker_symbol} "
             f"ticket={ticket} vol={volume:.2f} entry={entry_f} SL={sl_f} TP={tp_f} "

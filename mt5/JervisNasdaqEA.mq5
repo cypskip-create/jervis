@@ -73,7 +73,6 @@ struct UsdNewsEvent
 CTrade       g_trade;
 string       g_symbol              = "";
 int          g_h1_ema50            = INVALID_HANDLE;
-int          g_h1_ema200           = INVALID_HANDLE;
 int          g_h1_adx              = INVALID_HANDLE;
 int          g_m15_ema20           = INVALID_HANDLE;
 int          g_m15_ema50           = INVALID_HANDLE;
@@ -329,7 +328,6 @@ int OnInit()
      }
 
    g_h1_ema50  = iMA(g_symbol, PERIOD_H1, 50, 0, MODE_EMA, PRICE_CLOSE);
-   g_h1_ema200 = iMA(g_symbol, PERIOD_H1, 200, 0, MODE_EMA, PRICE_CLOSE);
    g_h1_adx    = iADX(g_symbol, PERIOD_H1, 14);
    g_m15_ema20 = iMA(g_symbol, PERIOD_M15, 20, 0, MODE_EMA, PRICE_CLOSE);
    g_m15_ema50 = iMA(g_symbol, PERIOD_M15, 50, 0, MODE_EMA, PRICE_CLOSE);
@@ -340,7 +338,7 @@ int OnInit()
    g_m5_rsi    = iRSI(g_symbol, PERIOD_M5, 14, PRICE_CLOSE);
    g_m5_atr    = iATR(g_symbol, PERIOD_M5, 14);
 
-   if(g_h1_ema50 == INVALID_HANDLE || g_h1_ema200 == INVALID_HANDLE || g_h1_adx == INVALID_HANDLE ||
+   if(g_h1_ema50 == INVALID_HANDLE || g_h1_adx == INVALID_HANDLE ||
       g_m15_ema20 == INVALID_HANDLE || g_m15_ema50 == INVALID_HANDLE || g_m15_atr == INVALID_HANDLE ||
       g_m5_ema9 == INVALID_HANDLE || g_m5_ema20 == INVALID_HANDLE || g_m5_ema50 == INVALID_HANDLE ||
       g_m5_rsi == INVALID_HANDLE || g_m5_atr == INVALID_HANDLE)
@@ -373,7 +371,6 @@ void OnDeinit(const int reason)
   {
    EventKillTimer();
    if(g_h1_ema50  != INVALID_HANDLE) IndicatorRelease(g_h1_ema50);
-   if(g_h1_ema200 != INVALID_HANDLE) IndicatorRelease(g_h1_ema200);
    if(g_h1_adx    != INVALID_HANDLE) IndicatorRelease(g_h1_adx);
    if(g_m15_ema20 != INVALID_HANDLE) IndicatorRelease(g_m15_ema20);
    if(g_m15_ema50 != INVALID_HANDLE) IndicatorRelease(g_m15_ema50);
@@ -864,14 +861,13 @@ void ScanNasdaqEntry(const datetime ny_now)
       return;
      }
 
-   double h1_e50[], h1_e200[], h1_adx[], m15_atr[], m5_e20[], m5_e50[], m5_rsi[], m5_atr[];
+   double h1_e50[], h1_adx[], m15_atr[], m5_e20[], m5_e50[], m5_rsi[], m5_atr[];
    MqlRates h1[];
-   ArraySetAsSeries(h1_e50, true); ArraySetAsSeries(h1_e200, true); ArraySetAsSeries(h1_adx, true);
+   ArraySetAsSeries(h1_e50, true); ArraySetAsSeries(h1_adx, true);
    ArraySetAsSeries(m15_atr, true); ArraySetAsSeries(m5_e20, true); ArraySetAsSeries(m5_e50, true);
    ArraySetAsSeries(m5_rsi, true); ArraySetAsSeries(m5_atr, true); ArraySetAsSeries(h1, true);
 
    if(CopyBuffer(g_h1_ema50, 0, 1, 5, h1_e50) < 5 ||
-      CopyBuffer(g_h1_ema200, 0, 1, 2, h1_e200) < 2 ||
       CopyBuffer(g_h1_adx, 0, 1, 2, h1_adx) < 2 ||
       CopyBuffer(g_m15_atr, 0, 1, 2, m15_atr) < 2 ||
       CopyBuffer(g_m5_ema20, 0, 1, 5, m5_e20) < 5 ||

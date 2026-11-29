@@ -317,7 +317,7 @@ class FlashVolatilityGuard:
                 f"flash volatility bar ({live_bar_range / m5_atr:.1f}x M5 ATR)",
                 until,
             )
-        until = self._cooldowns.get(symbol)
-        if until is not None and utc_now < until:
-            return FlashShockStatus(True, "post-shock cooldown active", until)
+        cooldown_until = self._cooldowns.get(symbol)
+        if cooldown_until is not None and utc_now < cooldown_until:
+            return FlashShockStatus(True, "post-shock cooldown active", cooldown_until)
         return FlashShockStatus(False, "volatility normal")

@@ -375,7 +375,6 @@ class NasdaqORBVWAPStrategy:
                     m5_atr=m5_atr,
                     h1_bias=h1_bias,
                     m15_dir=m15_dir,
-                    vwap_points=vwap_points,
                 )
                 if orb_proposal is not None:
                     evidence["engine"] = orb_proposal.setup_id
@@ -435,7 +434,6 @@ class NasdaqORBVWAPStrategy:
         m5_atr: float,
         h1_bias: Direction | None,
         m15_dir: Direction | None,
-        vwap_points: list[tuple[datetime, float]],
     ) -> TradeProposal | None:
         cfg = self.config
         m5_bars = snapshot.m5_bars

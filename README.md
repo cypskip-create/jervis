@@ -1,37 +1,27 @@
-# Jervis — Broker-Agnostic MT5 Forex & Gold Trading Bot
+# Jervis — Broker-Agnostic MT5 Trading Bots (Forex, Gold & NASDAQ-100)
 
-Multi-timeframe algorithmic Forex & Gold trading system built to work with **any MetaTrader 5 broker** (auto-discovers broker symbol suffixes like `.raw`, `z`, `m`, `.pro`, `+`, `GOLD`, negotiates `IOC`/`FOK`/`RETURN` filling modes, respects `stops_level`/`freeze_level`, and sizes positions accurately in any account currency).
+Multi-timeframe algorithmic trading bots built to work with **any MetaTrader 5 broker** (auto-discovers broker symbol suffixes like `.raw`, `z`, `m`, `.pro`, `+`, `GOLD`, `USTEC`, `US100.cash`, negotiates `IOC`/`FOK`/`RETURN` filling modes, respects `stops_level`/`freeze_level`, and sizes positions accurately in any account currency).
 
-## What's Included
+## Two Dedicated Trading Systems
 
-- **Researched Multi-Timeframe Strategy (`H1 + M15 → M5`)**:
-  - **H1**: Macro trend alignment (`EMA 50 / EMA 200` + slope) and trend strength (`ADX 14 >= 20`, `+DI/-DI`).
-  - **M15**: Intermediate structure alignment (`EMA 20 / EMA 50`) and ATR volatility health filter (avoids dead chop).
-  - **M5**: Dynamic `EMA 20` value-zone pullback + `RSI 14` exhaustion & resumption + closed-candle price action confirmation (Engulfing, Rejection Pin Bar, or Displacement Close).
-  - **Markets**: `EURUSD`, `GBPUSD`, `USDJPY`, `AUDUSD`, `USDCAD`, `USDCHF`, `EURGBP`, `EURJPY`, `GBPJPY`, and `XAUUSD` (Gold). *(NASDAQ will be built as a separate dedicated bot.)*
-- **Full Trade Lifecycle Management (Entry to Exit)**:
-  - Hard broker-side **Stop Loss** and **Take Profit** on every entry (`2.0R` Forex / `2.2R` Gold, ATR-calibrated).
-  - **+1.0R**: Automatic 50% partial profit taking (when volume allows) + move SL to **Breakeven+** (`entry + 0.10R`).
-  - **+1.3R+**: Dynamic **ATR Trailing Stop** ratcheting strictly in profit.
-  - **Early Exit**: Exits on confirmed **M15 trend reversal**, stagnant max-hold timeout, or **Friday pre-weekend flatten** (20:30 UTC).
-- **Financial News & Flash-Shock Protection**:
-  - Automatically maps every pair to its currencies (`EUR`/`USD`, `GBP`/`JPY`, `USD` for Gold).
-  - Blocks new entries **30 min before to 20 min after** High-Impact economic news.
-  - **Actively closes open trades 15 min before** High-Impact news on affected currencies.
-  - **Unscheduled Flash-Volatility Circuit Breaker**: exits open trades on sudden adverse spread/ATR shocks and enforces a 15-minute cooldown.
-- **Two Dedicated Broker-Agnostic Trading Systems**:
-  1. **Forex & Gold Bot** (Magic `26092902`):
-     - Native MT5 EA: [mt5/JervisMultiMarketEA.mq5](mt5/JervisMultiMarketEA.mq5)
-     - Python Bot: [src/trading_platform/demo_runner.py](src/trading_platform/demo_runner.py)
-  2. **Dedicated NASDAQ-100 Bot** (Magic `26092903` — NY Cash Session 15m ORB + Session VWAP + Pullback + Failed-ORB Stop + 15:50 ET EOD Flatten):
-     - Native MT5 EA: [mt5/JervisNasdaqEA.mq5](mt5/JervisNasdaqEA.mq5)
-     - Python Bot: [src/trading_platform/nasdaq_runner.py](src/trading_platform/nasdaq_runner.py)
+1. **Forex & Gold Bot** (Magic `26092902`) — `EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, EURGBP, EURJPY, GBPJPY, XAUUSD`
+   - **Strategy (`H1 + M15 → M5`)**: H1 macro trend (`EMA 50/200` + slope + `ADX 14 >= 20` + `+DI/-DI`), M15 structure (`EMA 20/50`) & ATR volatility filter, M5 `EMA 20` pullback + `EMA 20` slope alignment + `RSI 14` exhaustion/resumption + closed-candle confirmation + PDH/PDL room-to-run guard.
+   - **Active Management**: Hard SL/TP (`2.0R` Forex / `2.2R` Gold), `+1.0R` 50% partial close + Breakeven+, `+1.3R` 5-bar Chandelier ATR trailing stop, winner-protected M15 trend-flip exit (`< +0.8R`), margin safety cap (`25%`), 15m post-loss cooldown, Friday `20:30 UTC` flatten, high-impact financial news exit, and flash-volatility circuit breaker.
+   - **Native MT5 EA**: [mt5/JervisMultiMarketEA.mq5](mt5/JervisMultiMarketEA.mq5)
+   - **Python Runner**: [src/trading_platform/demo_runner.py](src/trading_platform/demo_runner.py)
+   - **OpenMarket Visual Script**: [openmarket/jervis_forex_gold.wrun.ts](openmarket/jervis_forex_gold.wrun.ts)
+
+2. **NASDAQ-100 Bot** (Magic `26092903`) — `NAS100 / US100 / USTEC`
+   - **Strategy (NY Cash Session, DST-aware)**: Dual-engine **15m Opening Range Breakout (`09:45–12:00 ET`)** + **Session-Anchored VWAP Pullback (`10:15–15:00 ET`)** with H1/M15 trend alignment, `EMA 20` slope alignment, and PDH/PDL room-to-run guard.
+   - **Active Management**: Hard SL/TP, `+1.0R` 50% partial + Breakeven+, failed-breakout time stop, 5-bar Chandelier + `M5 EMA(9)` runner trail, USD high-impact news exit, flash-volatility guard, 15m post-loss cooldown, and mandatory `15:50 ET` EOD flatten.
+   - **Native MT5 EA**: [mt5/JervisNasdaqEA.mq5](mt5/JervisNasdaqEA.mq5)
+   - **Python Runner**: [src/trading_platform/nasdaq_runner.py](src/trading_platform/nasdaq_runner.py)
 
 ## Quick Start
 
-See [docs/MT5_EA_SETUP.md](docs/MT5_EA_SETUP.md) for step-by-step MT5 EA and Python runner setup, and [STRATEGIES.md](STRATEGIES.md) for full strategy rules.
+See [docs/MT5_EA_SETUP.md](docs/MT5_EA_SETUP.md) for MT5 Expert Advisor & Python setup, and [STRATEGIES.md](STRATEGIES.md) for full strategy rules.
 
-### Development & Tests
+### Install & Verify
 
 ```powershell
 py -3.12 -m venv .venv
@@ -42,24 +32,39 @@ ruff check src tests
 mypy src
 ```
 
-### Run the Python Bot (Any MT5 Broker)
+### Run Python Bots (Any MT5 Broker)
 
 ```powershell
-# Dry-run scanner (no orders sent)
+# Forex & Gold (dry-run, then demo auto-trade)
 python -m trading_platform.demo_runner --poll-seconds 5
-
-# Active demo auto-trading + full trade & news management
 python -m trading_platform.demo_runner --auto-trade --poll-seconds 5
+
+# NASDAQ-100 (dry-run, then demo auto-trade)
+python -m trading_platform.nasdaq_runner --poll-seconds 3
+python -m trading_platform.nasdaq_runner --auto-trade --poll-seconds 3
 ```
 
-## Repository Map
+## Repository Structure
 
 ```text
-mt5/JervisMultiMarketEA.mq5                  Native broker-agnostic MT5 Expert Advisor
-src/trading_platform/strategies/mtf_pullback.py  H1/M15 -> M5 strategy & Wilder indicators
-src/trading_platform/news_guard.py           Economic calendar & flash-volatility guard
-src/trading_platform/trade_manager.py        Full lifecycle active trade manager
-src/trading_platform/mt5_adapter.py          Universal broker-agnostic MT5 client & demo adapter
-src/trading_platform/demo_runner.py          Standalone / CLI Python MT5 trading bot
-tests/                                       Unit & end-to-end simulation test suite
+mt5/
+  JervisMultiMarketEA.mq5         Native MT5 EA — Forex & Gold (Magic 26092902)
+  JervisNasdaqEA.mq5              Native MT5 EA — NASDAQ-100 (Magic 26092903)
+openmarket/
+  jervis_forex_gold.wrun.ts       OpenMarket visual strategy script
+src/trading_platform/
+  domain.py                       TradeProposal & StrategyDecision models
+  market_data.py                  Quote & MarketBar models
+  market_structure.py             Direction & Candle models
+  mt5_adapter.py                  Universal broker-agnostic MT5 client
+  news_guard.py                   Economic calendar & flash-volatility guard
+  trade_manager.py                Full lifecycle active trade manager
+  demo_runner.py                  CLI Python bot — Forex & Gold
+  nasdaq_runner.py                CLI Python bot — NASDAQ-100
+  strategies/
+    mtf_pullback.py               H1/M15 -> M5 Forex & Gold strategy + Wilder indicators
+    nasdaq_orb_vwap.py            NY Cash Session ORB + VWAP NASDAQ-100 strategy
+tests/                            Unit & simulation test suite
+docs/MT5_EA_SETUP.md              MT5 EA & Python bot setup guide
+STRATEGIES.md                     Strategy specification
 ```

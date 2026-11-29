@@ -1,4 +1,4 @@
-"""Shared trading domain values passed between strategy, risk and execution."""
+"""Shared trade proposal and strategy decision contracts."""
 
 from __future__ import annotations
 
@@ -29,8 +29,6 @@ class TradeProposal:
     generated_at: datetime
     expires_at: datetime
     reasons: tuple[str, ...]
-    currency_exposure_per_lot: dict[str, Decimal] = field(default_factory=dict)
-    correlation_groups: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for name in (
@@ -59,11 +57,6 @@ class TradeProposal:
                 raise ValueError("long proposal requires stop < entry < target")
         elif not self.take_profit < self.entry < self.stop_loss:
             raise ValueError("short proposal requires target < entry < stop")
-        if not all(
-            currency.strip() and value.is_finite()
-            for currency, value in self.currency_exposure_per_lot.items()
-        ):
-            raise ValueError("currency exposures must have names and finite values")
 
     @property
     def reward_risk(self) -> Decimal:
@@ -76,22 +69,3 @@ class StrategyDecision:
     reasons: tuple[str, ...]
     proposal: TradeProposal | None = None
     evidence: dict[str, object] = field(default_factory=dict)
-
-
-@dataclass(frozen=True, slots=True)
-class ExecutionQuote:
-    bid: Decimal
-    ask: Decimal
-    observed_at: datetime
-
-    def __post_init__(self) -> None:
-        _finite_positive(self.bid, "bid")
-        _finite_positive(self.ask, "ask")
-        if self.ask < self.bid:
-            raise ValueError("ask must be >= bid")
-        if self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None:
-            raise ValueError("quote timestamp must be timezone-aware")
-
-    @property
-    def spread(self) -> Decimal:
-        return self.ask - self.bid

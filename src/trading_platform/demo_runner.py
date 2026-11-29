@@ -393,7 +393,8 @@ class JervisForexGoldBot:
                     decision.reasons,
                 )
                 if decision.proposal is not None:
-                    adx_val = float(decision.evidence.get("h1_adx", 0.0))
+                    adx_raw = decision.evidence.get("h1_adx", 0.0)
+                    adx_val = float(adx_raw) if isinstance(adx_raw, int | float | str) else 0.0
                     candidates.append((decision.proposal, broker_sym, adx_val))
             except Exception as exc:
                 LOG.warning("Scan failed for %s (%s): %s", canonical, broker_sym, exc)
