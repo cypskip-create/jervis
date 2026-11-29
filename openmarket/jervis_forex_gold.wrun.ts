@@ -4,6 +4,7 @@ param.number("min_adx", 20.0, { step: 1.0, label: "Min H1 ADX(14)", group: "1. S
 param.number("min_atr_rat", 0.55, { step: 0.05, label: "Min M15 ATR / SMA(ATR,20)", group: "1. Strategy Settings (H1/M15 -> M5)" });
 param.bool("use_session", true, { label: "Trade London/NY Only (07:00-17:00 UTC)", group: "1. Strategy Settings (H1/M15 -> M5)" });
 param.int("fri_cutoff", 18, { min: 0, max: 23, label: "Friday Entry Cutoff Hour (UTC)", group: "1. Strategy Settings (H1/M15 -> M5)" });
+param.bool("use_pdh_guard", true, { label: "PDH/PDL Room-to-Run Guard (>= 0.8R)", group: "1. Strategy Settings (H1/M15 -> M5)" });
 param.number("min_sl_atr", 1.5, { min: 0.5, max: 5.0, step: 0.1, label: "Min SL (x M5 ATR, FX=1.3 Gold/BTC=1.8)", group: "2. Asset Profile" });
 param.number("max_sl_atr", 2.8, { min: 1.0, max: 8.0, step: 0.1, label: "Max SL (x M5 ATR, FX=2.5 Gold/BTC=3.2)", group: "2. Asset Profile" });
 param.number("target_rr", 2.0, { min: 1.0, max: 5.0, step: 0.1, label: "Hard Take Profit (R)", group: "2. Asset Profile" });
@@ -11,8 +12,9 @@ param.number("risk_pct", 0.5, { min: 0.1, max: 2.0, step: 0.1, label: "Risk % Eq
 param.number("be_trig_r", 1.0, { step: 0.1, label: "Breakeven & Partial Trigger (R)", group: "3. Active Trade Management" });
 param.number("be_lock_r", 0.10, { step: 0.05, label: "Breakeven Lock Buffer (R)", group: "3. Active Trade Management" });
 param.bool("use_partial", true, { label: "Take 50% Partial Profit at +1R", group: "3. Active Trade Management" });
-param.number("trail_start", 1.3, { step: 0.1, label: "Start ATR Trailing Stop (R)", group: "3. Active Trade Management" });
-param.bool("exit_m15_flp", true, { label: "Early Exit on M15 Trend Flip", group: "3. Active Trade Management" });
+param.number("trail_start", 1.3, { step: 0.1, label: "Start 5-Bar Chandelier Trail (R)", group: "3. Active Trade Management" });
+param.bool("exit_m15_flp", true, { label: "Early Exit on M15 Flip (Only < +0.8R)", group: "3. Active Trade Management" });
+param.int("loss_cool_b", 3, { min: 0, max: 12, label: "Post-Loss Cooldown (M5 Bars, 3=15m)", group: "3. Active Trade Management" });
 param.bool("fri_flatten", true, { label: "Friday 20:30 UTC Pre-Weekend Flatten", group: "3. Active Trade Management" });
 market.quote_is_usd();
 market.point_value();
@@ -21,6 +23,8 @@ input("h1_candles", candles.cells, { interval: "1h", bars: 300 });
 input("m15_candles", candles.cells, { interval: "15m", bars: 300 });
 output("m5_ema_20", line, overlay, { color: "#00bcd4cc", width: 1 });
 output("m5_ema_50", line, overlay, { color: "#ff9800cc", width: 2 });
+output("prev_day_hi", line, overlay, { color: "#9e9e9e88", width: 1 });
+output("prev_day_lo", line, overlay, { color: "#9e9e9e88", width: 1 });
 output("active_sl", line, overlay, { color: "#f23645", width: 2 });
 output("hard_tp", line, overlay, { color: "#00e676", width: 2 });
 output("long_y", none, overlay);
@@ -35,22 +39,24 @@ string("buy_text", { max_bytes: 3 });
 string("sell_text", { max_bytes: 4 });
 render.text("buy_label", { y: "long_text_y", text: "buy_text", color: "#00e676", size: 10 });
 render.text("sell_label", { y: "short_text_y", text: "sell_text", color: "#f23645", size: 10 });
-let minAdx = 20.0;
-let minAtrRat = 0.55;
-let useSession = true;
-let friCutoff = 18;
-let minSlAtr = 1.5;
-let maxSlAtr = 2.8;
-let targetRR = 2.0;
-let riskPct = 0.5;
-let beTrigR = 1.0;
-let beLockR = 0.10;
-let usePartial = true;
-let trailStart = 1.3;
-let exitM15Flp = true;
-let friFlatten = true;
-let quoteUsd = false;
-let pointValue = 0.0;
+let minAdx: f64 = 20.0;
+let minAtrRat: f64 = 0.55;
+let useSession: bool = true;
+let friCutoff: i32 = 18;
+let usePdhGuard: bool = true;
+let minSlAtr: f64 = 1.5;
+let maxSlAtr: f64 = 2.8;
+let targetRR: f64 = 2.0;
+let riskPct: f64 = 0.5;
+let beTrigR: f64 = 1.0;
+let beLockR: f64 = 0.10;
+let usePartial: bool = true;
+let trailStart: f64 = 1.3;
+let exitM15Flp: bool = true;
+let lossCoolBars: i32 = 3;
+let friFlatten: bool = true;
+let quoteUsd: bool = false;
+let pointValue: f64 = 0.0;
 let h1Ema50 = new Ema(50);
 let h1Ema200 = new Ema(200);
 let h1Dmi = new Dmi(14, 14);
@@ -85,15 +91,22 @@ const ema20Hist = new History(4);
 const atrHist = new History(4);
 const rsiHist = new History(4);
 let clock = new Clock("UTC");
-const bufSlAtr = 0.40;
-const trailMult = 1.35;
+const bufSlAtr: f64 = 0.40;
+const trailMult: f64 = 1.35;
+let curDayNum: i32 = -1;
+let curDayHigh: f64 = NaN;
+let curDayLow: f64 = NaN;
+let prevDayHigh: f64 = NaN;
+let prevDayLow: f64 = NaN;
 let prevPos: f64 = 0.0;
+let entryEquity: f64 = 0.0;
+let cooldownLeft: i32 = 0;
 let entryPx: f64 = NaN;
 let initR: f64 = NaN;
 let activeSL: f64 = NaN;
 let hardTP: f64 = NaN;
-let beDone = false;
-let partialSent = false;
+let beDone: bool = false;
+let partialSent: bool = false;
 function pineGt(a: f64, b: f64): bool { return !isNaN(a) && !isNaN(b) && a - b > 1e-10; }
 function pineLt(a: f64, b: f64): bool { return !isNaN(a) && !isNaN(b) && b - a > 1e-10; }
 function pineGe(a: f64, b: f64): bool { return !isNaN(a) && !isNaN(b) && a - b >= -1e-10; }
@@ -103,6 +116,7 @@ function onStart(): void {
   minAtrRat = p_min_atr_rat();
   useSession = pb_use_session();
   friCutoff = i32(p_fri_cutoff());
+  usePdhGuard = pb_use_pdh_guard();
   minSlAtr = p_min_sl_atr();
   maxSlAtr = p_max_sl_atr();
   targetRR = p_target_rr();
@@ -112,11 +126,19 @@ function onStart(): void {
   usePartial = pb_use_partial();
   trailStart = p_trail_start();
   exitM15Flp = pb_exit_m15_flp();
+  lossCoolBars = i32(p_loss_cool_b());
   friFlatten = pb_fri_flatten();
   quoteUsd = i32(p_market_quote_is_usd()) == 1;
   pointValue = p_market_point_value();
   clock = new Clock("UTC");
+  curDayNum = -1;
+  curDayHigh = NaN;
+  curDayLow = NaN;
+  prevDayHigh = NaN;
+  prevDayLow = NaN;
   prevPos = 0.0;
+  entryEquity = 0.0;
+  cooldownLeft = 0;
   entryPx = NaN;
   initR = NaN;
   activeSL = NaN;
@@ -135,6 +157,22 @@ function onBar(): void {
   highHist.push(h);
   lowHist.push(l);
   clock.update(t);
+  const sec: f64 = t > 1e12 ? Math.floor(t / 1000.0) : Math.floor(t);
+  const dayNum: i32 = i32(Math.floor(sec / 86400.0));
+  if (curDayNum == -1) {
+    curDayNum = dayNum;
+    curDayHigh = h;
+    curDayLow = l;
+  } else if (dayNum != curDayNum) {
+    prevDayHigh = curDayHigh;
+    prevDayLow = curDayLow;
+    curDayNum = dayNum;
+    curDayHigh = h;
+    curDayLow = l;
+  } else {
+    curDayHigh = Math.max(curDayHigh, h);
+    curDayLow = Math.min(curDayLow, l);
+  }
   const h1N = in_h1_candles_cells();
   const h1Cells = in_h1_candles_view();
   for (let i = 0; i + 5 < h1N; i += 6) {
@@ -245,21 +283,29 @@ function onBar(): void {
   const pos = strategy.positionSize();
   const flat = Math.abs(pos) <= 1e-10;
   if (flat && Math.abs(prevPos) > 1e-10) {
+    if (strategy.equity() < entryEquity - 1e-6 && lossCoolBars > 0) cooldownLeft = lossCoolBars;
     entryPx = NaN;
     initR = NaN;
     activeSL = NaN;
     hardTP = NaN;
     beDone = false;
     partialSent = false;
+  } else if (cooldownLeft > 0) {
+    cooldownLeft -= 1;
   }
-  const longSignal = flat && inSession && notSpike && m15VolOk && h1Bull && m15Bull && m5BullAlign && bullTouch && bullIntact && bullRsiOk && bullConf;
-  const shortSignal = flat && inSession && notSpike && m15VolOk && h1Bear && m15Bear && m5BearAlign && bearTouch && bearIntact && bearRsiOk && bearConf;
+  const candLongSlDist = Math.max(minSlAtr * atr, Math.min((c - swLow) + bufSlAtr * atr, maxSlAtr * atr));
+  const candShortSlDist = Math.max(minSlAtr * atr, Math.min((swHigh - c) + bufSlAtr * atr, maxSlAtr * atr));
+  const pdhRoomOk = !usePdhGuard || isNaN(prevDayHigh) || pineGe(c, prevDayHigh) || pineGe(prevDayHigh - c, 0.80 * candLongSlDist);
+  const pdlRoomOk = !usePdhGuard || isNaN(prevDayLow) || pineLe(c, prevDayLow) || pineGe(c - prevDayLow, 0.80 * candShortSlDist);
+  const longSignal = flat && cooldownLeft == 0 && inSession && notSpike && m15VolOk && h1Bull && m15Bull && m5BullAlign && bullTouch && bullIntact && bullRsiOk && bullConf && pdhRoomOk;
+  const shortSignal = flat && cooldownLeft == 0 && inSession && notSpike && m15VolOk && h1Bear && m15Bear && m5BearAlign && bearTouch && bearIntact && bearRsiOk && bearConf && pdlRoomOk;
   if (longSignal) {
-    const rawDist = (c - swLow) + bufSlAtr * atr;
-    const slDist = Math.max(minSlAtr * atr, Math.min(rawDist, maxSlAtr * atr));
-    const maxQty = (strategy.equity() * 2.0) / Math.max(c, 1e-9);
-    const rawQty = quoteUsd && pineGt(pointValue, 0.0) ? (strategy.equity() * (riskPct / 100.0)) / (slDist * pointValue) : (strategy.equity() * 0.10) / Math.max(c, 1e-9);
+    const slDist = candLongSlDist;
+    const eq = strategy.equity();
+    const maxQty = (eq * 2.0) / Math.max(c, 1e-9);
+    const rawQty = quoteUsd && pineGt(pointValue, 0.0) ? (eq * (riskPct / 100.0)) / (slDist * pointValue) : (eq * 0.10) / Math.max(c, 1e-9);
     const qtyCalc = Math.max(0.01, Math.min(rawQty, maxQty));
+    entryEquity = eq;
     entryPx = c;
     initR = slDist;
     activeSL = c - slDist;
@@ -274,11 +320,12 @@ function onBar(): void {
     strategy.exit("Long Exit").from("Long").stop(activeSL).limit(hardTP).send();
   }
   if (shortSignal) {
-    const rawDist = (swHigh - c) + bufSlAtr * atr;
-    const slDist = Math.max(minSlAtr * atr, Math.min(rawDist, maxSlAtr * atr));
-    const maxQty = (strategy.equity() * 2.0) / Math.max(c, 1e-9);
-    const rawQty = quoteUsd && pineGt(pointValue, 0.0) ? (strategy.equity() * (riskPct / 100.0)) / (slDist * pointValue) : (strategy.equity() * 0.10) / Math.max(c, 1e-9);
+    const slDist = candShortSlDist;
+    const eq = strategy.equity();
+    const maxQty = (eq * 2.0) / Math.max(c, 1e-9);
+    const rawQty = quoteUsd && pineGt(pointValue, 0.0) ? (eq * (riskPct / 100.0)) / (slDist * pointValue) : (eq * 0.10) / Math.max(c, 1e-9);
     const qtyCalc = Math.max(0.01, Math.min(rawQty, maxQty));
+    entryEquity = eq;
     entryPx = c;
     initR = slDist;
     activeSL = c + slDist;
@@ -340,6 +387,8 @@ function onBar(): void {
   const showLevels = !flat || longSignal || shortSignal;
   out_m5_ema_20(e20m);
   out_m5_ema_50(e50m);
+  out_prev_day_hi(prevDayHigh);
+  out_prev_day_lo(prevDayLow);
   out_active_sl(showLevels ? activeSL : NaN);
   out_hard_tp(showLevels ? hardTP : NaN);
   out_long_on(longSignal ? 1.0 : 0.0);

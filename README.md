@@ -16,6 +16,7 @@ Multi-timeframe algorithmic trading bots built to work with **any MetaTrader 5 b
    - **Active Management**: Hard SL/TP, `+1.0R` 50% partial + Breakeven+, failed-breakout time stop, 5-bar Chandelier + `M5 EMA(9)` runner trail, USD high-impact news exit, flash-volatility guard, 15m post-loss cooldown, and mandatory `15:50 ET` EOD flatten.
    - **Native MT5 EA**: [mt5/JervisNasdaqEA.mq5](mt5/JervisNasdaqEA.mq5)
    - **Python Runner**: [src/trading_platform/nasdaq_runner.py](src/trading_platform/nasdaq_runner.py)
+   - **OpenMarket Visual Script**: [openmarket/jervis_nasdaq_orb_vwap.wrun.ts](openmarket/jervis_nasdaq_orb_vwap.wrun.ts)
 
 ## Quick Start
 
@@ -51,7 +52,8 @@ mt5/
   JervisMultiMarketEA.mq5         Native MT5 EA — Forex & Gold (Magic 26092902)
   JervisNasdaqEA.mq5              Native MT5 EA — NASDAQ-100 (Magic 26092903)
 openmarket/
-  jervis_forex_gold.wrun.ts       OpenMarket visual strategy script
+  jervis_forex_gold.wrun.ts       OpenMarket visual strategy — Forex & Gold
+  jervis_nasdaq_orb_vwap.wrun.ts  OpenMarket visual strategy — NASDAQ-100
 src/trading_platform/
   domain.py                       TradeProposal & StrategyDecision models
   market_data.py                  Quote & MarketBar models
