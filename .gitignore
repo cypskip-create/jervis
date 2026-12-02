@@ -18,6 +18,7 @@ build/
 *.db
 demo-observer*.log
 logs/
+data/
 .mt5-jervis-demo/
 Jervis MT5 Demo Portable.lnk
 node_modules/

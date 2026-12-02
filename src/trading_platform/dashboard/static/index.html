@@ -1,0 +1,534 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Jervis — Local Trading Control Center &amp; Journal</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Command Header -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">J</div>
+        <div>
+          <h1 class="brand-title">Jervis Control Center</h1>
+          <div class="brand-sub" id="account-meta">Connecting to local MT5 terminal…</div>
+        </div>
+      </div>
+
+      <!-- Instant Bot Switcher -->
+      <nav class="bot-switcher" aria-label="Select bot scope">
+        <button type="button" class="bot-pill active" data-bot="all">All Bots</button>
+        <button type="button" class="bot-pill" data-bot="forex">Forex &amp; Gold</button>
+        <button type="button" class="bot-pill" data-bot="nasdaq">NASDAQ-100</button>
+        <button type="button" class="bot-pill" data-bot="manual">Manual</button>
+      </nav>
+
+      <div class="status-actions">
+        <span class="conn-badge offline" id="conn-badge">
+          <span class="dot"></span>
+          <span id="conn-text">Offline</span>
+        </span>
+        <button type="button" class="btn btn-secondary" id="btn-sync" title="Sync MT5 data now">
+          Sync MT5
+        </button>
+      </div>
+    </header>
+
+    <!-- Primary Workspace Tabs -->
+    <nav class="nav-tabs" aria-label="Dashboard sections">
+      <button type="button" class="tab-btn active" data-tab="overview">Overview &amp; Open Trades</button>
+      <button type="button" class="tab-btn" data-tab="report">MT5 Report</button>
+      <button type="button" class="tab-btn" data-tab="history">Trade History</button>
+      <button type="button" class="tab-btn" data-tab="journal">Trading Journal</button>
+      <button type="button" class="tab-btn" data-tab="control">Bot Control Center</button>
+    </nav>
+
+    <main class="main-content">
+      <!-- ==================== TAB 1: OVERVIEW ==================== -->
+      <section class="tab-panel active" id="panel-overview">
+        <div class="kpi-grid" id="overview-kpis"></div>
+
+        <!-- Open Positions Card -->
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2>Live Open Positions</h2>
+              <p class="muted" id="open-pos-sub">Auto-refreshes every 5s directly from MT5 (read-only)</p>
+            </div>
+            <span class="pill" id="open-pos-badge">0 Open</span>
+          </div>
+          <div tabindex="0" role="region" aria-labelledby="open-table-cap" class="table-wrapper">
+            <table class="data-table responsive-open-table">
+              <caption id="open-table-cap" class="sr-only">Live open MT5 positions</caption>
+              <thead>
+                <tr>
+                  <th>Ticket</th>
+                  <th>Bot</th>
+                  <th>Symbol</th>
+                  <th>Dir</th>
+                  <th class="num">Lots</th>
+                  <th class="num">Entry</th>
+                  <th class="num">Live</th>
+                  <th class="num">S/L</th>
+                  <th class="num">T/P</th>
+                  <th>Progress</th>
+                  <th class="num">Hold</th>
+                  <th class="num">Floating P&amp;L</th>
+                  <th>Setup</th>
+                </tr>
+              </thead>
+              <tbody id="open-positions-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Equity Curve + Bot Comparison -->
+        <div class="two-col">
+          <section class="card span-2">
+            <div class="card-header">
+              <div>
+                <h2>Equity &amp; Drawdown Curve</h2>
+                <p class="muted">Realized balance progression (net of commissions &amp; swaps)</p>
+              </div>
+              <div class="chart-legend">
+                <span class="legend-item"><span class="swatch swatch-eq"></span>Balance</span>
+                <span class="legend-item"><span class="swatch swatch-dd"></span>Drawdown %</span>
+              </div>
+            </div>
+            <div class="chart-box" id="equity-chart-box"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <h2>Bot Breakdown</h2>
+                <p class="muted">Forex &amp; Gold vs NASDAQ-100</p>
+              </div>
+            </div>
+            <div id="bot-breakdown-box" class="bot-cards"></div>
+          </section>
+        </div>
+
+        <!-- Symbol Quick Strip + Recent Closed Trades -->
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2>Recent Closed Trades</h2>
+              <p class="muted">Click any trade to inspect details and add journal notes</p>
+            </div>
+            <button type="button" class="btn btn-ghost" id="btn-view-all-history">View All History →</button>
+          </div>
+          <div tabindex="0" role="region" aria-labelledby="recent-cap" class="table-wrapper">
+            <table class="data-table">
+              <caption id="recent-cap" class="sr-only">Recent closed trades</caption>
+              <thead>
+                <tr>
+                  <th>Ticket</th>
+                  <th>Bot</th>
+                  <th>Symbol</th>
+                  <th>Dir</th>
+                  <th class="num">Lots</th>
+                  <th>Close Time</th>
+                  <th class="num">Duration</th>
+                  <th class="num">Net P&amp;L</th>
+                  <th class="num">R-Mult</th>
+                  <th>Outcome</th>
+                  <th>Journal</th>
+                </tr>
+              </thead>
+              <tbody id="recent-trades-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- ==================== TAB 2: MT5 REPORT ==================== -->
+      <section class="tab-panel" id="panel-report">
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2>MetaTrader 5 Performance Report</h2>
+              <p class="muted">Complete quantitative metrics matching MT5 Strategy &amp; Account Reports</p>
+            </div>
+            <a class="btn btn-secondary" id="btn-export-report-csv" href="/api/export/csv?bot=all">Export CSV</a>
+          </div>
+          <div class="mt5-report-grid" id="mt5-report-grid"></div>
+        </section>
+
+        <div class="two-col-equal">
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <h2>Outcome Distribution</h2>
+                <p class="muted">Wins vs Losses vs Breakeven scratches</p>
+              </div>
+            </div>
+            <div class="donut-layout" id="outcome-donut-box"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <h2>Day-of-Week Net P&amp;L</h2>
+                <p class="muted">Spot strongest and weakest trading days</p>
+              </div>
+            </div>
+            <div class="chart-box-sm" id="weekday-chart-box"></div>
+          </section>
+        </div>
+
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2>Hourly Performance (UTC / EAT)</h2>
+              <p class="muted">Net realized P&amp;L by trade entry hour (UTC shown; Kenya EAT = UTC+3)</p>
+            </div>
+          </div>
+          <div class="chart-box-sm" id="hourly-chart-box"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2>Performance by Symbol</h2>
+              <p class="muted">Net P&amp;L, Win Rate, Profit Factor, and commission drag per instrument</p>
+            </div>
+          </div>
+          <div tabindex="0" role="region" aria-labelledby="sym-stats-cap" class="table-wrapper">
+            <table class="data-table">
+              <caption id="sym-stats-cap" class="sr-only">Performance by symbol</caption>
+              <thead>
+                <tr>
+                  <th>Symbol</th>
+                  <th class="num">Trades</th>
+                  <th class="num">Wins</th>
+                  <th class="num">Losses</th>
+                  <th class="num">BE</th>
+                  <th class="num">Win Rate</th>
+                  <th class="num">Profit Factor</th>
+                  <th class="num">Avg Trade</th>
+                  <th class="num">Comm/Swap</th>
+                  <th class="num">Net P&amp;L</th>
+                </tr>
+              </thead>
+              <tbody id="symbol-stats-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- ==================== TAB 3: TRADE HISTORY ==================== -->
+      <section class="tab-panel" id="panel-history">
+        <section class="card">
+          <div class="card-header wrap">
+            <div>
+              <h2>Full Closed Trade History</h2>
+              <p class="muted" id="history-count-label">All reconstructed round-trip trades with SL/TP &amp; fees</p>
+            </div>
+            <div class="filter-bar">
+              <input type="search" id="filter-search" class="input" placeholder="Search ticket, pair, note…" aria-label="Search trades" />
+              <select id="filter-symbol" class="input" aria-label="Filter by symbol">
+                <option value="all">All Symbols</option>
+              </select>
+              <select id="filter-outcome" class="input" aria-label="Filter by outcome">
+                <option value="all">All Outcomes</option>
+                <option value="WIN">Wins</option>
+                <option value="LOSS">Losses</option>
+                <option value="BREAKEVEN">Breakeven</option>
+              </select>
+              <select id="filter-direction" class="input" aria-label="Filter by direction">
+                <option value="all">Buy &amp; Sell</option>
+                <option value="BUY">BUY Only</option>
+                <option value="SELL">SELL Only</option>
+              </select>
+              <a class="btn btn-secondary" id="btn-export-csv" href="/api/export/csv?bot=all">Export CSV</a>
+            </div>
+          </div>
+
+          <div tabindex="0" role="region" aria-labelledby="hist-table-cap" class="table-wrapper tall">
+            <table class="data-table">
+              <caption id="hist-table-cap" class="sr-only">Closed trade history</caption>
+              <thead>
+                <tr>
+                  <th>Ticket</th>
+                  <th>Bot</th>
+                  <th>Symbol</th>
+                  <th>Dir</th>
+                  <th class="num">Lots</th>
+                  <th>Open (UTC)</th>
+                  <th>Close (UTC)</th>
+                  <th class="num">Hold</th>
+                  <th class="num">Entry</th>
+                  <th class="num">Exit</th>
+                  <th class="num">S/L</th>
+                  <th class="num">T/P</th>
+                  <th class="num">Gross</th>
+                  <th class="num">Fees</th>
+                  <th class="num">Net P&amp;L</th>
+                  <th class="num">R</th>
+                  <th>Outcome</th>
+                  <th>Setup</th>
+                  <th>Journal</th>
+                </tr>
+              </thead>
+              <tbody id="history-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- ==================== TAB 4: TRADING JOURNAL ==================== -->
+      <section class="tab-panel" id="panel-journal">
+        <div class="journal-toolbar">
+          <div class="segmented" role="group" aria-label="Journal period view">
+            <button type="button" class="seg-btn active" data-jview="calendar">Monthly Calendar</button>
+            <button type="button" class="seg-btn" data-jview="daily">Daily Log</button>
+            <button type="button" class="seg-btn" data-jview="weekly">Weekly Log</button>
+            <button type="button" class="seg-btn" data-jview="monthly">Monthly Log</button>
+          </div>
+          <div class="cal-nav" id="cal-nav">
+            <button type="button" class="btn btn-secondary" id="cal-prev" aria-label="Previous month">◀</button>
+            <strong id="cal-month-title">—</strong>
+            <button type="button" class="btn btn-secondary" id="cal-next" aria-label="Next month">▶</button>
+          </div>
+        </div>
+
+        <!-- Calendar View -->
+        <section class="card" id="journal-calendar-card">
+          <div class="card-header">
+            <div>
+              <h2 id="cal-summary-title">Monthly P&amp;L Heatmap</h2>
+              <p class="muted">Click any trading day to review its trades and write your daily journal reflection</p>
+            </div>
+            <div class="cal-month-stats" id="cal-month-stats"></div>
+          </div>
+          <div class="calendar-grid-head">
+            <div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div><div>Sun</div>
+            <div class="week-col-head">Weekly Total</div>
+          </div>
+          <div class="calendar-body" id="calendar-body"></div>
+        </section>
+
+        <!-- Daily / Weekly / Monthly Period Ledger -->
+        <section class="card hidden" id="journal-ledger-card">
+          <div class="card-header">
+            <div>
+              <h2 id="ledger-title">Daily Journal Ledger</h2>
+              <p class="muted">Wins, losses, breakevens, fees, net P&amp;L, and reflection notes by period</p>
+            </div>
+          </div>
+          <div tabindex="0" role="region" aria-labelledby="ledger-cap" class="table-wrapper">
+            <table class="data-table">
+              <caption id="ledger-cap" class="sr-only">Periodic trading journal ledger</caption>
+              <thead>
+                <tr>
+                  <th>Period</th>
+                  <th class="num">Trades</th>
+                  <th class="num">Wins</th>
+                  <th class="num">Losses</th>
+                  <th class="num">BE</th>
+                  <th class="num">Win Rate</th>
+                  <th class="num">Gross</th>
+                  <th class="num">Fees</th>
+                  <th class="num">Net P&amp;L</th>
+                  <th>Mood / Plan</th>
+                  <th>Notes</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="ledger-body"></tbody>
+            </table>
+          </div>
+        </section>
+      </section>
+
+      <!-- ==================== TAB 5: BOT CONTROL CENTER ==================== -->
+      <section class="tab-panel" id="panel-control">
+        <div class="info-banner" id="control-bridge-banner">
+          <div class="info-banner-icon" aria-hidden="true">⚡</div>
+          <div>
+            <strong>Standalone Control Center Mode (Bots Untouched):</strong>
+            All master switches and per-pair toggles save immediately to
+            <code id="control-path-display">data/bot_control.json</code> &amp;
+            <code>data/jervis_control.cfg</code>. Your currently running MT5 EAs were not modified —
+            tomorrow we can wire a lightweight reader into the EAs so every switch here controls live scanning in real time.
+          </div>
+        </div>
+
+        <div class="two-col-equal">
+          <!-- Forex & Gold Bot Control Card -->
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <h2>Forex &amp; Gold Bot <span class="badge badge-fx">Magic 26092902</span></h2>
+                <p class="muted">Toggle individual pairs ON/OFF — disabled pairs will be skipped from analysis &amp; entries</p>
+              </div>
+              <label class="switch-wrap">
+                <span class="switch-label" id="fx-master-label">ENABLED</span>
+                <input type="checkbox" class="toggle-input" id="switch-forex-master" role="switch" checked />
+              </label>
+            </div>
+            <div class="quick-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-fx-enable-all">Enable All Pairs</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-fx-disable-all">Pause All Pairs</button>
+              <span class="muted" id="fx-active-count">10 / 10 pairs active</span>
+            </div>
+            <div class="pair-switch-grid" id="forex-pair-switches"></div>
+          </section>
+
+          <!-- NASDAQ-100 Bot Control Card -->
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <h2>NASDAQ-100 Bot <span class="badge badge-nq">Magic 26092903</span></h2>
+                <p class="muted">Control NASDAQ trading and toggle individual NY session engines</p>
+              </div>
+              <label class="switch-wrap">
+                <span class="switch-label" id="nq-master-label">ENABLED</span>
+                <input type="checkbox" class="toggle-input" id="switch-nasdaq-master" role="switch" checked />
+              </label>
+            </div>
+            <div class="pair-switch-grid" id="nasdaq-pair-switches"></div>
+
+            <div class="subsection-title">NASDAQ Session Engines</div>
+            <div class="pair-switch-grid" id="nasdaq-engine-switches"></div>
+          </section>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Native Modal Dialog: Trade Journal Inspector -->
+  <dialog id="trade-dialog" closedby="any" aria-labelledby="trade-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <h1 id="trade-dialog-title" class="dialog-title">Trade Journal</h1>
+        <p class="muted" id="trade-dialog-sub"></p>
+      </div>
+      <form method="dialog">
+        <button type="submit" class="icon-close" aria-label="Close trade dialog">✕</button>
+      </form>
+    </div>
+    <div class="dialog-body">
+      <div class="trade-meta-grid" id="trade-dialog-metrics"></div>
+      <form id="trade-journal-form" class="journal-form">
+        <input type="hidden" id="tj-position-id" />
+        <div class="form-row-4">
+          <label class="field">
+            <span>Execution Grade</span>
+            <select id="tj-grade" class="input">
+              <option value="">Unrated</option>
+              <option value="A+">A+ (Textbook)</option>
+              <option value="A">A (Clean)</option>
+              <option value="B">B (Acceptable)</option>
+              <option value="C">C (Suboptimal)</option>
+              <option value="F">F (Rule Violation)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Setup Tag</span>
+            <input type="text" id="tj-setup" class="input" placeholder="e.g. Displacement, ORB Retest" />
+          </label>
+          <label class="field">
+            <span>Psychology / Emotion</span>
+            <select id="tj-emotion" class="input">
+              <option value="">Select…</option>
+              <option value="Disciplined / Automated">Disciplined / Automated</option>
+              <option value="Confident">Confident</option>
+              <option value="Hesitant">Hesitant</option>
+              <option value="FOMO">FOMO</option>
+              <option value="Revenge">Revenge</option>
+              <option value="Overextended">Overextended</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Session</span>
+            <select id="tj-session" class="input">
+              <option value="">Auto / Select…</option>
+              <option value="London Open">London Open</option>
+              <option value="London/NY Overlap">London/NY Overlap</option>
+              <option value="NY Pre-Market">NY Pre-Market</option>
+              <option value="NY Cash Session">NY Cash Session</option>
+              <option value="Off-Session">Off-Session</option>
+            </select>
+          </label>
+        </div>
+        <label class="field">
+          <span>Trade Notes &amp; Market Context</span>
+          <textarea id="tj-notes" class="input" rows="3" placeholder="What did H1/M15/M5 structure look like? Did spread or news affect execution?"></textarea>
+        </label>
+        <label class="field">
+          <span>Key Lesson / Improvement</span>
+          <textarea id="tj-lessons" class="input" rows="2" placeholder="What would you keep or tighten next time?"></textarea>
+        </label>
+        <div class="dialog-footer">
+          <label class="checkbox-inline">
+            <input type="checkbox" id="tj-reviewed" />
+            <span>Mark trade as reviewed</span>
+          </label>
+          <div class="dialog-actions">
+            <button type="button" class="btn btn-secondary" id="tj-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" autofocus>Save Journal Entry</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog: Daily / Weekly / Monthly Period Reflection -->
+  <dialog id="period-dialog" closedby="any" aria-labelledby="period-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <h1 id="period-dialog-title" class="dialog-title">Period Journal</h1>
+        <p class="muted" id="period-dialog-sub"></p>
+      </div>
+      <form method="dialog">
+        <button type="submit" class="icon-close" aria-label="Close period dialog">✕</button>
+      </form>
+    </div>
+    <div class="dialog-body">
+      <div class="trade-meta-grid" id="period-dialog-stats"></div>
+      <div id="period-dialog-trades" class="period-trades-list"></div>
+      <form id="period-journal-form" class="journal-form">
+        <input type="hidden" id="pj-type" />
+        <input type="hidden" id="pj-key" />
+        <div class="form-row-2">
+          <label class="field">
+            <span>Period Mood / Mindset</span>
+            <select id="pj-mood" class="input">
+              <option value="">Select…</option>
+              <option value="Sharp &amp; Disciplined">Sharp &amp; Disciplined</option>
+              <option value="Calm &amp; Patient">Calm &amp; Patient</option>
+              <option value="Cautious">Cautious</option>
+              <option value="Frustrated">Frustrated</option>
+              <option value="Review Needed">Review Needed</option>
+            </select>
+          </label>
+          <label class="field switch-field">
+            <span>Followed Trading Plan</span>
+            <input type="checkbox" class="toggle-input" id="pj-plan" role="switch" checked />
+          </label>
+        </div>
+        <label class="field">
+          <span>Journal Reflection</span>
+          <textarea id="pj-notes" class="input" rows="4" placeholder="Summarize market conditions, bot accuracy, mistakes, and focus for next session…"></textarea>
+        </label>
+        <div class="dialog-footer">
+          <span></span>
+          <div class="dialog-actions">
+            <button type="button" class="btn btn-secondary" id="pj-cancel">Cancel</button>
+            <button type="submit" class="btn btn-primary" autofocus>Save Reflection</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

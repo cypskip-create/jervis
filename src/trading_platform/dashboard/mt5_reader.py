@@ -1,0 +1,350 @@
+"""Strictly read-only MetaTrader 5 telemetry and history reader for the local dashboard.
+
+Never places, modifies, or closes any order. Safe to run alongside active MT5 EAs.
+"""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import threading
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from .analytics import classify_outcome
+from .models import (
+    AccountSnapshot,
+    ClosedTradeRecord,
+    OpenPositionRecord,
+    canonical_symbol_name,
+    classify_bot,
+)
+
+LOG = logging.getLogger("jervis.dashboard.mt5")
+
+
+class ReadOnlyMT5Reader:
+    """Thread-safe read-only reader pulling account, positions, and closed trades from MT5."""
+
+    def __init__(self, *, terminal_path: str | None = None, history_days: int = 180) -> None:
+        self._terminal_path = terminal_path
+        self._history_days = history_days
+        self._lock = threading.Lock()
+        self._mt5: Any | None = None
+        self._connected = False
+        self._last_error = ""
+
+    def _load_module(self) -> Any | None:
+        if self._mt5 is not None:
+            return self._mt5
+        try:
+            self._mt5 = importlib.import_module("MetaTrader5")
+            return self._mt5
+        except ImportError as exc:
+            self._last_error = f"MetaTrader5 package unavailable: {exc}"
+            return None
+
+    def _ensure_connected(self) -> Any | None:
+        mt5 = self._load_module()
+        if mt5 is None:
+            return None
+        if self._connected:
+            info = mt5.terminal_info()
+            if info is not None and getattr(info, "connected", False):
+                return mt5
+            self._connected = False
+        ok = (
+            mt5.initialize(path=self._terminal_path)
+            if self._terminal_path
+            else mt5.initialize()
+        )
+        if not ok:
+            self._last_error = f"MT5 initialize failed: {mt5.last_error()}"
+            self._connected = False
+            return None
+        self._connected = True
+        self._last_error = ""
+        return mt5
+
+    def shutdown(self) -> None:
+        with self._lock:
+            if self._mt5 is not None and self._connected:
+                try:
+                    self._mt5.shutdown()
+                except Exception:
+                    pass
+                self._connected = False
+
+    def _server_offset_seconds(self, mt5: Any, symbols: list[str]) -> float:
+        now_utc = datetime.now(UTC).timestamp()
+        for sym in symbols:
+            tick = mt5.symbol_info_tick(sym)
+            if tick is not None and getattr(tick, "time", 0) > 0:
+                raw = float(tick.time) - now_utc
+                return round(raw / 900.0) * 900.0
+        return 0.0
+
+    def _digits_for(self, mt5: Any, symbol: str, cache: dict[str, int]) -> int:
+        if symbol in cache:
+            return cache[symbol]
+        info = mt5.symbol_info(symbol)
+        digits = int(getattr(info, "digits", 5)) if info is not None else 5
+        cache[symbol] = digits
+        return digits
+
+    def snapshot(
+        self, *, days: int | None = None
+    ) -> tuple[AccountSnapshot | None, list[OpenPositionRecord], list[ClosedTradeRecord], str]:
+        """Pull live account info, open positions, and reconstructed closed trades."""
+        with self._lock:
+            mt5 = self._ensure_connected()
+            if mt5 is None:
+                return None, [], [], self._last_error or "MT5 terminal not connected"
+
+            acct_raw = mt5.account_info()
+            if acct_raw is None:
+                self._connected = False
+                return None, [], [], "MT5 account_info() unavailable"
+
+            now_utc = datetime.now(UTC)
+            lookback = days if (days is not None and days > 0) else self._history_days
+            from_dt = now_utc - timedelta(days=lookback)
+            to_dt = now_utc + timedelta(days=2)
+
+            raw_positions = mt5.positions_get() or ()
+            raw_deals = mt5.history_deals_get(from_dt, to_dt) or ()
+            raw_orders = mt5.history_orders_get(from_dt, to_dt) or ()
+
+            sample_syms: list[str] = []
+            for p in raw_positions:
+                sym = str(getattr(p, "symbol", ""))
+                if sym and sym not in sample_syms:
+                    sample_syms.append(sym)
+            if not sample_syms:
+                for d in reversed(raw_deals):
+                    sym = str(getattr(d, "symbol", ""))
+                    if sym:
+                        sample_syms.append(sym)
+                        break
+            srv_offset = self._server_offset_seconds(mt5, sample_syms)
+
+            digits_cache: dict[str, int] = {}
+
+            # 1. Calculate initial deposit from balance deals
+            deal_balance = int(getattr(mt5, "DEAL_TYPE_BALANCE", 2))
+            initial_deposit = 0.0
+            for d in raw_deals:
+                if int(getattr(d, "type", -1)) == deal_balance:
+                    profit_val = float(getattr(d, "profit", 0.0))
+                    if profit_val > 0:
+                        initial_deposit += profit_val
+
+            demo_mode = int(getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", 0))
+            account = AccountSnapshot(
+                connected=True,
+                source="live_mt5",
+                login=int(getattr(acct_raw, "login", 0)),
+                server=str(getattr(acct_raw, "server", "")),
+                currency=str(getattr(acct_raw, "currency", "USD")),
+                is_demo=int(getattr(acct_raw, "trade_mode", demo_mode)) == demo_mode,
+                balance=float(getattr(acct_raw, "balance", 0.0)),
+                equity=float(getattr(acct_raw, "equity", 0.0)),
+                margin=float(getattr(acct_raw, "margin", 0.0)),
+                margin_free=float(getattr(acct_raw, "margin_free", 0.0)),
+                margin_level=float(getattr(acct_raw, "margin_level", 0.0)),
+                floating_profit=float(getattr(acct_raw, "profit", 0.0)),
+                initial_deposit=initial_deposit,
+                updated_at=now_utc.isoformat(),
+            )
+
+            # 2. Open positions
+            buy_pos = int(getattr(mt5, "POSITION_TYPE_BUY", 0))
+            open_positions: list[OpenPositionRecord] = []
+            for p in raw_positions:
+                sym = str(getattr(p, "symbol", ""))
+                magic = int(getattr(p, "magic", 0))
+                comment = str(getattr(p, "comment", "") or "")
+                open_ts = float(getattr(p, "time", 0)) - srv_offset
+                open_dt = datetime.fromtimestamp(open_ts, tz=UTC)
+                dur_min = max(0.0, (now_utc - open_dt).total_seconds() / 60.0)
+                open_positions.append(
+                    OpenPositionRecord(
+                        ticket=int(getattr(p, "ticket", 0)),
+                        bot=classify_bot(magic, sym, comment),
+                        magic=magic,
+                        symbol=sym,
+                        canonical_symbol=canonical_symbol_name(sym),
+                        direction="BUY" if int(getattr(p, "type", 0)) == buy_pos else "SELL",
+                        volume=float(getattr(p, "volume", 0.0)),
+                        open_price=float(getattr(p, "price_open", 0.0)),
+                        current_price=float(getattr(p, "price_current", 0.0)),
+                        sl=float(getattr(p, "sl", 0.0) or 0.0),
+                        tp=float(getattr(p, "tp", 0.0) or 0.0),
+                        profit=float(getattr(p, "profit", 0.0)),
+                        swap=float(getattr(p, "swap", 0.0)),
+                        open_time=open_dt.isoformat(),
+                        duration_minutes=dur_min,
+                        comment=comment,
+                        digits=self._digits_for(mt5, sym, digits_cache),
+                    )
+                )
+            open_positions.sort(key=lambda item: item.open_time, reverse=True)
+
+            # 3. Map historical orders by position_id to recover initial SL & TP
+            orders_by_pos: dict[int, list[Any]] = defaultdict(list)
+            for order in raw_orders:
+                pid = int(getattr(order, "position_id", 0) or 0)
+                if pid > 0:
+                    orders_by_pos[pid].append(order)
+
+            # 4. Reconstruct closed round-trip trades grouped by position_id
+            open_ticket_set = {p.ticket for p in open_positions}
+            deals_by_pos: dict[int, list[Any]] = defaultdict(list)
+            deal_buy = int(getattr(mt5, "DEAL_TYPE_BUY", 0))
+            deal_sell = int(getattr(mt5, "DEAL_TYPE_SELL", 1))
+            deal_in = int(getattr(mt5, "DEAL_ENTRY_IN", 0))
+            deal_out = int(getattr(mt5, "DEAL_ENTRY_OUT", 1))
+            deal_inout = int(getattr(mt5, "DEAL_ENTRY_INOUT", 2))
+            deal_out_by = int(getattr(mt5, "DEAL_ENTRY_OUT_BY", 3))
+
+            for d in raw_deals:
+                dtype = int(getattr(d, "type", -1))
+                pid = int(getattr(d, "position_id", 0) or 0)
+                if pid > 0 and dtype in {deal_buy, deal_sell}:
+                    deals_by_pos[pid].append(d)
+
+            closed_trades: list[ClosedTradeRecord] = []
+            for pid, pdeals in deals_by_pos.items():
+                if pid in open_ticket_set:
+                    continue
+                pdeals.sort(
+                    key=lambda x: (
+                        int(getattr(x, "time_msc", 0)),
+                        int(getattr(x, "ticket", 0)),
+                    )
+                )
+                in_deals = [d for d in pdeals if int(getattr(d, "entry", -1)) == deal_in]
+                out_deals = [
+                    d
+                    for d in pdeals
+                    if int(getattr(d, "entry", -1)) in {deal_out, deal_inout, deal_out_by}
+                ]
+                if not in_deals or not out_deals:
+                    continue
+
+                first_in = in_deals[0]
+                last_out = out_deals[-1]
+                sym = str(getattr(first_in, "symbol", ""))
+                magic = int(getattr(first_in, "magic", 0))
+                if magic == 0:
+                    for d in pdeals:
+                        m = int(getattr(d, "magic", 0))
+                        if m != 0:
+                            magic = m
+                            break
+
+                in_vol = sum(float(getattr(d, "volume", 0.0)) for d in in_deals)
+                out_vol = sum(float(getattr(d, "volume", 0.0)) for d in out_deals)
+                if in_vol <= 0 or out_vol <= 0:
+                    continue
+
+                entry_price = (
+                    sum(
+                        float(getattr(d, "price", 0.0)) * float(getattr(d, "volume", 0.0))
+                        for d in in_deals
+                    )
+                    / in_vol
+                )
+                exit_price = (
+                    sum(
+                        float(getattr(d, "price", 0.0)) * float(getattr(d, "volume", 0.0))
+                        for d in out_deals
+                    )
+                    / out_vol
+                )
+
+                direction = "BUY" if int(getattr(first_in, "type", 0)) == deal_buy else "SELL"
+                open_ts = float(getattr(first_in, "time", 0)) - srv_offset
+                close_ts = float(getattr(last_out, "time", 0)) - srv_offset
+                open_dt = datetime.fromtimestamp(open_ts, tz=UTC)
+                close_dt = datetime.fromtimestamp(close_ts, tz=UTC)
+                dur_min = max(0.0, (close_dt - open_dt).total_seconds() / 60.0)
+
+                gross_profit = sum(float(getattr(d, "profit", 0.0)) for d in pdeals)
+                commission = sum(float(getattr(d, "commission", 0.0)) for d in pdeals)
+                swap = sum(float(getattr(d, "swap", 0.0)) for d in pdeals)
+                fee = sum(float(getattr(d, "fee", 0.0)) for d in pdeals)
+                net_profit = gross_profit + commission + swap + fee
+
+                comment = str(getattr(first_in, "comment", "") or "").strip()
+                if not comment:
+                    for d in pdeals:
+                        c = str(getattr(d, "comment", "") or "").strip()
+                        if c:
+                            comment = c
+                            break
+
+                # Recover initial SL & TP from earliest historical order on this position
+                init_sl = 0.0
+                init_tp = 0.0
+                pos_orders = orders_by_pos.get(pid, [])
+                if pos_orders:
+                    pos_orders.sort(key=lambda o: int(getattr(o, "time_setup_msc", 0)))
+                    for ord_item in pos_orders:
+                        sl_v = float(getattr(ord_item, "sl", 0.0) or 0.0)
+                        tp_v = float(getattr(ord_item, "tp", 0.0) or 0.0)
+                        if init_sl == 0.0 and sl_v > 0.0:
+                            init_sl = sl_v
+                        if init_tp == 0.0 and tp_v > 0.0:
+                            init_tp = tp_v
+                        if init_sl > 0.0 and init_tp > 0.0:
+                            break
+
+                # Estimate realized R-multiple when initial SL was on the risk side of entry
+                r_mult: float | None = None
+                if init_sl > 0.0:
+                    risk_dist = (
+                        (entry_price - init_sl)
+                        if direction == "BUY"
+                        else (init_sl - entry_price)
+                    )
+                    if risk_dist > 1e-9:
+                        price_move = (
+                            (exit_price - entry_price)
+                            if direction == "BUY"
+                            else (entry_price - exit_price)
+                        )
+                        r_mult = price_move / risk_dist
+
+                closed_trades.append(
+                    ClosedTradeRecord(
+                        position_id=pid,
+                        bot=classify_bot(magic, sym, comment),
+                        magic=magic,
+                        symbol=sym,
+                        canonical_symbol=canonical_symbol_name(sym),
+                        direction=direction,
+                        volume=in_vol,
+                        open_time=open_dt.isoformat(),
+                        close_time=close_dt.isoformat(),
+                        duration_minutes=dur_min,
+                        entry_price=entry_price,
+                        exit_price=exit_price,
+                        sl=init_sl,
+                        tp=init_tp,
+                        gross_profit=gross_profit,
+                        commission=commission,
+                        swap=swap,
+                        fee=fee,
+                        net_profit=net_profit,
+                        outcome=classify_outcome(net_profit),
+                        partial_closes=max(0, len(out_deals) - 1),
+                        r_multiple=r_mult,
+                        comment=comment,
+                        digits=self._digits_for(mt5, sym, digits_cache),
+                    )
+                )
+
+            closed_trades.sort(key=lambda t: t.close_time, reverse=True)
+            return account, open_positions, closed_trades, ""
