@@ -131,6 +131,7 @@ datetime         g_last_news_refresh = 0;
 string           g_peak_equity_key   = "";
 string           g_exec_mutex_key    = "";
 string           g_instance_hb_key   = "";
+string           g_instance_ts_key   = "";
 bool             g_multi_chart_warn  = false;
 string           g_news_banner       = "OK";
 
@@ -376,6 +377,55 @@ void ReleaseExecutionMutex(const string mutex_name)
    GlobalVariableSetOnCondition(mutex_name, 0.0, 1.0);
   }
 
+// 12-digit lossless tag for IEEE-754 double storage (64-bit ChartID overflows double's 53-bit precision)
+double ChartTag(const long cid)
+  {
+   long tag = cid % 1000000000000;
+   if(tag < 0) tag = -tag;
+   if(tag == 0) tag = 1;
+   return (double)tag;
+  }
+
+bool IsChartTagOpen(const double tag)
+  {
+   if(tag <= 0.0) return false;
+   for(long cid = ChartFirst(); cid >= 0; cid = ChartNext(cid))
+     {
+      if(MathAbs(ChartTag(cid) - tag) < 0.5)
+         return true;
+     }
+   return false;
+  }
+
+void UpdateMultiChartStatus()
+  {
+   if(MQLInfoInteger(MQL_TESTER) || g_instance_hb_key == "" || g_instance_ts_key == "")
+      return;
+   double my_tag = ChartTag(ChartID());
+   double now_ts = (double)TimeLocal();
+   double stale_sec = (double)MathMax(InpScanSeconds * 4 + 10, 20);
+
+   double owner_tag = GlobalVariableCheck(g_instance_hb_key) ? GlobalVariableGet(g_instance_hb_key) : 0.0;
+   double owner_ts  = GlobalVariableCheck(g_instance_ts_key) ? GlobalVariableGet(g_instance_ts_key) : 0.0;
+   bool owner_alive = (owner_tag > 0.0 && MathAbs(owner_tag - my_tag) >= 0.5 &&
+                       IsChartTagOpen(owner_tag) && (now_ts - owner_ts) <= stale_sec);
+
+   if(owner_alive)
+     {
+      if(!g_multi_chart_warn)
+         Print("Jervis WARNING: Another active JervisMultiMarketEA chart is running! Keep on ONE chart only (mutex active).");
+      g_multi_chart_warn = true;
+     }
+   else
+     {
+      g_multi_chart_warn = false;
+      GlobalVariableTemp(g_instance_hb_key);
+      GlobalVariableTemp(g_instance_ts_key);
+      GlobalVariableSet(g_instance_hb_key, my_tag);
+      GlobalVariableSet(g_instance_ts_key, now_ts);
+     }
+  }
+
 //+------------------------------------------------------------------+
 //| Exact UK (BST/GMT) & US Eastern (EDT/EST) DST helpers            |
 //+------------------------------------------------------------------+
@@ -533,27 +583,15 @@ int OnInit()
    g_peak_equity_key = StringFormat("JERVIS_V2_PEAK_%I64d", login_id);
    g_exec_mutex_key  = StringFormat("JERVIS_FX_MUTEX_%I64d_%I64u", login_id, InpMagic);
    g_instance_hb_key = StringFormat("JERVIS_FX_OWNER_%I64d_%I64u", login_id, InpMagic);
+   g_instance_ts_key = StringFormat("JERVIS_FX_HBTS_%I64d_%I64u", login_id, InpMagic);
 
    double equity = AccountInfoDouble(ACCOUNT_EQUITY);
    if(!GlobalVariableCheck(g_peak_equity_key) && equity > 0.0)
       GlobalVariableSet(g_peak_equity_key, equity);
 
-   // Detect if EA is accidentally attached to multiple charts (mutex still protects orders!)
+   // Detect if another live chart is running this EA (using lossless 12-digit chart tag + live heartbeat)
    g_multi_chart_warn = false;
-   if(!MQLInfoInteger(MQL_TESTER))
-     {
-      double existing_chart = GlobalVariableCheck(g_instance_hb_key) ? GlobalVariableGet(g_instance_hb_key) : 0.0;
-      if(existing_chart > 0.0 && (long)existing_chart != ChartID())
-        {
-         g_multi_chart_warn = true;
-         PrintFormat("Jervis WARNING: EA already attached on chart %I64d! Attach to ONE chart only (mutex lock active to prevent duplicate trades).", (long)existing_chart);
-        }
-      else
-        {
-         GlobalVariableTemp(g_instance_hb_key);
-         GlobalVariableSet(g_instance_hb_key, (double)ChartID());
-        }
-     }
+   UpdateMultiChartStatus();
 
    RefreshEconomicCalendar();
    EventSetTimer(InpScanSeconds);
@@ -573,8 +611,11 @@ void OnDeinit(const int reason)
    EventKillTimer();
    if(!MQLInfoInteger(MQL_TESTER) && g_instance_hb_key != "" && GlobalVariableCheck(g_instance_hb_key))
      {
-      if((long)GlobalVariableGet(g_instance_hb_key) == ChartID())
+      if(MathAbs(GlobalVariableGet(g_instance_hb_key) - ChartTag(ChartID())) < 0.5)
+        {
          GlobalVariableDel(g_instance_hb_key);
+         GlobalVariableDel(g_instance_ts_key);
+        }
      }
    for(int i = 0; i < ArraySize(g_markets); i++)
      {
@@ -605,6 +646,7 @@ void OnTimer()
       return;
      }
 
+   UpdateMultiChartStatus();
    UpdatePeakEquity();
    RefreshEconomicCalendar();
 
@@ -1071,11 +1113,21 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
    string sym   = g_markets[i].broker_symbol;
    string canon = g_markets[i].canonical;
 
-   // Session gate
+   // Session gate (blocks NEW entries only; ManageOpenPositions() still manages open trades 24/7!)
    string sess_reason = "";
    if(!IsInActiveSession(sess_reason))
      {
-      g_markets[i].status = "paused: " + sess_reason;
+      bool has_open = false;
+      for(int p = 0; p < PositionsTotal(); p++)
+        {
+         ulong tk = PositionGetTicket(p);
+         if(tk != 0 && (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagic && PositionGetString(POSITION_SYMBOL) == sym)
+           {
+            has_open = true;
+            break;
+           }
+        }
+      g_markets[i].status = has_open ? "MANAGING OPEN TRADE (new entries off-session)" : ("paused: " + sess_reason);
       return false;
      }
 

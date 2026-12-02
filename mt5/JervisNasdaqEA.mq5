@@ -102,6 +102,7 @@ string       g_status              = "initializing";
 string       g_peak_key            = "";
 string       g_exec_mutex_key      = "";
 string       g_instance_hb_key     = "";
+string       g_instance_ts_key     = "";
 bool         g_multi_chart_warn    = false;
 int          g_session_day_key     = 0;
 int          g_trades_today        = 0;
@@ -302,6 +303,55 @@ void ReleaseExecutionMutex(const string mutex_name)
    GlobalVariableSetOnCondition(mutex_name, 0.0, 1.0);
   }
 
+// 12-digit lossless tag for IEEE-754 double storage (64-bit ChartID overflows double's 53-bit precision)
+double ChartTag(const long cid)
+  {
+   long tag = cid % 1000000000000;
+   if(tag < 0) tag = -tag;
+   if(tag == 0) tag = 1;
+   return (double)tag;
+  }
+
+bool IsChartTagOpen(const double tag)
+  {
+   if(tag <= 0.0) return false;
+   for(long cid = ChartFirst(); cid >= 0; cid = ChartNext(cid))
+     {
+      if(MathAbs(ChartTag(cid) - tag) < 0.5)
+         return true;
+     }
+   return false;
+  }
+
+void UpdateMultiChartStatus()
+  {
+   if(MQLInfoInteger(MQL_TESTER) || g_instance_hb_key == "" || g_instance_ts_key == "")
+      return;
+   double my_tag = ChartTag(ChartID());
+   double now_ts = (double)TimeLocal();
+   double stale_sec = (double)MathMax(InpScanSeconds * 4 + 10, 20);
+
+   double owner_tag = GlobalVariableCheck(g_instance_hb_key) ? GlobalVariableGet(g_instance_hb_key) : 0.0;
+   double owner_ts  = GlobalVariableCheck(g_instance_ts_key) ? GlobalVariableGet(g_instance_ts_key) : 0.0;
+   bool owner_alive = (owner_tag > 0.0 && MathAbs(owner_tag - my_tag) >= 0.5 &&
+                       IsChartTagOpen(owner_tag) && (now_ts - owner_ts) <= stale_sec);
+
+   if(owner_alive)
+     {
+      if(!g_multi_chart_warn)
+         Print("Jervis NASDAQ WARNING: Another active JervisNasdaqEA chart is running! Keep on ONE chart only (mutex active).");
+      g_multi_chart_warn = true;
+     }
+   else
+     {
+      g_multi_chart_warn = false;
+      GlobalVariableTemp(g_instance_hb_key);
+      GlobalVariableTemp(g_instance_ts_key);
+      GlobalVariableSet(g_instance_hb_key, my_tag);
+      GlobalVariableSet(g_instance_ts_key, now_ts);
+     }
+  }
+
 //+------------------------------------------------------------------+
 //| Refresh Native MT5 Economic Calendar (USD High-Impact Events)    |
 //+------------------------------------------------------------------+
@@ -425,26 +475,14 @@ int OnInit()
    g_peak_key        = StringFormat("JERVIS_NQ_PEAK_%I64d", login_id);
    g_exec_mutex_key  = StringFormat("JERVIS_NQ_MUTEX_%I64d_%I64u", login_id, InpMagic);
    g_instance_hb_key = StringFormat("JERVIS_NQ_OWNER_%I64d_%I64u", login_id, InpMagic);
+   g_instance_ts_key = StringFormat("JERVIS_NQ_HBTS_%I64d_%I64u", login_id, InpMagic);
 
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
    if(!GlobalVariableCheck(g_peak_key) && eq > 0.0)
       GlobalVariableSet(g_peak_key, eq);
 
    g_multi_chart_warn = false;
-   if(!MQLInfoInteger(MQL_TESTER))
-     {
-      double existing_chart = GlobalVariableCheck(g_instance_hb_key) ? GlobalVariableGet(g_instance_hb_key) : 0.0;
-      if(existing_chart > 0.0 && (long)existing_chart != ChartID())
-        {
-         g_multi_chart_warn = true;
-         PrintFormat("Jervis NASDAQ WARNING: EA already attached on chart %I64d! Keep on ONE chart only (mutex active).", (long)existing_chart);
-        }
-      else
-        {
-         GlobalVariableTemp(g_instance_hb_key);
-         GlobalVariableSet(g_instance_hb_key, (double)ChartID());
-        }
-     }
+   UpdateMultiChartStatus();
 
    datetime ny_now = GmtToNewYork(CurrentUTC());
    g_session_day_key = NyDateKey(ny_now);
@@ -463,8 +501,11 @@ void OnDeinit(const int reason)
    EventKillTimer();
    if(!MQLInfoInteger(MQL_TESTER) && g_instance_hb_key != "" && GlobalVariableCheck(g_instance_hb_key))
      {
-      if((long)GlobalVariableGet(g_instance_hb_key) == ChartID())
+      if(MathAbs(GlobalVariableGet(g_instance_hb_key) - ChartTag(ChartID())) < 0.5)
+        {
          GlobalVariableDel(g_instance_hb_key);
+         GlobalVariableDel(g_instance_ts_key);
+        }
      }
    if(g_h1_ema50  != INVALID_HANDLE) IndicatorRelease(g_h1_ema50);
    if(g_h1_ema200 != INVALID_HANDLE) IndicatorRelease(g_h1_ema200);
@@ -493,6 +534,7 @@ void OnTimer()
       return;
      }
 
+   UpdateMultiChartStatus();
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
    if(eq > GlobalVariableGet(g_peak_key))
       GlobalVariableSet(g_peak_key, eq);
