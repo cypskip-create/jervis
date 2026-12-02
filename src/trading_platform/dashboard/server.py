@@ -261,6 +261,13 @@ def create_app(
             "control_cfg_path": str(store.control_cfg_path),
         }
 
+    @app.post("/api/positions/{ticket}/close")
+    def close_open_position(ticket: int) -> dict[str, Any]:
+        result = mt5_reader.close_position(ticket)
+        if result.get("ok"):
+            _sync_live(bot="all", days=180)
+        return result
+
     @app.post("/api/sync")
     def trigger_sync(days: int = Query(default=180, ge=1, le=3650)) -> dict[str, Any]:
         account, open_pos, trades, err = _sync_live(bot="all", days=days)

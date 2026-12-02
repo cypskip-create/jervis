@@ -1,8 +1,14 @@
-// Jervis Local Trading Control Center, MT5 Report & Trading Journal
+// Jervis Minimalist Trading Journal & Control Center
+// Features: TradeZella-style flat hairline UI, interactive crosshair & click-drag range chart,
+// 6-pillar Jervis Score radar, $ / % / R & Privacy modes, Light/Dark theme, direct MT5 trade close.
 
 const state = {
   bot: 'all',
   tab: 'overview',
+  chartMode: 'cum_pnl', // cum_pnl | balance | daily | drawdown
+  unit: localStorage.getItem('jervis_unit') || 'usd', // usd | pct | r
+  privacy: localStorage.getItem('jervis_privacy') === '1',
+  theme: localStorage.getItem('jervis_theme') || 'dark',
   journalView: 'calendar',
   calYear: null,
   calMonth: null,
@@ -11,6 +17,9 @@ const state = {
   journalData: null,
   control: null,
   currency: 'USD',
+  baseBalance: 100000,
+  pendingClosePos: null,
+  isChartDragging: false,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -25,6 +34,7 @@ function esc(val) {
 }
 
 function fmtMoney(val, showSign = false) {
+  if (state.privacy) return '•••••';
   const n = Number(val || 0);
   const abs = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const sym = state.currency === 'USD' ? '$' : `${state.currency} `;
@@ -33,9 +43,54 @@ function fmtMoney(val, showSign = false) {
   return `${sym}${abs}`;
 }
 
+function fmtCompactMoney(val, showSign = false) {
+  if (state.privacy) return '••••';
+  const n = Number(val || 0);
+  const abs = Math.abs(n);
+  const sym = state.currency === 'USD' ? '$' : `${state.currency} `;
+  let body;
+  if (abs >= 100000) body = `${(abs / 1000).toFixed(1)}k`;
+  else if (abs >= 10000) body = `${(abs / 1000).toFixed(2)}k`;
+  else body = abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (n < 0) return `-${sym}${body}`;
+  if (showSign && n > 0) return `+${sym}${body}`;
+  return `${sym}${body}`;
+}
+
+function fmtPct(val, showSign = true) {
+  const n = Number(val || 0);
+  const sign = showSign && n > 0 ? '+' : '';
+  return `${sign}${n.toFixed(2)}%`;
+}
+
+function fmtR(val, showSign = true) {
+  if (val === null || val === undefined) return '—';
+  const n = Number(val);
+  const sign = showSign && n > 0 ? '+' : '';
+  return `${sign}${n.toFixed(2)}R`;
+}
+
+// Formats a P&L figure according to global unit ($ / % / R)
+function fmtPnlByUnit(cashVal, rVal = null, showSign = true, compact = false) {
+  if (state.unit === 'pct') {
+    const pct = state.baseBalance > 0 ? (Number(cashVal || 0) / state.baseBalance) * 100 : 0;
+    return fmtPct(pct, showSign);
+  }
+  if (state.unit === 'r') {
+    if (rVal !== null && rVal !== undefined) return fmtR(rVal, showSign);
+    return compact ? fmtCompactMoney(cashVal, showSign) : fmtMoney(cashVal, showSign);
+  }
+  return compact ? fmtCompactMoney(cashVal, showSign) : fmtMoney(cashVal, showSign);
+}
+
 function fmtTime(iso) {
   if (!iso) return '—';
   return iso.slice(0, 19).replace('T', ' ');
+}
+
+function fmtShortTime(iso) {
+  if (!iso) return '—';
+  return iso.slice(5, 16).replace('T', ' ');
 }
 
 function fmtDuration(mins) {
@@ -53,16 +108,10 @@ function pnlClass(val) {
   return 'be';
 }
 
-function botBadge(bot) {
-  if (bot === 'forex') return '<span class="badge badge-fx">Forex/Gold</span>';
-  if (bot === 'nasdaq') return '<span class="badge badge-nq">NASDAQ</span>';
-  return '<span class="badge badge-man">Manual</span>';
-}
-
-function outcomeBadge(outcome) {
-  if (outcome === 'WIN') return '<span class="badge badge-win">WIN</span>';
-  if (outcome === 'LOSS') return '<span class="badge badge-loss">LOSS</span>';
-  return '<span class="badge badge-be">BREAKEVEN</span>';
+function botLabel(bot) {
+  if (bot === 'forex') return 'Forex/Gold';
+  if (bot === 'nasdaq') return 'NASDAQ';
+  return 'Manual';
 }
 
 let toastTimer = null;
@@ -71,7 +120,7 @@ function showToast(msg) {
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2800);
 }
 
 async function apiGet(url) {
@@ -90,6 +139,45 @@ async function apiPut(url, body) {
   return res.json();
 }
 
+async function apiPost(url, body = {}) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+// =========================================================================
+// Theme, Unit, Privacy Sync
+// =========================================================================
+
+function applyTheme() {
+  document.documentElement.setAttribute('data-theme', state.theme);
+  localStorage.setItem('jervis_theme', state.theme);
+}
+
+function applyUnitUI() {
+  $$('.unit-btn').forEach((b) => b.classList.toggle('active', b.dataset.unit === state.unit));
+  localStorage.setItem('jervis_unit', state.unit);
+}
+
+function applyPrivacyUI() {
+  $('#btn-privacy').setAttribute('aria-pressed', state.privacy ? 'true' : 'false');
+  localStorage.setItem('jervis_privacy', state.privacy ? '1' : '0');
+}
+
+function rerenderAllViews() {
+  if (!state.overview) return;
+  renderHeader(state.overview);
+  renderOverview(state.overview);
+  renderMT5Report(state.overview);
+  renderControlCenter(state.overview);
+  if (state.tab === 'history') renderHistoryTable(state.trades);
+  if (state.tab === 'journal' && state.journalData) renderJournal(state.journalData);
+}
+
 // =========================================================================
 // Data Fetching & Refresh
 // =========================================================================
@@ -100,12 +188,13 @@ async function refreshAll() {
     state.overview = ov;
     state.control = ov.control;
     state.currency = ov.account.currency || 'USD';
+    state.baseBalance = ov.report?.summary?.base_balance || ov.account.balance || 100000;
+
     renderHeader(ov);
     renderOverview(ov);
     renderMT5Report(ov);
     renderControlCenter(ov);
 
-    // Update export links with active bot filter
     $('#btn-export-csv').href = `/api/export/csv?bot=${encodeURIComponent(state.bot)}`;
     $('#btn-export-report-csv').href = `/api/export/csv?bot=${encodeURIComponent(state.bot)}`;
 
@@ -127,7 +216,6 @@ async function refreshHistory() {
   const data = await apiGet(`/api/trades?${params.toString()}`);
   state.trades = data.trades || [];
 
-  // Populate symbol filter options preserving selection
   const symSelect = $('#filter-symbol');
   const currentVal = symSelect.value;
   const opts = ['<option value="all">All Symbols</option>'];
@@ -139,7 +227,7 @@ async function refreshHistory() {
     symSelect.value = currentVal;
   }
 
-  $('#history-count-label').textContent = `${data.count} closed trade${data.count === 1 ? '' : 's'} shown`;
+  $('#history-count-label').textContent = `${data.count} closed trade${data.count === 1 ? '' : 's'}`;
   renderHistoryTable(state.trades);
 }
 
@@ -158,687 +246,1266 @@ async function refreshJournal() {
 }
 
 // =========================================================================
-// Header & Overview Rendering
+// Header & Sidebar Telemetry
 // =========================================================================
 
 function renderHeader(ov) {
   const a = ov.account;
-  const badge = $('#conn-badge');
+  const dot = $('#conn-dot');
   const text = $('#conn-text');
   if (a.connected) {
-    badge.className = 'conn-badge live';
-    text.textContent = 'MT5 Live';
-    $('#account-meta').textContent = `${a.server} • #${a.login} • ${a.is_demo ? 'DEMO' : 'LIVE'} • ${a.currency}`;
+    dot.className = 'conn-dot online';
+    text.textContent = 'MT5 Connected';
+    $('#account-meta').textContent = `${a.server || 'MT5'} · #${a.login}`;
+    $('#sidebar-acct-summary').textContent = `${a.account_mode} · ${fmtMoney(a.equity)} Eq`;
   } else {
-    badge.className = 'conn-badge offline';
-    text.textContent = 'MT5 Cached';
-    $('#account-meta').textContent = a.login
-      ? `${a.server} • #${a.login} (Cached — open MT5 for live updates)`
-      : 'Waiting for MT5 terminal (open MetaTrader 5)';
+    dot.className = 'conn-dot offline';
+    text.textContent = 'MT5 Offline';
+    $('#account-meta').textContent = ov.connection_error || 'Open MT5 to stream live data';
+    $('#sidebar-acct-summary').textContent = 'Cached local journal';
   }
 }
+
+// =========================================================================
+// TAB 1: DASHBOARD (KPI Ribbon, Interactive Chart, Zella Score, Open Trades)
+// =========================================================================
 
 function renderOverview(ov) {
   const a = ov.account;
   const s = ov.report.summary;
   const openPos = ov.open_positions || [];
-  const openFloat = openPos.reduce((acc, p) => acc + Number(p.net_profit || 0), 0);
+  const openFloat = openPos.reduce((acc, p) => acc + Number(p.profit || 0) + Number(p.swap || 0), 0);
+
+  // Proportional bar widths for TradeZella visual cues
+  const totalTrades = Math.max(1, s.total_trades);
+  const winBarPct = (s.wins / totalTrades) * 100;
+  const lossBarPct = (s.losses / totalTrades) * 100;
+
+  const avgWinAbs = Math.abs(Number(s.avg_win || 0));
+  const avgLossAbs = Math.abs(Number(s.avg_loss || 0));
+  const avgSum = Math.max(0.01, avgWinAbs + avgLossAbs);
+  const avgWinBar = (avgWinAbs / avgSum) * 100;
+  const avgLossBar = (avgLossAbs / avgSum) * 100;
+
+  const dayTotal = Math.max(1, s.trading_days || 0);
+  const dayWinBar = ((s.winning_days || 0) / dayTotal) * 100;
+  const dayLossBar = ((s.losing_days || 0) / dayTotal) * 100;
 
   const kpis = [
     {
-      label: 'Account Balance',
-      val: fmtMoney(a.balance),
-      cls: '',
-      sub: `Equity: ${fmtMoney(a.equity)}`,
-    },
-    {
-      label: 'Floating P&L',
-      val: fmtMoney(openFloat, true),
-      cls: pnlClass(openFloat),
-      sub: `${openPos.length} open position${openPos.length === 1 ? '' : 's'}`,
-    },
-    {
-      label: 'Realized Net P&L',
-      val: fmtMoney(s.total_net_profit, true),
+      label: 'Net P&L',
+      val: fmtPnlByUnit(s.total_net_profit, s.total_r, true),
       cls: pnlClass(s.total_net_profit),
-      sub: `${s.return_pct >= 0 ? '+' : ''}${s.return_pct}% • Fees: ${fmtMoney(s.total_costs)}`,
+      sub: `${fmtPct(s.return_pct)} · ${fmtR(s.total_r)} · Fees ${fmtMoney(s.total_costs)}`,
+      bar: null,
     },
     {
-      label: 'Win Rate',
-      val: `${s.win_rate.toFixed(1)}%`,
+      label: 'Trade Win %',
+      val: `${Number(s.win_rate || 0).toFixed(1)}%`,
       cls: s.win_rate >= 50 ? 'pos' : s.total_trades ? 'neg' : '',
-      sub: `${s.wins}W / ${s.losses}L / ${s.breakevens}BE (${s.total_trades})`,
+      sub: `${s.wins}W · ${s.losses}L · ${s.breakevens}BE (${s.total_trades})`,
+      bar: { pos: winBarPct, neg: lossBarPct },
     },
     {
       label: 'Profit Factor',
-      val: s.profit_factor >= 99 ? '∞' : s.profit_factor.toFixed(2),
+      val: s.profit_factor >= 99 ? '∞' : Number(s.profit_factor || 0).toFixed(2),
       cls: s.profit_factor >= 1.5 ? 'pos' : s.profit_factor > 0 && s.profit_factor < 1 ? 'neg' : '',
-      sub: `Payoff: ${fmtMoney(s.expected_payoff, true)} / trade`,
+      sub: `Expectancy ${fmtPnlByUnit(s.expected_payoff, s.avg_r, true)} / trade`,
+      bar: null,
     },
     {
-      label: 'Max Drawdown',
-      val: `${s.max_drawdown_pct.toFixed(2)}%`,
-      cls: s.max_drawdown_pct > 5 ? 'neg' : '',
-      sub: `${fmtMoney(-s.max_drawdown_cash)} • RF ${s.recovery_factor >= 99 ? '∞' : s.recovery_factor.toFixed(2)}`,
+      label: 'Day Win %',
+      val: `${Number(s.day_win_rate || 0).toFixed(1)}%`,
+      cls: s.day_win_rate >= 50 ? 'pos' : s.trading_days ? 'neg' : '',
+      sub: `${s.winning_days || 0} green / ${s.losing_days || 0} red (${s.trading_days || 0}d)`,
+      bar: s.trading_days ? { pos: dayWinBar, neg: dayLossBar } : null,
+    },
+    {
+      label: 'Avg Win / Loss',
+      val: s.payoff_ratio > 0 ? `${Number(s.payoff_ratio).toFixed(2)}` : '—',
+      cls: s.payoff_ratio >= 1 ? 'pos' : s.payoff_ratio > 0 ? 'neg' : '',
+      sub: `${fmtCompactMoney(s.avg_win, true)} / ${fmtCompactMoney(s.avg_loss)}`,
+      bar: avgWinAbs + avgLossAbs > 0 ? { pos: avgWinBar, neg: avgLossBar } : null,
+    },
+    {
+      label: 'Balance / Open',
+      val: fmtMoney(a.balance),
+      cls: '',
+      sub: `Open: <span class="${pnlClass(openFloat)}">${fmtMoney(openFloat, true)}</span> (${openPos.length}) · DD ${Number(s.max_drawdown_pct || 0).toFixed(2)}%`,
+      rawSub: true,
+      bar: null,
     },
   ];
 
   $('#overview-kpis').innerHTML = kpis
     .map(
       (k) => `
-      <div class="kpi-card">
-        <div class="kpi-label">${esc(k.label)}</div>
-        <div class="kpi-value ${k.cls}">${esc(k.val)}</div>
-        <div class="kpi-sub">${esc(k.sub)}</div>
+      <div class="kpi-cell">
+        <div class="kpi-head">
+          <span class="kpi-label">${k.label}</span>
+        </div>
+        <div class="kpi-value ${k.cls}">${k.val}</div>
+        ${
+          k.bar
+            ? `<div class="ratio-bar"><div class="ratio-pos" style="width:${k.bar.pos.toFixed(1)}%"></div><div class="ratio-neg" style="width:${k.bar.neg.toFixed(1)}%"></div></div>`
+            : ''
+        }
+        <div class="kpi-sub">${k.rawSub ? k.sub : esc(k.sub)}</div>
       </div>`
     )
     .join('');
 
-  // Open Positions Table
-  $('#open-pos-badge').textContent = `${openPos.length} Open`;
+  // Open Positions Table with direct Close action
+  $('#open-pos-badge').textContent = String(openPos.length);
+  $('#open-floating-summary').innerHTML = openPos.length
+    ? `Floating: <span class="${pnlClass(openFloat)}">${fmtMoney(openFloat, true)}</span> · Equity ${fmtMoney(a.equity)}`
+    : `Equity ${fmtMoney(a.equity)}`;
+
   const openBody = $('#open-positions-body');
   if (!openPos.length) {
-    openBody.innerHTML = `<tr><td colspan="13" class="empty-cell">No open positions for this filter.</td></tr>`;
+    openBody.innerHTML = '<tr><td colspan="14" class="empty-cell">No open positions for this filter.</td></tr>';
   } else {
     openBody.innerHTML = openPos
       .map((p) => {
         const d = p.digits || 5;
-        let pct = 50;
-        let fillColor = 'var(--accent)';
-        if (p.sl > 0 && p.tp > 0 && p.tp !== p.sl) {
-          pct = ((p.current_price - p.sl) / (p.tp - p.sl)) * 100;
-          pct = Math.max(2, Math.min(98, pct));
-          fillColor = p.net_profit >= 0 ? 'var(--green)' : 'var(--red)';
-        }
+        const netFloat = Number(p.profit || 0) + Number(p.swap || 0);
+        const sideCls = p.direction === 'BUY' ? 'tag-buy' : 'tag-sell';
+        const progColor = netFloat >= 0 ? 'var(--pos)' : 'var(--neg)';
         return `
-        <tr>
-          <td class="num">#${p.ticket}</td>
-          <td>${botBadge(p.bot)}</td>
-          <td><strong>${esc(p.symbol)}</strong></td>
-          <td><span class="badge ${p.direction === 'BUY' ? 'badge-buy' : 'badge-sell'}">${p.direction}</span></td>
-          <td class="num">${p.volume.toFixed(2)}</td>
-          <td class="num">${p.open_price.toFixed(d)}</td>
-          <td class="num">${p.current_price.toFixed(d)}</td>
-          <td class="num">${p.sl > 0 ? p.sl.toFixed(d) : '—'}</td>
-          <td class="num">${p.tp > 0 ? p.tp.toFixed(d) : '—'}</td>
-          <td>
-            <div class="sltp-bar" title="Position between SL (0%) and TP (100%)">
-              <div class="sltp-fill" style="width:${pct.toFixed(0)}%;background:${fillColor}"></div>
-            </div>
-          </td>
-          <td class="num">${fmtDuration(p.duration_minutes)}</td>
-          <td class="num ${pnlClass(p.net_profit)}"><strong>${fmtMoney(p.net_profit, true)}</strong></td>
-          <td class="muted">${esc(p.comment || '—')}</td>
-        </tr>`;
+          <tr>
+            <td class="mono">#${p.ticket}</td>
+            <td><span class="tag-subtle">${botLabel(p.bot)}</span></td>
+            <td>${esc(p.symbol)}</td>
+            <td><span class="tag ${sideCls}">${p.direction}</span></td>
+            <td class="num">${Number(p.volume).toFixed(2)}</td>
+            <td class="num">${Number(p.open_price).toFixed(d)}</td>
+            <td class="num">${Number(p.current_price).toFixed(d)}</td>
+            <td class="num">${p.sl > 0 ? Number(p.sl).toFixed(d) : '—'}</td>
+            <td class="num">${p.tp > 0 ? Number(p.tp).toFixed(d) : '—'}</td>
+            <td>
+              <span class="prog-track" title="${p.progress_pct}% toward TP">
+                <span class="prog-fill" style="width:${Math.max(4, Math.min(100, p.progress_pct))}%;background:${progColor}"></span>
+              </span>
+            </td>
+            <td class="num">${fmtDuration(p.duration_minutes)}</td>
+            <td class="num ${pnlClass(netFloat)}">${fmtMoney(netFloat, true)}</td>
+            <td class="hint">${esc(p.comment || '—')}</td>
+            <td class="num">
+              <button type="button" class="btn-close-trade" data-close-ticket="${p.ticket}">Close</button>
+            </td>
+          </tr>`;
       })
       .join('');
+
+    openBody.querySelectorAll('[data-close-ticket]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const ticket = Number(btn.dataset.closeTicket);
+        const pos = openPos.find((x) => x.ticket === ticket);
+        if (pos) openCloseDialog(pos);
+      });
+    });
   }
 
-  // Equity & Drawdown SVG chart
-  renderEquityChart(ov.report.equity_curve || []);
+  // Interactive Performance Chart (skip overwriting DOM mid-drag)
+  if (!state.isChartDragging) {
+    renderPerformanceChart(ov.report);
+  }
 
-  // Bot Breakdown Cards
-  const bb = ov.report.bot_breakdown || {};
-  const botMeta = [
-    { key: 'forex', name: 'Forex & Gold Bot', magic: '26092902', cls: 'badge-fx' },
-    { key: 'nasdaq', name: 'NASDAQ-100 Bot', magic: '26092903', cls: 'badge-nq' },
-    { key: 'manual', name: 'Manual / Other', magic: '0', cls: 'badge-man' },
-  ];
-  $('#bot-breakdown-box').innerHTML = botMeta
-    .map((m) => {
-      const b = bb[m.key] || { trades: 0, wins: 0, losses: 0, breakevens: 0, win_rate: 0, net_profit: 0 };
-      return `
-      <div class="bot-mini-card">
-        <div class="bot-mini-top">
-          <strong>${m.name}</strong>
-          <span class="badge ${m.cls}">Magic ${m.magic}</span>
-        </div>
-        <div class="bot-mini-row"><span>Net P&amp;L</span><strong class="${pnlClass(b.net_profit)}">${fmtMoney(b.net_profit, true)}</strong></div>
-        <div class="bot-mini-row"><span>Win Rate</span><strong>${b.win_rate}% (${b.wins}W / ${b.losses}L / ${b.breakevens}BE)</strong></div>
-        <div class="bot-mini-row"><span>Total Trades</span><strong>${b.trades}</strong></div>
-      </div>`;
-    })
-    .join('');
+  // Jervis 6-Pillar Radar Score + Bot Split
+  renderZellaRadar(ov.report.zella_score || {});
+  renderBotSplit(ov.report.bot_breakdown || {});
 
   // Recent Closed Trades
   const recent = ov.recent_trades || [];
   const recBody = $('#recent-trades-body');
   if (!recent.length) {
-    recBody.innerHTML = `<tr><td colspan="11" class="empty-cell">No closed trades recorded yet.</td></tr>`;
+    recBody.innerHTML = '<tr><td colspan="10" class="empty-cell">No closed trades recorded yet.</td></tr>';
   } else {
     recBody.innerHTML = recent
-      .map(
-        (t) => `
-      <tr class="clickable" data-open-trade="${t.position_id}">
-        <td class="num">#${t.position_id}</td>
-        <td>${botBadge(t.bot)}</td>
-        <td><strong>${esc(t.symbol)}</strong></td>
-        <td><span class="badge ${t.direction === 'BUY' ? 'badge-buy' : 'badge-sell'}">${t.direction}</span></td>
-        <td class="num">${t.volume.toFixed(2)}</td>
-        <td class="num">${fmtTime(t.close_time)}</td>
-        <td class="num">${fmtDuration(t.duration_minutes)}</td>
-        <td class="num ${pnlClass(t.net_profit)}"><strong>${fmtMoney(t.net_profit, true)}</strong></td>
-        <td class="num">${t.r_multiple != null ? `${t.r_multiple >= 0 ? '+' : ''}${t.r_multiple.toFixed(2)}R` : '—'}</td>
-        <td>${outcomeBadge(t.outcome)}</td>
-        <td>${t.grade ? `<span class="badge badge-fx">${esc(t.grade)}</span>` : t.reviewed ? '<span class="badge badge-win">✓</span>' : '<span class="muted">Add note</span>'}</td>
-      </tr>`
-      )
+      .map((t) => {
+        const sideCls = t.direction === 'BUY' ? 'tag-buy' : 'tag-sell';
+        const outCls = t.outcome === 'WIN' ? 'tag-win' : t.outcome === 'LOSS' ? 'tag-loss' : '';
+        const noteLabel = t.grade ? `[${esc(t.grade)}] ` : '';
+        const setup = esc(t.setup_tag || t.comment || '—');
+        return `
+          <tr class="clickable" data-open-trade="${t.position_id}">
+            <td class="mono">${fmtShortTime(t.close_time)}</td>
+            <td>${esc(t.symbol)}</td>
+            <td><span class="tag-subtle">${botLabel(t.bot)}</span></td>
+            <td><span class="tag ${sideCls}">${t.direction}</span></td>
+            <td class="num">${Number(t.volume).toFixed(2)}</td>
+            <td class="num">${fmtDuration(t.duration_minutes)}</td>
+            <td class="num ${pnlClass(t.net_profit)}">${fmtPnlByUnit(t.net_profit, t.r_multiple, true)}</td>
+            <td class="num">${fmtR(t.r_multiple, true)}</td>
+            <td><span class="tag ${outCls}">${t.outcome}</span></td>
+            <td class="hint">${noteLabel}${setup}${t.notes ? ' · ●' : ''}</td>
+          </tr>`;
+      })
       .join('');
-    bindTradeRowClicks(recBody, recent);
+
+    recBody.querySelectorAll('[data-open-trade]').forEach((row) => {
+      row.addEventListener('click', () => {
+        const id = Number(row.dataset.openTrade);
+        const found = recent.find((x) => x.position_id === id);
+        if (found) openTradeDialog(found);
+      });
+    });
   }
 }
 
 // =========================================================================
-// SVG Charts (Zero CDN Dependencies)
+// INTERACTIVE CROSSHAIR & CLICK-DRAG PERFORMANCE CHART
 // =========================================================================
 
-function renderEquityChart(points) {
-  const box = $('#equity-chart-box');
-  if (!points || points.length < 2) {
-    box.innerHTML = `<div class="empty-cell">Not enough closed trades yet to plot an equity curve.</div>`;
+function renderPerformanceChart(report) {
+  const container = $('#equity-chart-box');
+  const hud = $('#chart-scrub-hud');
+  const mode = state.chartMode;
+
+  const isDailyBars = mode === 'daily';
+  const rawPoints = isDailyBars ? report.daily_pnl_series || [] : report.equity_curve || [];
+
+  if (!rawPoints.length) {
+    container.innerHTML = '<div class="empty-cell">No closed trade history yet to plot.</div>';
+    hud.innerHTML = '<span class="scrub-muted">Close a trade to see interactive account performance.</span>';
     return;
   }
-  const W = 760;
-  const H = 250;
-  const padL = 68;
-  const padR = 16;
-  const padT = 16;
-  const padB = 28;
-  const eqH = 155;
-  const ddTop = padT + eqH + 14;
-  const ddH = 40;
 
-  const bals = points.map((p) => p.balance);
-  const minB = Math.min(...bals);
-  const maxB = Math.max(...bals);
-  const spanB = Math.max(maxB - minB, 100);
-  const dds = points.map((p) => p.drawdown_pct);
-  const minDD = Math.min(...dds, -0.5);
+  // Build normalized series based on chart mode and display unit
+  const series = rawPoints.map((pt, idx) => {
+    if (isDailyBars) {
+      let val = Number(pt.net_profit || 0);
+      if (state.unit === 'pct') val = Number(pt.return_pct || 0);
+      else if (state.unit === 'r') val = Number(pt.r_total || 0);
+      return {
+        idx,
+        xLabel: pt.date,
+        value: val,
+        cash: Number(pt.net_profit || 0),
+        cumPnl: Number(pt.cum_pnl || 0),
+        balance: Number(pt.balance || state.baseBalance),
+        drawdownPct: 0,
+        returnPct: Number(pt.return_pct || 0),
+        rVal: Number(pt.r_total || 0),
+        trades: Number(pt.trades || 0),
+        wins: Number(pt.wins || 0),
+        losses: Number(pt.losses || 0),
+        winRate: Number(pt.win_rate || 0),
+        raw: pt,
+      };
+    }
 
-  const xAt = (i) => padL + (i / (points.length - 1)) * (W - padL - padR);
-  const yEq = (v) => padT + eqH - ((v - minB) / spanB) * eqH;
-  const yDd = (v) => ddTop + (v / minDD) * ddH;
+    let val = Number(pt.cum_pnl || 0);
+    if (mode === 'balance') {
+      val = Number(pt.balance || state.baseBalance);
+    } else if (mode === 'drawdown') {
+      val = Number(pt.drawdown_pct || 0);
+    } else if (mode === 'cum_pnl') {
+      if (state.unit === 'pct') val = Number(pt.return_pct || 0);
+      else if (state.unit === 'r') val = Number(pt.cum_r || 0);
+      else val = Number(pt.cum_pnl || 0);
+    }
 
-  const eqLine = points.map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yEq(p.balance).toFixed(1)}`).join(' ');
-  const eqArea = `${eqLine} L${xAt(points.length - 1).toFixed(1)},${(padT + eqH).toFixed(1)} L${xAt(0).toFixed(1)},${(padT + eqH).toFixed(1)} Z`;
-  const ddArea =
-    `M${xAt(0).toFixed(1)},${ddTop} ` +
-    points.map((p, i) => `L${xAt(i).toFixed(1)},${yDd(p.drawdown_pct).toFixed(1)}`).join(' ') +
-    ` L${xAt(points.length - 1).toFixed(1)},${ddTop} Z`;
-
-  const gridYs = [0, 0.5, 1].map((f) => {
-    const val = minB + f * spanB;
-    const y = yEq(val);
-    return `
-      <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#233049" stroke-dasharray="3 3" />
-      <text x="${padL - 8}" y="${y + 4}" fill="#8ea1bd" font-size="10.5" text-anchor="end" font-family="monospace">${fmtMoney(val)}</text>`;
+    return {
+      idx,
+      xLabel: pt.label || pt.time?.slice(0, 16).replace('T', ' ') || `#${idx}`,
+      value: val,
+      cash: Number(pt.trade_pnl || 0),
+      cumPnl: Number(pt.cum_pnl || 0),
+      cumR: Number(pt.cum_r || 0),
+      balance: Number(pt.balance || state.baseBalance),
+      drawdownPct: Number(pt.drawdown_pct || 0),
+      returnPct: Number(pt.return_pct || 0),
+      rVal: pt.r_multiple,
+      symbol: pt.symbol || '',
+      direction: pt.direction || '',
+      outcome: pt.outcome || '',
+      bot: pt.bot || '',
+      raw: pt,
+    };
   });
 
-  const dots = points
-    .map((p, i) => {
-      const col = p.trade_pnl > 0 ? '#10b981' : p.trade_pnl < 0 ? '#ef4444' : '#94a3b8';
-      return `<circle cx="${xAt(i).toFixed(1)}" cy="${yEq(p.balance).toFixed(1)}" r="3.5" fill="${col}">
-        <title>${esc(p.label)} ${esc(p.symbol)} | Trade: ${fmtMoney(p.trade_pnl, true)} | Balance: ${fmtMoney(p.balance)} | DD: ${p.drawdown_pct}%</title>
-      </circle>`;
-    })
-    .join('');
+  const rect = container.getBoundingClientRect();
+  const W = Math.max(540, Math.round(rect.width || 780));
+  const H = 270;
+  const pad = { top: 18, right: 16, bottom: 28, left: 66 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
 
-  box.innerHTML = `
-    <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img" aria-label="Equity and drawdown curve">
+  const vals = series.map((s) => s.value);
+  let minV = Math.min(...vals);
+  let maxV = Math.max(...vals);
+  if (mode === 'cum_pnl' || mode === 'daily' || mode === 'drawdown') {
+    minV = Math.min(minV, 0);
+    maxV = Math.max(maxV, 0);
+  }
+  const span = Math.max(1e-6, maxV - minV);
+  const yMin = minV - span * 0.08;
+  const yMax = maxV + span * 0.1;
+
+  const yAt = (v) => pad.top + ((yMax - v) / (yMax - yMin)) * plotH;
+  const xAt = (i) => {
+    if (series.length === 1) return pad.left + plotW / 2;
+    if (isDailyBars) {
+      const step = plotW / series.length;
+      return pad.left + step * i + step / 2;
+    }
+    return pad.left + (i / (series.length - 1)) * plotW;
+  };
+  const zeroY = yAt(0);
+
+  const fmtAxisVal = (v) => {
+    if (mode === 'drawdown') return `${v.toFixed(1)}%`;
+    if (mode === 'balance') return fmtCompactMoney(v, false);
+    if (state.unit === 'pct') return `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`;
+    if (state.unit === 'r') return `${v >= 0 ? '+' : ''}${v.toFixed(1)}R`;
+    return fmtCompactMoney(v, true);
+  };
+
+  // Gridlines & Y labels
+  const gridTicks = 4;
+  let gridSvg = '';
+  for (let i = 0; i <= gridTicks; i++) {
+    const frac = i / gridTicks;
+    const val = yMax - frac * (yMax - yMin);
+    const y = pad.top + frac * plotH;
+    gridSvg += `<line x1="${pad.left}" y1="${y.toFixed(1)}" x2="${W - pad.right}" y2="${y.toFixed(1)}" stroke="var(--chart-grid)" stroke-width="1"/>`;
+    gridSvg += `<text x="${pad.left - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--text-dim)" font-size="10">${esc(fmtAxisVal(val))}</text>`;
+  }
+
+  // Zero reference line when visible
+  if (yMin < 0 && yMax > 0) {
+    gridSvg += `<line x1="${pad.left}" y1="${zeroY.toFixed(1)}" x2="${W - pad.right}" y2="${zeroY.toFixed(1)}" stroke="var(--border-strong)" stroke-width="1" stroke-dasharray="3 3"/>`;
+  }
+
+  // X-axis sparse labels (up to 6 evenly spaced)
+  const xLabelCount = Math.min(6, series.length);
+  let xLabelsSvg = '';
+  for (let k = 0; k < xLabelCount; k++) {
+    const idx = xLabelCount === 1 ? 0 : Math.round((k / (xLabelCount - 1)) * (series.length - 1));
+    const x = xAt(idx);
+    const shortLbl = series[idx].xLabel.slice(5, 16);
+    xLabelsSvg += `<text x="${x.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="var(--text-dim)" font-size="10">${esc(shortLbl)}</text>`;
+  }
+
+  // Main series geometry
+  let dataSvg = '';
+  const coords = series.map((pt, i) => ({ x: xAt(i), y: yAt(pt.value), pt }));
+
+  if (isDailyBars) {
+    const barW = Math.max(8, Math.min(34, (plotW / Math.max(1, series.length)) * 0.56));
+    dataSvg = coords
+      .map((c) => {
+        const top = Math.min(c.y, zeroY);
+        const h = Math.max(2, Math.abs(zeroY - c.y));
+        const fill = c.pt.value >= 0 ? 'var(--pos)' : 'var(--neg)';
+        return `<rect x="${(c.x - barW / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${fill}" opacity="0.82"/>`;
+      })
+      .join('');
+  } else {
+    const lastVal = series[series.length - 1].value;
+    const isNegSeries = mode === 'drawdown' || (mode === 'cum_pnl' && lastVal < 0);
+    const strokeColor = isNegSeries ? 'var(--neg)' : 'var(--pos)';
+    const gradId = `jervisAreaGrad_${mode}`;
+    const baselineY = mode === 'drawdown' ? yAt(0) : mode === 'cum_pnl' && yMin < 0 && yMax > 0 ? zeroY : pad.top + plotH;
+
+    const linePath = coords
+      .map((c, i) => `${i === 0 ? 'M' : 'L'}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+      .join(' ');
+    const areaPath = `${linePath} L${coords[coords.length - 1].x.toFixed(1)},${baselineY.toFixed(1)} L${coords[0].x.toFixed(1)},${baselineY.toFixed(1)} Z`;
+
+    dataSvg = `
       <defs>
-        <linearGradient id="eqGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="#10b981" stop-opacity="0.32" />
-          <stop offset="100%" stop-color="#10b981" stop-opacity="0.01" />
+        <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="${strokeColor}" stop-opacity="${isNegSeries ? '0.06' : '0.18'}"/>
+          <stop offset="100%" stop-color="${strokeColor}" stop-opacity="${isNegSeries ? '0.20' : '0.0'}"/>
         </linearGradient>
       </defs>
-      ${gridYs.join('')}
-      <path d="${eqArea}" fill="url(#eqGrad)" />
-      <path d="${eqLine}" fill="none" stroke="#10b981" stroke-width="2.2" />
-      ${dots}
-      <line x1="${padL}" y1="${ddTop}" x2="${W - padR}" y2="${ddTop}" stroke="#324464" />
-      <path d="${ddArea}" fill="rgba(239,68,68,0.35)" stroke="#ef4444" stroke-width="1.2" />
-      <text x="${padL - 8}" y="${ddTop + 12}" fill="#fca5a5" font-size="10" text-anchor="end" font-family="monospace">DD</text>
-      <text x="${padL - 8}" y="${ddTop + ddH}" fill="#fca5a5" font-size="10" text-anchor="end" font-family="monospace">${minDD.toFixed(1)}%</text>
-    </svg>`;
-}
-
-function renderBarChart(container, items, labelKey, valueKey, emptyText) {
-  if (!items || !items.length) {
-    container.innerHTML = `<div class="empty-cell">${esc(emptyText)}</div>`;
-    return;
+      <path d="${areaPath}" fill="url(#${gradId})"/>
+      <path d="${linePath}" fill="none" stroke="${strokeColor}" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round"/>
+    `;
   }
-  const W = 680;
-  const H = 200;
-  const padL = 56;
-  const padR = 12;
-  const padT = 16;
-  const padB = 28;
-  const vals = items.map((x) => Number(x[valueKey] || 0));
-  const maxAbs = Math.max(...vals.map((v) => Math.abs(v)), 10);
-  const zeroY = padT + (H - padT - padB) / 2;
-  const halfH = (H - padT - padB) / 2;
-  const step = (W - padL - padR) / items.length;
-  const barW = Math.max(8, Math.min(34, step * 0.62));
-
-  const bars = items
-    .map((item, idx) => {
-      const v = Number(item[valueKey] || 0);
-      const bh = (Math.abs(v) / maxAbs) * (halfH - 4);
-      const x = padL + idx * step + (step - barW) / 2;
-      const y = v >= 0 ? zeroY - bh : zeroY;
-      const col = v >= 0 ? '#10b981' : '#ef4444';
-      return `
-        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, bh).toFixed(1)}" rx="3" fill="${col}">
-          <title>${esc(item[labelKey])}: ${fmtMoney(v, true)} (${item.trades} trades, ${item.wins} wins)</title>
-        </rect>
-        <text x="${(x + barW / 2).toFixed(1)}" y="${H - 8}" fill="#8ea1bd" font-size="10" text-anchor="middle" font-family="monospace">${esc(item[labelKey])}</text>`;
-    })
-    .join('');
 
   container.innerHTML = `
-    <svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" role="img">
-      <line x1="${padL}" y1="${zeroY}" x2="${W - padR}" y2="${zeroY}" stroke="#324464" />
-      <text x="${padL - 6}" y="${padT + 8}" fill="#8ea1bd" font-size="10" text-anchor="end" font-family="monospace">+${Math.round(maxAbs)}</text>
-      <text x="${padL - 6}" y="${zeroY + 4}" fill="#8ea1bd" font-size="10" text-anchor="end" font-family="monospace">0</text>
-      <text x="${padL - 6}" y="${H - padB}" fill="#8ea1bd" font-size="10" text-anchor="end" font-family="monospace">-${Math.round(maxAbs)}</text>
-      ${bars}
-    </svg>`;
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+      ${gridSvg}
+      ${xLabelsSvg}
+      <rect class="js-drag-band" x="0" y="${pad.top}" width="0" height="${plotH}" fill="var(--pos-soft)" opacity="0" />
+      ${dataSvg}
+      <line class="js-xhair-v" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" stroke="var(--chart-crosshair)" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>
+      <line class="js-xhair-h" x1="${pad.left}" y1="0" x2="${W - pad.right}" y2="0" stroke="var(--chart-crosshair)" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>
+      <line class="js-drag-anchor" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" stroke="var(--text-muted)" stroke-width="1" opacity="0"/>
+      <circle class="js-active-ring" cx="0" cy="0" r="6" fill="none" stroke="var(--text)" stroke-width="1.2" opacity="0"/>
+      <circle class="js-active-dot" cx="0" cy="0" r="3" fill="var(--pos)" opacity="0"/>
+      <rect class="js-hit-area" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent"/>
+    </svg>
+    <div class="chart-tooltip" id="chart-tooltip"></div>
+  `;
+
+  // Wire Interactive Crosshair & Click-Drag Range Scrubber
+  const svg = container.querySelector('svg');
+  const xhairV = svg.querySelector('.js-xhair-v');
+  const xhairH = svg.querySelector('.js-xhair-h');
+  const dragBand = svg.querySelector('.js-drag-band');
+  const dragAnchorLine = svg.querySelector('.js-drag-anchor');
+  const activeRing = svg.querySelector('.js-active-ring');
+  const activeDot = svg.querySelector('.js-active-dot');
+  const tooltip = container.querySelector('#chart-tooltip');
+
+  let dragStartIdx = null;
+  let currentIdx = null;
+
+  const setDefaultHud = () => {
+    const last = series[series.length - 1];
+    if (isDailyBars) {
+      hud.innerHTML = `
+        <span class="scrub-item"><span class="scrub-k">Days</span><span class="scrub-v">${series.length}</span></span>
+        <span class="scrub-item"><span class="scrub-k">Latest (${esc(last.xLabel)})</span><span class="scrub-v ${pnlClass(last.cash)}">${fmtPnlByUnit(last.cash, last.rVal, true)}</span></span>
+        <span class="scrub-item"><span class="scrub-k">Cum P&amp;L</span><span class="scrub-v ${pnlClass(last.cumPnl)}">${fmtMoney(last.cumPnl, true)}</span></span>
+        <span class="scrub-muted">· Drag across bars to inspect a date span</span>
+      `;
+    } else {
+      hud.innerHTML = `
+        <span class="scrub-item"><span class="scrub-k">Latest</span><span class="scrub-v">${esc(last.xLabel)}</span></span>
+        <span class="scrub-item"><span class="scrub-k">Cum P&amp;L</span><span class="scrub-v ${pnlClass(last.cumPnl)}">${fmtPnlByUnit(last.cumPnl, last.cumR, true)}</span></span>
+        <span class="scrub-item"><span class="scrub-k">Balance</span><span class="scrub-v">${fmtMoney(last.balance)}</span></span>
+        <span class="scrub-item"><span class="scrub-k">DD</span><span class="scrub-v ${last.drawdownPct < 0 ? 'neg' : ''}">${last.drawdownPct.toFixed(2)}%</span></span>
+        <span class="scrub-muted">· Hover or click-drag across chart</span>
+      `;
+    }
+  };
+  setDefaultHud();
+
+  const nearestIndexFromEvent = (ev) => {
+    const box = container.getBoundingClientRect();
+    const relX = ((ev.clientX - box.left) / box.width) * W;
+    let best = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < coords.length; i++) {
+      const dist = Math.abs(coords[i].x - relX);
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = i;
+      }
+    }
+    return best;
+  };
+
+  const positionTooltip = (svgX, svgY) => {
+    const box = container.getBoundingClientRect();
+    const px = (svgX / W) * box.width;
+    const py = (svgY / H) * box.height;
+    const ttW = tooltip.offsetWidth || 185;
+    const flipLeft = px + ttW + 22 > box.width;
+    const left = flipLeft ? Math.max(8, px - ttW - 14) : Math.min(box.width - ttW - 8, px + 14);
+    const top = Math.max(6, Math.min(box.height - (tooltip.offsetHeight || 95) - 6, py - 20));
+    tooltip.style.left = `${left}px`;
+    tooltip.style.top = `${top}px`;
+    tooltip.classList.add('visible');
+  };
+
+  const showPointState = (idx) => {
+    currentIdx = idx;
+    const c = coords[idx];
+    const pt = c.pt;
+    const dotColor = pt.value < 0 && mode !== 'balance' ? 'var(--neg)' : 'var(--pos)';
+
+    xhairV.setAttribute('x1', c.x.toFixed(1));
+    xhairV.setAttribute('x2', c.x.toFixed(1));
+    xhairV.setAttribute('opacity', '1');
+
+    xhairH.setAttribute('y1', c.y.toFixed(1));
+    xhairH.setAttribute('y2', c.y.toFixed(1));
+    xhairH.setAttribute('opacity', '1');
+
+    activeRing.setAttribute('cx', c.x.toFixed(1));
+    activeRing.setAttribute('cy', c.y.toFixed(1));
+    activeRing.setAttribute('stroke', dotColor);
+    activeRing.setAttribute('opacity', '0.55');
+
+    activeDot.setAttribute('cx', c.x.toFixed(1));
+    activeDot.setAttribute('cy', c.y.toFixed(1));
+    activeDot.setAttribute('fill', dotColor);
+    activeDot.setAttribute('opacity', '1');
+
+    if (isDailyBars) {
+      hud.innerHTML = `
+        <span class="scrub-item"><span class="scrub-k">Date</span><span class="scrub-v">${esc(pt.xLabel)}</span></span>
+        <span class="scrub-item"><span class="scrub-k">Day P&amp;L</span><span class="scrub-v ${pnlClass(pt.cash)}">${fmtPnlByUnit(pt.cash, pt.rVal, true)}</span></span>
+        <span class="scrub-item"><span class="scrub-k">Trades</span><span class="scrub-v">${pt.trades} (${pt.wins}W/${pt.losses}L · ${pt.winRate}%)</span></span>
+        <span class="scrub-item"><span class="scrub-k">Cum P&amp;L</span><span class="scrub-v ${pnlClass(pt.cumPnl)}">${fmtMoney(pt.cumPnl, true)}</span></span>
+      `;
+      tooltip.innerHTML = `
+        <div class="tt-head"><span>${esc(pt.xLabel)}</span><span>${pt.trades} trades</span></div>
+        <div class="tt-row"><span>Daily P&amp;L</span><strong class="${pnlClass(pt.cash)}">${fmtMoney(pt.cash, true)}</strong></div>
+        <div class="tt-row"><span>Win / Loss</span><strong>${pt.wins}W / ${pt.losses}L (${pt.winRate}%)</strong></div>
+        <div class="tt-row"><span>Day R</span><strong>${fmtR(pt.rVal, true)}</strong></div>
+        <div class="tt-row"><span>Cumulative</span><strong class="${pnlClass(pt.cumPnl)}">${fmtMoney(pt.cumPnl, true)}</strong></div>
+      `;
+    } else {
+      const title = pt.idx === 0 ? 'Starting Balance' : `#${pt.idx} · ${pt.symbol} ${pt.direction}`;
+      hud.innerHTML = `
+        <span class="scrub-item"><span class="scrub-k">${esc(pt.xLabel)}</span><span class="scrub-v">${esc(title)}</span></span>
+        ${
+          pt.idx > 0
+            ? `<span class="scrub-item"><span class="scrub-k">Trade</span><span class="scrub-v ${pnlClass(pt.cash)}">${fmtMoney(pt.cash, true)} (${fmtR(pt.rVal, true)})</span></span>`
+            : ''
+        }
+        <span class="scrub-item"><span class="scrub-k">Cum P&amp;L</span><span class="scrub-v ${pnlClass(pt.cumPnl)}">${fmtPnlByUnit(pt.cumPnl, pt.cumR, true)}</span></span>
+        <span class="scrub-item"><span class="scrub-k">Balance</span><span class="scrub-v">${fmtMoney(pt.balance)}</span></span>
+        <span class="scrub-item"><span class="scrub-k">DD</span><span class="scrub-v ${pt.drawdownPct < 0 ? 'neg' : ''}">${pt.drawdownPct.toFixed(2)}%</span></span>
+      `;
+      tooltip.innerHTML = `
+        <div class="tt-head"><span>${esc(title)}</span><span>${esc(pt.xLabel.slice(5))}</span></div>
+        ${
+          pt.idx > 0
+            ? `<div class="tt-row"><span>Trade P&amp;L</span><strong class="${pnlClass(pt.cash)}">${fmtMoney(pt.cash, true)}</strong></div>
+               <div class="tt-row"><span>R-Multiple</span><strong>${fmtR(pt.rVal, true)}</strong></div>`
+            : ''
+        }
+        <div class="tt-row"><span>Cumulative</span><strong class="${pnlClass(pt.cumPnl)}">${fmtMoney(pt.cumPnl, true)} (${fmtPct(pt.returnPct)})</strong></div>
+        <div class="tt-row"><span>Balance</span><strong>${fmtMoney(pt.balance)}</strong></div>
+        <div class="tt-row"><span>Drawdown</span><strong class="${pt.drawdownPct < 0 ? 'neg' : ''}">${pt.drawdownPct.toFixed(2)}%</strong></div>
+      `;
+    }
+
+    positionTooltip(c.x, c.y);
+  };
+
+  const showRangeState = (aIdx, bIdx) => {
+    const lo = Math.min(aIdx, bIdx);
+    const hi = Math.max(aIdx, bIdx);
+    if (lo === hi) {
+      dragBand.setAttribute('opacity', '0');
+      dragAnchorLine.setAttribute('opacity', '0');
+      showPointState(hi);
+      return;
+    }
+
+    const cLo = coords[lo];
+    const cHi = coords[hi];
+    const pLo = cLo.pt;
+    const pHi = cHi.pt;
+
+    let deltaCash = 0;
+    let deltaPct = 0;
+    let tradesInRange = 0;
+    let winsInRange = 0;
+    let lossesInRange = 0;
+    let rangePeak = -Infinity;
+    let rangeMaxDD = 0;
+
+    if (isDailyBars) {
+      for (let i = lo; i <= hi; i++) {
+        const sItem = series[i];
+        deltaCash += sItem.cash;
+        tradesInRange += sItem.trades;
+        winsInRange += sItem.wins;
+        lossesInRange += sItem.losses;
+        if (sItem.balance > rangePeak) rangePeak = sItem.balance;
+        const dd = rangePeak > 0 ? ((rangePeak - sItem.balance) / rangePeak) * 100 : 0;
+        if (dd > rangeMaxDD) rangeMaxDD = dd;
+      }
+      deltaPct = state.baseBalance > 0 ? (deltaCash / state.baseBalance) * 100 : 0;
+    } else {
+      deltaCash = pHi.balance - pLo.balance;
+      deltaPct = pLo.balance > 0 ? (deltaCash / pLo.balance) * 100 : 0;
+      rangePeak = pLo.balance;
+      for (let i = lo + 1; i <= hi; i++) {
+        const sItem = series[i];
+        tradesInRange += 1;
+        if (sItem.outcome === 'WIN') winsInRange += 1;
+        else if (sItem.outcome === 'LOSS') lossesInRange += 1;
+        if (sItem.balance > rangePeak) rangePeak = sItem.balance;
+        const dd = rangePeak > 0 ? ((rangePeak - sItem.balance) / rangePeak) * 100 : 0;
+        if (dd > rangeMaxDD) rangeMaxDD = dd;
+      }
+    }
+
+    const rangeWR = tradesInRange > 0 ? ((winsInRange / tradesInRange) * 100).toFixed(1) : '0.0';
+    const isPos = deltaCash >= 0;
+
+    dragBand.setAttribute('x', cLo.x.toFixed(1));
+    dragBand.setAttribute('width', Math.max(2, cHi.x - cLo.x).toFixed(1));
+    dragBand.setAttribute('fill', isPos ? 'var(--pos-soft)' : 'var(--neg-soft)');
+    dragBand.setAttribute('opacity', '1');
+
+    dragAnchorLine.setAttribute('x1', cLo.x.toFixed(1));
+    dragAnchorLine.setAttribute('x2', cLo.x.toFixed(1));
+    dragAnchorLine.setAttribute('opacity', '1');
+
+    xhairV.setAttribute('x1', cHi.x.toFixed(1));
+    xhairV.setAttribute('x2', cHi.x.toFixed(1));
+    xhairV.setAttribute('opacity', '1');
+    xhairH.setAttribute('y1', cHi.y.toFixed(1));
+    xhairH.setAttribute('y2', cHi.y.toFixed(1));
+    xhairH.setAttribute('opacity', '1');
+
+    activeRing.setAttribute('cx', cHi.x.toFixed(1));
+    activeRing.setAttribute('cy', cHi.y.toFixed(1));
+    activeRing.setAttribute('stroke', isPos ? 'var(--pos)' : 'var(--neg)');
+    activeRing.setAttribute('opacity', '0.6');
+    activeDot.setAttribute('cx', cHi.x.toFixed(1));
+    activeDot.setAttribute('cy', cHi.y.toFixed(1));
+    activeDot.setAttribute('fill', isPos ? 'var(--pos)' : 'var(--neg)');
+    activeDot.setAttribute('opacity', '1');
+
+    hud.innerHTML = `
+      <span class="scrub-range-tag">RANGE</span>
+      <span class="scrub-item"><span class="scrub-v">${esc(pLo.xLabel.slice(5))} → ${esc(pHi.xLabel.slice(5))}</span></span>
+      <span class="scrub-item"><span class="scrub-k">Δ P&amp;L</span><span class="scrub-v ${pnlClass(deltaCash)}">${fmtMoney(deltaCash, true)} (${fmtPct(deltaPct)})</span></span>
+      <span class="scrub-item"><span class="scrub-k">Trades</span><span class="scrub-v">${tradesInRange} (${winsInRange}W/${lossesInRange}L · ${rangeWR}%)</span></span>
+      <span class="scrub-item"><span class="scrub-k">Range DD</span><span class="scrub-v ${rangeMaxDD > 0 ? 'neg' : ''}">-${rangeMaxDD.toFixed(2)}%</span></span>
+    `;
+
+    tooltip.innerHTML = `
+      <div class="tt-head"><span>Selected Range</span><span>${tradesInRange} trades</span></div>
+      <div class="tt-row"><span>Period</span><strong>${esc(pLo.xLabel.slice(5, 10))} → ${esc(pHi.xLabel.slice(5, 10))}</strong></div>
+      <div class="tt-row"><span>Net Change</span><strong class="${pnlClass(deltaCash)}">${fmtMoney(deltaCash, true)} (${fmtPct(deltaPct)})</strong></div>
+      <div class="tt-row"><span>Win Rate</span><strong>${rangeWR}% (${winsInRange}W / ${lossesInRange}L)</strong></div>
+      <div class="tt-row"><span>Range Max DD</span><strong class="${rangeMaxDD > 0 ? 'neg' : ''}">-${rangeMaxDD.toFixed(2)}%</strong></div>
+    `;
+    positionTooltip(cHi.x, cHi.y);
+  };
+
+  container.onpointerdown = (ev) => {
+    if (ev.button !== 0) return;
+    state.isChartDragging = true;
+    container.setPointerCapture(ev.pointerId);
+    dragStartIdx = nearestIndexFromEvent(ev);
+    showPointState(dragStartIdx);
+  };
+
+  container.onpointermove = (ev) => {
+    const idx = nearestIndexFromEvent(ev);
+    if (state.isChartDragging && dragStartIdx !== null) {
+      showRangeState(dragStartIdx, idx);
+    } else if (idx !== currentIdx || !tooltip.classList.contains('visible')) {
+      dragBand.setAttribute('opacity', '0');
+      dragAnchorLine.setAttribute('opacity', '0');
+      showPointState(idx);
+    }
+  };
+
+  container.onpointerup = (ev) => {
+    if (!state.isChartDragging) return;
+    state.isChartDragging = false;
+    try {
+      container.releasePointerCapture(ev.pointerId);
+    } catch {
+      // ignore if capture was already released
+    }
+    const endIdx = nearestIndexFromEvent(ev);
+    if (dragStartIdx !== null && dragStartIdx !== endIdx) {
+      // Keep the range summary visible until mouse moves out or clicks again
+      showRangeState(dragStartIdx, endIdx);
+    }
+    dragStartIdx = null;
+  };
+
+  container.onpointerleave = () => {
+    if (state.isChartDragging) return;
+    xhairV.setAttribute('opacity', '0');
+    xhairH.setAttribute('opacity', '0');
+    dragBand.setAttribute('opacity', '0');
+    dragAnchorLine.setAttribute('opacity', '0');
+    activeRing.setAttribute('opacity', '0');
+    activeDot.setAttribute('opacity', '0');
+    tooltip.classList.remove('visible');
+    currentIdx = null;
+    setDefaultHud();
+  };
 }
 
 // =========================================================================
-// MT5 Report Tab
+// 6-PILLAR JERVIS / ZELLA SCORE RADAR CHART
+// =========================================================================
+
+function renderZellaRadar(zs) {
+  const score = Number(zs.score || 0);
+  const valEl = $('#zella-score-val');
+  valEl.textContent = `${score.toFixed(1)} / 100`;
+  valEl.className = `score-readout ${score >= 65 ? 'pos' : score > 0 && score < 40 ? 'neg' : ''}`;
+
+  const axes = [
+    { label: 'Win %', val: Number(zs.win_pct || 0) },
+    { label: 'Profit Factor', val: Number(zs.profit_factor || 0) },
+    { label: 'Avg W/L', val: Number(zs.avg_win_loss || 0) },
+    { label: 'Recovery', val: Number(zs.recovery_factor || 0) },
+    { label: 'DD Ctrl', val: Number(zs.max_drawdown || 0) },
+    { label: 'Consistency', val: Number(zs.consistency || 0) },
+  ];
+
+  const cx = 130;
+  const cy = 98;
+  const R = 64;
+  const levels = [0.33, 0.66, 1.0];
+
+  const ptAt = (i, frac) => {
+    const angle = -Math.PI / 2 + (i * 2 * Math.PI) / axes.length;
+    return [cx + Math.cos(angle) * R * frac, cy + Math.sin(angle) * R * frac];
+  };
+
+  const webSvg = levels
+    .map((lvl) => {
+      const pts = axes.map((_, i) => ptAt(i, lvl).map((n) => n.toFixed(1)).join(',')).join(' ');
+      return `<polygon points="${pts}" fill="none" stroke="var(--border)" stroke-width="1"/>`;
+    })
+    .join('');
+
+  const spokesSvg = axes
+    .map((ax, i) => {
+      const [x, y] = ptAt(i, 1.0);
+      const [lx, ly] = ptAt(i, 1.24);
+      const anchor = Math.abs(lx - cx) < 10 ? 'middle' : lx > cx ? 'start' : 'end';
+      return `
+        <line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--border)" stroke-width="1"/>
+        <text x="${lx.toFixed(1)}" y="${(ly + 3).toFixed(1)}" text-anchor="${anchor}" fill="var(--text-muted)" font-size="9.5">${ax.label}</text>
+      `;
+    })
+    .join('');
+
+  const polyPts = axes
+    .map((ax, i) => ptAt(i, Math.max(0.08, ax.val / 100)).map((n) => n.toFixed(1)).join(','))
+    .join(' ');
+
+  const stroke = score >= 50 ? 'var(--pos)' : 'var(--neg)';
+  const fill = score >= 50 ? 'var(--pos-soft)' : 'var(--neg-soft)';
+
+  const dotsSvg = axes
+    .map((ax, i) => {
+      const [x, y] = ptAt(i, Math.max(0.08, ax.val / 100));
+      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="2.5" fill="${stroke}"><title>${ax.label}: ${ax.val.toFixed(0)}/100</title></circle>`;
+    })
+    .join('');
+
+  $('#zella-radar-box').innerHTML = `
+    <svg viewBox="0 0 260 196">
+      ${webSvg}
+      ${spokesSvg}
+      <polygon points="${polyPts}" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>
+      ${dotsSvg}
+    </svg>
+  `;
+}
+
+function renderBotSplit(bd) {
+  const entries = [
+    { key: 'forex', name: 'Forex & Gold' },
+    { key: 'nasdaq', name: 'NASDAQ-100' },
+    { key: 'manual', name: 'Manual' },
+  ].filter((e) => bd[e.key] || e.key !== 'manual');
+
+  $('#bot-breakdown-box').innerHTML = entries
+    .map((e) => {
+      const d = bd[e.key] || { trades: 0, wins: 0, losses: 0, win_rate: 0, net_profit: 0 };
+      return `
+        <div class="bot-row">
+          <span class="bot-row-name">${e.name}</span>
+          <span class="bot-row-meta">${d.trades}t · ${d.win_rate}% WR</span>
+          <span class="${pnlClass(d.net_profit)} mono">${fmtMoney(d.net_profit, true)}</span>
+        </div>`;
+    })
+    .join('');
+}
+
+// =========================================================================
+// TAB 2: MT5 REPORT & PLAYBOOK
 // =========================================================================
 
 function renderMT5Report(ov) {
   const s = ov.report.summary;
-  const rows = [
-    ['Total Net Profit', fmtMoney(s.total_net_profit, true), pnlClass(s.total_net_profit)],
-    ['Gross Profit (Winning Trades)', fmtMoney(s.gross_profit, true), 'pos'],
-    ['Gross Loss (Losing Trades)', fmtMoney(s.gross_loss), 'neg'],
-    ['Commissions & Swaps', fmtMoney(s.total_costs), s.total_costs < 0 ? 'neg' : ''],
-    ['Profit Factor', s.profit_factor >= 99 ? '∞' : s.profit_factor.toFixed(2), s.profit_factor >= 1.5 ? 'pos' : ''],
-    ['Expected Payoff', fmtMoney(s.expected_payoff, true), pnlClass(s.expected_payoff)],
-    ['Recovery Factor', s.recovery_factor >= 99 ? '∞' : s.recovery_factor.toFixed(2), s.recovery_factor >= 2 ? 'pos' : ''],
-    ['Sharpe Ratio', s.sharpe_ratio.toFixed(2), s.sharpe_ratio >= 1 ? 'pos' : ''],
-    ['LR Correlation', s.lr_correlation.toFixed(3), s.lr_correlation >= 0.7 ? 'pos' : ''],
-    ['Z-Score (Confidence)', `${s.z_score.toFixed(2)} (${s.z_confidence.toFixed(1)}%)`, ''],
-    ['Balance Drawdown Max', `${fmtMoney(-s.max_drawdown_cash)} (${s.max_drawdown_pct.toFixed(2)}%)`, s.max_drawdown_pct > 4 ? 'neg' : ''],
-    ['Total Trades (W / L / BE)', `${s.total_trades} (${s.wins} / ${s.losses} / ${s.breakevens})`, ''],
-    ['Win / Breakeven Rate', `${s.win_rate.toFixed(1)}% / ${s.breakeven_rate.toFixed(1)}%`, s.win_rate >= 50 ? 'pos' : ''],
-    ['Average Win / Loss', `${fmtMoney(s.avg_win, true)} / ${fmtMoney(s.avg_loss)}`, ''],
-    ['Payoff Ratio (Avg W / Avg L)', s.payoff_ratio.toFixed(2), s.payoff_ratio >= 1 ? 'pos' : ''],
-    ['Largest Win / Loss', `${fmtMoney(s.largest_win, true)} / ${fmtMoney(s.largest_loss)}`, ''],
-    ['Max Consecutive Wins', `${s.max_consec_wins} (${fmtMoney(s.max_consec_wins_cash, true)})`, 'pos'],
-    ['Max Consecutive Losses', `${s.max_consec_losses} (${fmtMoney(s.max_consec_losses_cash)})`, s.max_consec_losses ? 'neg' : ''],
-    ['Long Trades (Win % / Net)', `${s.long_trades} (${s.long_win_rate}% / ${fmtMoney(s.long_net_profit, true)})`, pnlClass(s.long_net_profit)],
-    ['Short Trades (Win % / Net)', `${s.short_trades} (${s.short_win_rate}% / ${fmtMoney(s.short_net_profit, true)})`, pnlClass(s.short_net_profit)],
-    ['Average Hold Time', fmtDuration(s.avg_duration_minutes), ''],
-    ['Realized R (Avg / Total)', `${s.avg_r >= 0 ? '+' : ''}${s.avg_r.toFixed(2)}R / ${s.total_r >= 0 ? '+' : ''}${s.total_r.toFixed(2)}R`, pnlClass(s.total_r)],
+  const cols = [
+    [
+      ['Total Net Profit', fmtMoney(s.total_net_profit, true), pnlClass(s.total_net_profit)],
+      ['Return %', fmtPct(s.return_pct), pnlClass(s.return_pct)],
+      ['Gross Profit', fmtMoney(s.gross_profit, true), 'pos'],
+      ['Gross Loss', fmtMoney(s.gross_loss), 'neg'],
+      ['Commissions & Swaps', fmtMoney(s.total_costs), s.total_costs < 0 ? 'neg' : ''],
+      ['Profit Factor', s.profit_factor >= 99 ? '∞' : Number(s.profit_factor).toFixed(2), ''],
+      ['Expected Payoff', fmtMoney(s.expected_payoff, true), pnlClass(s.expected_payoff)],
+      ['Recovery Factor', s.recovery_factor >= 99 ? '∞' : Number(s.recovery_factor).toFixed(2), ''],
+    ],
+    [
+      ['Total Trades', String(s.total_trades), ''],
+      ['Win / Loss / BE', `${s.wins} / ${s.losses} / ${s.breakevens}`, ''],
+      ['Trade Win Rate', `${Number(s.win_rate).toFixed(2)}%`, s.win_rate >= 50 ? 'pos' : 'neg'],
+      ['Day Win Rate', `${Number(s.day_win_rate || 0).toFixed(1)}% (${s.winning_days || 0}/${s.trading_days || 0}d)`, ''],
+      ['Average Win', fmtMoney(s.avg_win, true), 'pos'],
+      ['Average Loss', fmtMoney(s.avg_loss), 'neg'],
+      ['Avg Win / Avg Loss', Number(s.payoff_ratio).toFixed(2), ''],
+      ['Average / Total R', `${fmtR(s.avg_r)} / ${fmtR(s.total_r)}`, pnlClass(s.total_r)],
+    ],
+    [
+      ['Max Drawdown', `${fmtMoney(-s.max_drawdown_cash)} (${Number(s.max_drawdown_pct).toFixed(2)}%)`, s.max_drawdown_cash > 0 ? 'neg' : ''],
+      ['Sharpe Ratio', Number(s.sharpe_ratio).toFixed(2), ''],
+      ['LR Correlation', Number(s.lr_correlation).toFixed(3), ''],
+      ['Z-Score (Conf.)', `${Number(s.z_score).toFixed(2)} (${Number(s.z_confidence).toFixed(1)}%)`, ''],
+      ['Largest Win / Loss', `${fmtCompactMoney(s.largest_win, true)} / ${fmtCompactMoney(s.largest_loss)}`, ''],
+      ['Best / Worst Day', `${fmtCompactMoney(s.best_day, true)} / ${fmtCompactMoney(s.worst_day)}`, ''],
+      ['Longs / Shorts WR', `${s.long_win_rate}% (${s.long_trades}) / ${s.short_win_rate}% (${s.short_trades})`, ''],
+      ['Avg Hold Time', fmtDuration(s.avg_duration_minutes), ''],
+    ],
   ];
 
-  $('#mt5-report-grid').innerHTML = rows
+  $('#mt5-report-grid').innerHTML = cols
     .map(
-      ([label, val, cls]) => `
-      <div class="report-cell">
-        <span>${esc(label)}</span>
-        <strong class="${cls}">${esc(val)}</strong>
+      (col) => `
+      <div class="report-col">
+        ${col
+          .map(
+            ([k, v, cls]) => `
+          <div class="report-row">
+            <span class="report-k">${k}</span>
+            <span class="report-v ${cls}">${v}</span>
+          </div>`
+          )
+          .join('')}
       </div>`
     )
     .join('');
 
-  // Outcome Donut
-  const total = Math.max(s.total_trades, 1);
-  const C = 2 * Math.PI * 52;
-  const wLen = (s.wins / total) * C;
-  const lLen = (s.losses / total) * C;
-  const bLen = (s.breakevens / total) * C;
-  $('#outcome-donut-box').innerHTML = `
-    <svg viewBox="0 0 140 140" width="150" height="150" role="img" aria-label="Outcome distribution">
-      <circle cx="70" cy="70" r="52" fill="none" stroke="#1b263b" stroke-width="18" />
-      <circle cx="70" cy="70" r="52" fill="none" stroke="#10b981" stroke-width="18"
-        stroke-dasharray="${wLen} ${C}" transform="rotate(-90 70 70)" />
-      <circle cx="70" cy="70" r="52" fill="none" stroke="#ef4444" stroke-width="18"
-        stroke-dasharray="${lLen} ${C}" stroke-dashoffset="${-wLen}" transform="rotate(-90 70 70)" />
-      <circle cx="70" cy="70" r="52" fill="none" stroke="#f59e0b" stroke-width="18"
-        stroke-dasharray="${bLen} ${C}" stroke-dashoffset="${-(wLen + lLen)}" transform="rotate(-90 70 70)" />
-      <text x="70" y="67" fill="#e8eef8" font-size="18" font-weight="700" text-anchor="middle" font-family="monospace">${s.win_rate.toFixed(0)}%</text>
-      <text x="70" y="83" fill="#8ea1bd" font-size="10.5" text-anchor="middle">WIN RATE</text>
-    </svg>
-    <div class="donut-legend">
-      <div class="donut-stat"><span class="pos">● Wins</span><strong>${s.wins} (${s.win_rate.toFixed(1)}%)</strong></div>
-      <div class="donut-stat"><span class="neg">● Losses</span><strong>${s.losses} (${s.loss_rate.toFixed(1)}%)</strong></div>
-      <div class="donut-stat"><span class="be">● Breakeven</span><strong>${s.breakevens} (${s.breakeven_rate.toFixed(1)}%)</strong></div>
-      <div class="donut-stat"><span class="muted">Total Closed</span><strong>${s.total_trades}</strong></div>
-    </div>`;
+  renderMiniBarChart('#weekday-chart-box', ov.report.weekday_stats || []);
+  renderMiniBarChart('#hourly-chart-box', ov.report.hourly_stats || []);
 
-  renderBarChart($('#weekday-chart-box'), ov.report.weekday_stats, 'label', 'net_profit', 'No weekday data yet.');
-  renderBarChart($('#hourly-chart-box'), ov.report.hourly_stats, 'label', 'net_profit', 'No hourly data yet.');
+  // Playbook / Setup Breakdown
+  const setups = ov.report.setup_stats || [];
+  $('#setup-stats-body').innerHTML = setups.length
+    ? setups
+        .map(
+          (r) => `
+        <tr>
+          <td>${esc(r.setup)}</td>
+          <td class="num">${r.trades}</td>
+          <td class="num pos">${r.wins}</td>
+          <td class="num neg">${r.losses}</td>
+          <td class="num">${r.win_rate}%</td>
+          <td class="num ${pnlClass(r.avg_r)}">${fmtR(r.avg_r, true)}</td>
+          <td class="num">${r.profit_factor >= 99 ? '∞' : Number(r.profit_factor).toFixed(2)}</td>
+          <td class="num ${pnlClass(r.net_profit)}">${fmtMoney(r.net_profit, true)}</td>
+        </tr>`
+        )
+        .join('')
+    : '<tr><td colspan="8" class="empty-cell">No setup data yet.</td></tr>';
 
-  const symBody = $('#symbol-stats-body');
+  // Symbol Breakdown
   const syms = ov.report.symbol_stats || [];
-  if (!syms.length) {
-    symBody.innerHTML = `<tr><td colspan="10" class="empty-cell">No closed symbol history yet.</td></tr>`;
-  } else {
-    symBody.innerHTML = syms
-      .map(
-        (r) => `
-      <tr>
-        <td><strong>${esc(r.symbol)}</strong></td>
-        <td class="num">${r.trades}</td>
-        <td class="num pos">${r.wins}</td>
-        <td class="num neg">${r.losses}</td>
-        <td class="num be">${r.breakevens}</td>
-        <td class="num">${r.win_rate.toFixed(1)}%</td>
-        <td class="num">${r.profit_factor >= 99 ? '∞' : r.profit_factor.toFixed(2)}</td>
-        <td class="num ${pnlClass(r.avg_profit)}">${fmtMoney(r.avg_profit, true)}</td>
-        <td class="num neg">${fmtMoney(r.costs)}</td>
-        <td class="num ${pnlClass(r.net_profit)}"><strong>${fmtMoney(r.net_profit, true)}</strong></td>
-      </tr>`
-      )
-      .join('');
+  $('#symbol-stats-body').innerHTML = syms.length
+    ? syms
+        .map(
+          (r) => `
+        <tr>
+          <td>${esc(r.symbol)}</td>
+          <td class="num">${r.trades}</td>
+          <td class="num pos">${r.wins}</td>
+          <td class="num neg">${r.losses}</td>
+          <td class="num">${r.breakevens}</td>
+          <td class="num">${r.win_rate}%</td>
+          <td class="num">${r.profit_factor >= 99 ? '∞' : Number(r.profit_factor).toFixed(2)}</td>
+          <td class="num ${pnlClass(r.avg_profit)}">${fmtMoney(r.avg_profit, true)}</td>
+          <td class="num ${pnlClass(r.costs)}">${fmtMoney(r.costs)}</td>
+          <td class="num ${pnlClass(r.net_profit)}">${fmtMoney(r.net_profit, true)}</td>
+        </tr>`
+        )
+        .join('')
+    : '<tr><td colspan="10" class="empty-cell">No symbol statistics yet.</td></tr>';
+}
+
+function renderMiniBarChart(selector, items) {
+  const el = $(selector);
+  if (!items.length) {
+    el.innerHTML = '<div class="empty-cell">No data for this period.</div>';
+    return;
   }
+  const W = 520;
+  const H = 180;
+  const pad = { top: 14, right: 12, bottom: 26, left: 56 };
+  const plotW = W - pad.left - pad.right;
+  const plotH = H - pad.top - pad.bottom;
+
+  const vals = items.map((x) => Number(x.net_profit || 0));
+  const minV = Math.min(0, ...vals);
+  const maxV = Math.max(0, ...vals);
+  const span = Math.max(1, maxV - minV);
+  const yAt = (v) => pad.top + ((maxV - v) / span) * plotH;
+  const zeroY = yAt(0);
+
+  const step = plotW / items.length;
+  const barW = Math.max(10, Math.min(34, step * 0.54));
+
+  const bars = items
+    .map((item, i) => {
+      const v = Number(item.net_profit || 0);
+      const x = pad.left + i * step + (step - barW) / 2;
+      const y = Math.min(yAt(v), zeroY);
+      const h = Math.max(2, Math.abs(zeroY - yAt(v)));
+      const fill = v >= 0 ? 'var(--pos)' : 'var(--neg)';
+      return `
+        <g>
+          <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${fill}" opacity="0.82">
+            <title>${esc(item.label)}: ${fmtMoney(v, true)} (${item.trades} trades, ${item.wins}W)</title>
+          </rect>
+          <text x="${(x + barW / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="var(--text-dim)" font-size="9.5">${esc(item.label)}</text>
+        </g>`;
+    })
+    .join('');
+
+  el.innerHTML = `
+    <svg viewBox="0 0 ${W} ${H}">
+      <line x1="${pad.left}" y1="${zeroY.toFixed(1)}" x2="${W - pad.right}" y2="${zeroY.toFixed(1)}" stroke="var(--border-strong)" stroke-width="1"/>
+      <text x="${pad.left - 6}" y="${pad.top + 4}" text-anchor="end" fill="var(--text-dim)" font-size="9.5">${esc(fmtCompactMoney(maxV, true))}</text>
+      <text x="${pad.left - 6}" y="${pad.top + plotH}" text-anchor="end" fill="var(--text-dim)" font-size="9.5">${esc(fmtCompactMoney(minV, true))}</text>
+      ${bars}
+    </svg>
+  `;
 }
 
 // =========================================================================
-// Trade History Tab
+// TAB 3: TRADE LOG
 // =========================================================================
 
 function renderHistoryTable(trades) {
   const body = $('#history-body');
   if (!trades.length) {
-    body.innerHTML = `<tr><td colspan="19" class="empty-cell">No trades match the current filters.</td></tr>`;
+    body.innerHTML = '<tr><td colspan="19" class="empty-cell">No trades match the current filter.</td></tr>';
     return;
   }
+
   body.innerHTML = trades
     .map((t) => {
       const d = t.digits || 5;
-      const fees = t.commission + t.swap + t.fee;
+      const fees = Number(t.commission || 0) + Number(t.swap || 0) + Number(t.fee || 0);
+      const sideCls = t.direction === 'BUY' ? 'tag-buy' : 'tag-sell';
+      const outCls = t.outcome === 'WIN' ? 'tag-win' : t.outcome === 'LOSS' ? 'tag-loss' : '';
       return `
-      <tr class="clickable" data-open-trade="${t.position_id}">
-        <td class="num">#${t.position_id}</td>
-        <td>${botBadge(t.bot)}</td>
-        <td><strong>${esc(t.symbol)}</strong></td>
-        <td><span class="badge ${t.direction === 'BUY' ? 'badge-buy' : 'badge-sell'}">${t.direction}</span></td>
-        <td class="num">${t.volume.toFixed(2)}</td>
-        <td class="num">${fmtTime(t.open_time)}</td>
-        <td class="num">${fmtTime(t.close_time)}</td>
-        <td class="num">${fmtDuration(t.duration_minutes)}</td>
-        <td class="num">${t.entry_price.toFixed(d)}</td>
-        <td class="num">${t.exit_price.toFixed(d)}</td>
-        <td class="num">${t.sl > 0 ? t.sl.toFixed(d) : '—'}</td>
-        <td class="num">${t.tp > 0 ? t.tp.toFixed(d) : '—'}</td>
-        <td class="num ${pnlClass(t.gross_profit)}">${fmtMoney(t.gross_profit, true)}</td>
-        <td class="num neg">${fmtMoney(fees)}</td>
-        <td class="num ${pnlClass(t.net_profit)}"><strong>${fmtMoney(t.net_profit, true)}</strong></td>
-        <td class="num">${t.r_multiple != null ? `${t.r_multiple >= 0 ? '+' : ''}${t.r_multiple.toFixed(2)}R` : '—'}</td>
-        <td>${outcomeBadge(t.outcome)}</td>
-        <td class="muted">${esc(t.setup_tag || t.comment || '—')}</td>
-        <td>${t.grade ? `<span class="badge badge-fx">${esc(t.grade)}</span>` : t.notes ? '📝' : '<span class="muted">+ Journal</span>'}</td>
-      </tr>`;
+        <tr class="clickable" data-hist-trade="${t.position_id}">
+          <td class="mono">#${t.position_id}</td>
+          <td><span class="tag-subtle">${botLabel(t.bot)}</span></td>
+          <td>${esc(t.symbol)}</td>
+          <td><span class="tag ${sideCls}">${t.direction}</span></td>
+          <td class="num">${Number(t.volume).toFixed(2)}</td>
+          <td class="mono">${fmtShortTime(t.open_time)}</td>
+          <td class="mono">${fmtShortTime(t.close_time)}</td>
+          <td class="num">${fmtDuration(t.duration_minutes)}</td>
+          <td class="num">${Number(t.entry_price).toFixed(d)}</td>
+          <td class="num">${Number(t.exit_price).toFixed(d)}</td>
+          <td class="num">${t.sl > 0 ? Number(t.sl).toFixed(d) : '—'}</td>
+          <td class="num">${t.tp > 0 ? Number(t.tp).toFixed(d) : '—'}</td>
+          <td class="num ${pnlClass(t.gross_profit)}">${fmtMoney(t.gross_profit, true)}</td>
+          <td class="num ${pnlClass(fees)}">${fmtMoney(fees)}</td>
+          <td class="num ${pnlClass(t.net_profit)}">${fmtPnlByUnit(t.net_profit, t.r_multiple, true)}</td>
+          <td class="num">${fmtR(t.r_multiple, true)}</td>
+          <td><span class="tag ${outCls}">${t.outcome}</span></td>
+          <td class="hint">${esc(t.setup_tag || t.comment || '—')}</td>
+          <td><span class="hint">${t.grade ? `[${esc(t.grade)}] ` : ''}${t.notes ? '●' : '+'}</span></td>
+        </tr>`;
     })
     .join('');
-  bindTradeRowClicks(body, trades);
-}
 
-function bindTradeRowClicks(container, list) {
-  const byId = new Map(list.map((t) => [t.position_id, t]));
-  container.querySelectorAll('[data-open-trade]').forEach((row) => {
+  body.querySelectorAll('[data-hist-trade]').forEach((row) => {
     row.addEventListener('click', () => {
-      const id = Number(row.getAttribute('data-open-trade'));
-      const trade = byId.get(id);
-      if (trade) openTradeDialog(trade);
+      const id = Number(row.dataset.histTrade);
+      const found = trades.find((x) => x.position_id === id);
+      if (found) openTradeDialog(found);
     });
   });
 }
 
 // =========================================================================
-// Trading Journal Tab (Calendar + Daily / Weekly / Monthly Ledgers)
+// TAB 4: TRADING JOURNAL (CALENDAR + DAILY / WEEKLY / MONTHLY)
 // =========================================================================
 
 function renderJournal(data) {
   const j = data.journal;
   const cal = j.calendar;
   $('#cal-month-title').textContent = cal.month_label;
+  const ms = cal.summary;
+  $('#cal-month-stats').innerHTML = `
+    <span class="${pnlClass(ms.net_profit)}">${fmtPnlByUnit(ms.net_profit, ms.r_total, true)}</span>
+    <span class="hint">${ms.trades} trades · ${ms.wins}W / ${ms.losses}L (${ms.win_rate}%)</span>
+  `;
 
-  const isCal = state.journalView === 'calendar';
-  $('#journal-calendar-card').classList.toggle('hidden', !isCal);
-  $('#cal-nav').classList.toggle('hidden', !isCal);
-  $('#journal-ledger-card').classList.toggle('hidden', isCal);
+  const showCal = state.journalView === 'calendar';
+  $('#journal-calendar-card').classList.toggle('hidden', !showCal);
+  $('#cal-nav').classList.toggle('hidden', !showCal);
+  $('#journal-ledger-card').classList.toggle('hidden', showCal);
 
-  if (isCal) {
-    const ms = cal.summary;
-    $('#cal-month-stats').innerHTML = `
-      <span class="${pnlClass(ms.net_profit)}"><strong>${fmtMoney(ms.net_profit, true)}</strong></span>
-      <span class="muted">${ms.trades} trades (${ms.wins}W / ${ms.losses}L / ${ms.breakevens}BE)</span>`;
-
+  if (showCal) {
     $('#calendar-body').innerHTML = cal.weeks
       .map((wk) => {
         const dayCells = wk.days
           .map((d) => {
             const cls = [
-              'cal-day',
+              'cal-cell',
               d.in_month ? '' : 'out-month',
-              d.trades > 0 ? (d.net_profit > 5 ? 'day-win' : d.net_profit < -5 ? 'day-loss' : 'day-be') : '',
-            ].join(' ');
+              d.trades > 0 && d.net_profit > 5 ? 'day-pos' : '',
+              d.trades > 0 && d.net_profit < -5 ? 'day-neg' : '',
+            ]
+              .filter(Boolean)
+              .join(' ');
+            const pnlHtml =
+              d.trades > 0
+                ? `<div class="cal-cell-pnl ${pnlClass(d.net_profit)}">${fmtPnlByUnit(d.net_profit, d.r_total, true, true)}</div>
+                   <div class="cal-cell-meta">${d.trades}t · ${d.win_rate}%</div>`
+                : `<div class="cal-cell-meta">—</div>`;
             return `
-            <button type="button" class="${cls}" data-period-type="daily" data-period-key="${d.date}">
-              <div class="cal-day-top">
-                <span>${d.day}</span>
-                <span>${d.has_note ? '📝' : ''}</span>
-              </div>
-              <div class="cal-day-pnl ${d.trades ? pnlClass(d.net_profit) : 'muted'}">
-                ${d.trades ? fmtMoney(d.net_profit, true) : ''}
-              </div>
-              <div class="cal-day-meta">
-                ${d.trades ? `${d.trades}t • ${d.wins}W/${d.losses}L${d.breakevens ? `/${d.breakevens}BE` : ''}` : ''}
-              </div>
-            </button>`;
+              <button type="button" class="${cls}" data-cal-day="${d.date}">
+                <div class="cal-cell-top">
+                  <span>${d.day}</span>
+                  ${d.has_note ? '<span class="note-dot" title="Journal reflection saved"></span>' : ''}
+                </div>
+                ${pnlHtml}
+              </button>`;
           })
           .join('');
 
         const ws = wk.summary;
         return `
-        <div class="cal-week-row">
-          ${dayCells}
-          <button type="button" class="cal-week-summary" data-period-type="weekly" data-period-key="${wk.week_key}">
-            <div class="muted">${wk.week_key}</div>
-            <div class="cal-day-pnl ${ws.trades ? pnlClass(ws.net_profit) : 'muted'}">${ws.trades ? fmtMoney(ws.net_profit, true) : '—'}</div>
-            <div class="cal-day-meta">${ws.trades ? `${ws.trades}t (${ws.win_rate}%)` : '0 trades'}</div>
-          </button>
-        </div>`;
+          <div class="cal-week-row">
+            ${dayCells}
+            <button type="button" class="cal-week-sum" data-cal-week="${wk.week_key}">
+              <span class="wk-lbl">${wk.week_key.slice(5)}</span>
+              <span class="wk-val ${ws.trades ? pnlClass(ws.net_profit) : 'be'}">${ws.trades ? fmtPnlByUnit(ws.net_profit, ws.r_total, true, true) : '—'}</span>
+              <span class="wk-sub">${ws.trades ? `${ws.trades}t · ${ws.win_rate}%` : ''}</span>
+            </button>
+          </div>`;
       })
       .join('');
 
-    $('#calendar-body')
-      .querySelectorAll('[data-period-key]')
-      .forEach((btn) => {
-        btn.addEventListener('click', () => {
-          openPeriodDialog(btn.getAttribute('data-period-type'), btn.getAttribute('data-period-key'));
-        });
-      });
+    $('#calendar-body').querySelectorAll('[data-cal-day]').forEach((btn) => {
+      btn.addEventListener('click', () => openPeriodDialog('daily', btn.dataset.calDay));
+    });
+    $('#calendar-body').querySelectorAll('[data-cal-week]').forEach((btn) => {
+      btn.addEventListener('click', () => openPeriodDialog('weekly', btn.dataset.calWeek));
+    });
   } else {
-    const viewMap = {
-      daily: { title: 'Daily Journal Log', rows: j.daily },
-      weekly: { title: 'Weekly Journal Log', rows: j.weekly },
-      monthly: { title: 'Monthly Journal Log', rows: j.monthly },
-    };
-    const cfg = viewMap[state.journalView];
-    $('#ledger-title').textContent = cfg.title;
+    const viewType = state.journalView;
+    const rows = j[viewType] || [];
+    const titles = { daily: 'Daily Journal', weekly: 'Weekly Journal', monthly: 'Monthly Journal' };
+    $('#ledger-title').textContent = titles[viewType] || 'Journal';
     const body = $('#ledger-body');
-    if (!cfg.rows.length) {
-      body.innerHTML = `<tr><td colspan="12" class="empty-cell">No closed trades recorded for this period view yet.</td></tr>`;
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="11" class="empty-cell">No trading periods recorded yet.</td></tr>';
     } else {
-      body.innerHTML = cfg.rows
+      body.innerHTML = rows
         .map(
           (r) => `
-        <tr>
-          <td><strong>${esc(r.label)}</strong></td>
-          <td class="num">${r.trades}</td>
-          <td class="num pos">${r.wins}</td>
-          <td class="num neg">${r.losses}</td>
-          <td class="num be">${r.breakevens}</td>
-          <td class="num">${r.win_rate.toFixed(1)}%</td>
-          <td class="num ${pnlClass(r.gross_profit)}">${fmtMoney(r.gross_profit, true)}</td>
-          <td class="num neg">${fmtMoney(r.costs)}</td>
-          <td class="num ${pnlClass(r.net_profit)}"><strong>${fmtMoney(r.net_profit, true)}</strong></td>
-          <td>${esc(r.mood || '—')} ${r.plan_followed ? '<span class="badge badge-win">Plan ✓</span>' : '<span class="badge badge-loss">Deviated</span>'}</td>
-          <td class="muted">${esc(r.note ? (r.note.length > 42 ? `${r.note.slice(0, 42)}…` : r.note) : '—')}</td>
-          <td><button type="button" class="btn btn-secondary btn-sm" data-open-period="${esc(r.period_key)}">Journal</button></td>
-        </tr>`
+          <tr class="clickable" data-period-type="${viewType}" data-period-key="${r.period_key}">
+            <td class="mono">${esc(r.label)}</td>
+            <td class="num">${r.trades}</td>
+            <td class="num"><span class="pos">${r.wins}</span> / <span class="neg">${r.losses}</span> / ${r.breakevens}</td>
+            <td class="num">${r.win_rate}%</td>
+            <td class="num ${pnlClass(r.gross_profit)}">${fmtMoney(r.gross_profit, true)}</td>
+            <td class="num ${pnlClass(r.costs)}">${fmtMoney(r.costs)}</td>
+            <td class="num ${pnlClass(r.net_profit)}">${fmtMoney(r.net_profit, true)}</td>
+            <td class="num ${pnlClass(r.r_total)}">${fmtR(r.r_total, true)}</td>
+            <td class="hint">${esc(r.mood || '—')} ${r.plan_followed ? '· Plan ✓' : '· Deviated'}</td>
+            <td class="hint">${esc((r.note || '').slice(0, 56))}${(r.note || '').length > 56 ? '…' : ''}</td>
+            <td class="num"><span class="link-btn">${r.note ? 'Edit' : '+ Note'}</span></td>
+          </tr>`
         )
         .join('');
 
-      body.querySelectorAll('[data-open-period]').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          openPeriodDialog(state.journalView, btn.getAttribute('data-open-period'));
-        });
+      body.querySelectorAll('[data-period-key]').forEach((row) => {
+        row.addEventListener('click', () => openPeriodDialog(row.dataset.periodType, row.dataset.periodKey));
       });
     }
   }
 }
 
 // =========================================================================
-// Bot Control Center Tab
+// TAB 5: BOT CONTROLS (MASTER & PER-PAIR SWITCHBOARD)
 // =========================================================================
 
 function renderControlCenter(ov) {
   const c = ov.control;
-  const symMap = new Map((ov.report.symbol_stats || []).map((s) => [s.symbol, s]));
+  if (!c) return;
+
+  const symPerf = {};
+  for (const r of ov.report.symbol_stats || []) {
+    symPerf[r.symbol] = r;
+  }
 
   const fxMaster = $('#switch-forex-master');
-  fxMaster.checked = Boolean(c.forex_enabled);
-  $('#fx-master-label').textContent = c.forex_enabled ? 'ENABLED' : 'PAUSED';
-  $('#fx-master-label').classList.toggle('off', !c.forex_enabled);
+  fxMaster.checked = !!c.forex_enabled;
+  $('#fx-master-label').textContent = c.forex_enabled ? 'ON' : 'PAUSED';
 
   const nqMaster = $('#switch-nasdaq-master');
-  nqMaster.checked = Boolean(c.nasdaq_enabled);
-  $('#nq-master-label').textContent = c.nasdaq_enabled ? 'ENABLED' : 'PAUSED';
-  $('#nq-master-label').classList.toggle('off', !c.nasdaq_enabled);
+  nqMaster.checked = !!c.nasdaq_enabled;
+  $('#nq-master-label').textContent = c.nasdaq_enabled ? 'ON' : 'PAUSED';
 
   const fxEntries = Object.entries(c.forex_pairs || {});
   const fxActive = fxEntries.filter(([, on]) => on).length;
-  $('#fx-active-count').textContent = `${fxActive} / ${fxEntries.length} pairs active`;
+  $('#fx-active-count').textContent = `${fxActive} / ${fxEntries.length} active`;
 
   $('#forex-pair-switches').innerHTML = fxEntries
-    .map(([pair, enabled]) => {
-      const st = symMap.get(pair);
-      const statStr = st
-        ? `${st.trades}t • ${st.win_rate}% • <span class="${pnlClass(st.net_profit)}">${fmtMoney(st.net_profit, true)}</span>`
-        : 'No trades yet';
+    .map(([sym, enabled]) => {
+      const p = symPerf[sym];
+      const meta = p
+        ? `${p.trades}t · ${p.win_rate}% WR · <span class="${pnlClass(p.net_profit)}">${fmtMoney(p.net_profit, true)}</span>`
+        : 'No closed trades yet';
       return `
-      <div class="pair-tile ${enabled && c.forex_enabled ? '' : 'disabled'}">
-        <div>
-          <div class="pair-name">${esc(pair)}</div>
-          <div class="pair-meta">${statStr}</div>
-        </div>
-        <input type="checkbox" class="toggle-input" role="switch" aria-label="Toggle ${esc(pair)}"
-          data-fx-pair="${esc(pair)}" ${enabled ? 'checked' : ''} />
-      </div>`;
+        <div class="pair-row ${enabled ? '' : 'is-off'}">
+          <div class="pair-info">
+            <span class="pair-sym">${esc(sym)}</span>
+            <span class="pair-sub">${meta}</span>
+          </div>
+          <label class="switch-inline">
+            <span class="switch-state">${enabled ? 'ON' : 'OFF'}</span>
+            <input type="checkbox" class="toggle-input" role="switch" data-fx-pair="${esc(sym)}" ${enabled ? 'checked' : ''} />
+          </label>
+        </div>`;
     })
     .join('');
 
-  $('#forex-pair-switches')
-    .querySelectorAll('[data-fx-pair]')
-    .forEach((el) => {
-      el.addEventListener('change', async () => {
-        const pair = el.getAttribute('data-fx-pair');
-        await saveControl({ forex_pairs: { [pair]: el.checked } }, `${pair} ${el.checked ? 'ENABLED' : 'PAUSED'}`);
-      });
+  $('#forex-pair-switches').querySelectorAll('[data-fx-pair]').forEach((inp) => {
+    inp.addEventListener('change', async () => {
+      const pair = inp.dataset.fxPair;
+      const enabled = inp.checked;
+      await saveControl({ forex_pairs: { [pair]: enabled } }, `${pair} ${enabled ? 'enabled' : 'paused'}`);
     });
+  });
 
-  const nqPairs = Object.entries(c.nasdaq_pairs || {});
-  $('#nasdaq-pair-switches').innerHTML = nqPairs
-    .map(([pair, enabled]) => {
-      const st = symMap.get(pair);
-      const statStr = st
-        ? `${st.trades}t • ${st.win_rate}% • <span class="${pnlClass(st.net_profit)}">${fmtMoney(st.net_profit, true)}</span>`
-        : 'No trades yet';
+  const nqEntries = Object.entries(c.nasdaq_pairs || {});
+  $('#nasdaq-pair-switches').innerHTML = nqEntries
+    .map(([sym, enabled]) => {
+      const p = symPerf[sym];
+      const meta = p
+        ? `${p.trades}t · ${p.win_rate}% WR · <span class="${pnlClass(p.net_profit)}">${fmtMoney(p.net_profit, true)}</span>`
+        : 'US Tech 100 Index';
       return `
-      <div class="pair-tile ${enabled && c.nasdaq_enabled ? '' : 'disabled'}">
-        <div>
-          <div class="pair-name">${esc(pair)} <span class="muted">(USTEC/US100)</span></div>
-          <div class="pair-meta">${statStr}</div>
-        </div>
-        <input type="checkbox" class="toggle-input" role="switch" aria-label="Toggle ${esc(pair)}"
-          data-nq-pair="${esc(pair)}" ${enabled ? 'checked' : ''} />
-      </div>`;
+        <div class="pair-row ${enabled ? '' : 'is-off'}">
+          <div class="pair-info">
+            <span class="pair-sym">${esc(sym)}</span>
+            <span class="pair-sub">${meta}</span>
+          </div>
+          <label class="switch-inline">
+            <span class="switch-state">${enabled ? 'ON' : 'OFF'}</span>
+            <input type="checkbox" class="toggle-input" role="switch" data-nq-pair="${esc(sym)}" ${enabled ? 'checked' : ''} />
+          </label>
+        </div>`;
     })
     .join('');
 
-  $('#nasdaq-pair-switches')
-    .querySelectorAll('[data-nq-pair]')
-    .forEach((el) => {
-      el.addEventListener('change', async () => {
-        const pair = el.getAttribute('data-nq-pair');
-        await saveControl({ nasdaq_pairs: { [pair]: el.checked } }, `${pair} ${el.checked ? 'ENABLED' : 'PAUSED'}`);
-      });
+  $('#nasdaq-pair-switches').querySelectorAll('[data-nq-pair]').forEach((inp) => {
+    inp.addEventListener('change', async () => {
+      const pair = inp.dataset.nqPair;
+      const enabled = inp.checked;
+      await saveControl({ nasdaq_pairs: { [pair]: enabled } }, `${pair} ${enabled ? 'enabled' : 'paused'}`);
     });
+  });
 
   const engineLabels = {
-    premarket: ['Engine 0 — Pre-Market', '08:30–09:20 ET Futures Pullback'],
-    orb: ['Engine A — 10m ORB + VWAP', '09:40–12:00 ET Cash Breakout'],
-    vwap_pullback: ['Engine B — VWAP Pullback', '09:45–15:00 ET Trend Continuation'],
+    premarket: ['Pre-Market Continuation', '08:30–09:20 ET'],
+    orb: ['10m Opening Range Breakout', '09:40–12:00 ET'],
+    vwap_pullback: ['VWAP Trend Pullback', '09:45–15:00 ET'],
   };
   $('#nasdaq-engine-switches').innerHTML = Object.entries(c.nasdaq_engines || {})
     .map(([key, enabled]) => {
       const [title, desc] = engineLabels[key] || [key, ''];
       return `
-      <div class="pair-tile ${enabled && c.nasdaq_enabled ? '' : 'disabled'}">
-        <div>
-          <div class="pair-name">${esc(title)}</div>
-          <div class="pair-meta">${esc(desc)}</div>
-        </div>
-        <input type="checkbox" class="toggle-input" role="switch" aria-label="Toggle ${esc(title)}"
-          data-nq-engine="${esc(key)}" ${enabled ? 'checked' : ''} />
-      </div>`;
+        <div class="pair-row ${enabled ? '' : 'is-off'}">
+          <div class="pair-info">
+            <span class="pair-sym">${esc(title)}</span>
+            <span class="pair-sub">${esc(desc)}</span>
+          </div>
+          <label class="switch-inline">
+            <span class="switch-state">${enabled ? 'ON' : 'OFF'}</span>
+            <input type="checkbox" class="toggle-input" role="switch" data-nq-engine="${esc(key)}" ${enabled ? 'checked' : ''} />
+          </label>
+        </div>`;
     })
     .join('');
 
-  $('#nasdaq-engine-switches')
-    .querySelectorAll('[data-nq-engine]')
-    .forEach((el) => {
-      el.addEventListener('change', async () => {
-        const eng = el.getAttribute('data-nq-engine');
-        await saveControl({ nasdaq_engines: { [eng]: el.checked } }, `NASDAQ ${eng} ${el.checked ? 'ON' : 'OFF'}`);
-      });
+  $('#nasdaq-engine-switches').querySelectorAll('[data-nq-engine]').forEach((inp) => {
+    inp.addEventListener('change', async () => {
+      const eng = inp.dataset.nqEngine;
+      const enabled = inp.checked;
+      await saveControl({ nasdaq_engines: { [eng]: enabled } }, `Engine "${eng}" ${enabled ? 'ON' : 'OFF'}`);
     });
+  });
 }
 
-async function saveControl(payload, toastMsg) {
+async function saveControl(patch, toastMsg) {
   try {
-    const res = await apiPut('/api/control', payload);
-    state.control = res.control;
-    if (state.overview) {
-      state.overview.control = res.control;
-      renderControlCenter(state.overview);
+    const res = await apiPut('/api/control', patch);
+    if (res.control) {
+      state.control = res.control;
+      if (state.overview) {
+        state.overview.control = res.control;
+        renderControlCenter(state.overview);
+      }
+      showToast(toastMsg);
     }
-    showToast(`${toastMsg} (saved)`);
   } catch (err) {
-    showToast(`Save failed: ${err.message}`);
+    showToast(`Failed to save control: ${err.message}`);
   }
 }
 
 // =========================================================================
-// Native Modal Dialogs (Trade Journal & Period Reflection)
+// DIRECT MT5 CLOSE POSITION MODAL
+// =========================================================================
+
+function openCloseDialog(pos) {
+  state.pendingClosePos = pos;
+  const d = pos.digits || 5;
+  const netFloat = Number(pos.profit || 0) + Number(pos.swap || 0);
+  $('#close-pos-title').textContent = `Close #${pos.ticket} · ${pos.symbol} ${pos.direction}`;
+  $('#close-pos-sub').textContent = `${botLabel(pos.bot)} · Opened ${fmtTime(pos.open_time)} UTC`;
+  $('#close-pos-details').innerHTML = `
+    <div class="kv-item"><div class="kv-k">Volume</div><div class="kv-v">${Number(pos.volume).toFixed(2)} lots</div></div>
+    <div class="kv-item"><div class="kv-k">Entry</div><div class="kv-v">${Number(pos.open_price).toFixed(d)}</div></div>
+    <div class="kv-item"><div class="kv-k">Live Price</div><div class="kv-v">${Number(pos.current_price).toFixed(d)}</div></div>
+    <div class="kv-item"><div class="kv-k">Floating P&amp;L</div><div class="kv-v ${pnlClass(netFloat)}">${fmtMoney(netFloat, true)}</div></div>
+  `;
+  const btn = $('#close-pos-confirm');
+  btn.disabled = false;
+  btn.textContent = 'Close Position';
+  $('#close-pos-dialog').showModal();
+}
+
+async function confirmClosePosition() {
+  const pos = state.pendingClosePos;
+  if (!pos) return;
+  const btn = $('#close-pos-confirm');
+  btn.disabled = true;
+  btn.textContent = 'Closing…';
+  try {
+    const res = await apiPost(`/api/positions/${pos.ticket}/close`);
+    if (res.ok) {
+      $('#close-pos-dialog').close();
+      state.pendingClosePos = null;
+      showToast(`Closed #${pos.ticket} (${pos.symbol}) at ${res.close_price}`);
+      await refreshAll();
+    } else {
+      showToast(res.error || 'Failed to close position');
+      btn.disabled = false;
+      btn.textContent = 'Close Position';
+    }
+  } catch (err) {
+    showToast(`Close request failed: ${err.message}`);
+    btn.disabled = false;
+    btn.textContent = 'Close Position';
+  }
+}
+
+// =========================================================================
+// TRADE & PERIOD JOURNAL DIALOGS
 // =========================================================================
 
 function openTradeDialog(t) {
-  const dlg = $('#trade-dialog');
   const d = t.digits || 5;
-  $('#trade-dialog-title').textContent = `${t.symbol} ${t.direction} — #${t.position_id}`;
-  $('#trade-dialog-sub').textContent = `${fmtTime(t.open_time)} → ${fmtTime(t.close_time)} (${fmtDuration(t.duration_minutes)})`;
+  $('#trade-dialog-title').textContent = `${t.symbol} ${t.direction} · #${t.position_id}`;
+  $('#trade-dialog-sub').textContent = `${botLabel(t.bot)} · ${fmtTime(t.open_time)} → ${fmtTime(t.close_time)} UTC`;
 
-  const fees = t.commission + t.swap + t.fee;
-  $('#trade-dialog-metrics').innerHTML = [
-    ['Outcome', t.outcome, pnlClass(t.net_profit)],
-    ['Net P&L', fmtMoney(t.net_profit, true), pnlClass(t.net_profit)],
-    ['Gross / Fees', `${fmtMoney(t.gross_profit, true)} / ${fmtMoney(fees)}`, ''],
-    ['Lots / R', `${t.volume.toFixed(2)} / ${t.r_multiple != null ? `${t.r_multiple.toFixed(2)}R` : '—'}`, ''],
-    ['Entry → Exit', `${t.entry_price.toFixed(d)} → ${t.exit_price.toFixed(d)}`, ''],
-    ['S/L / T/P', `${t.sl ? t.sl.toFixed(d) : '—'} / ${t.tp ? t.tp.toFixed(d) : '—'}`, ''],
-  ]
-    .map(([k, v, cls]) => `<div class="meta-chip"><span>${esc(k)}</span><strong class="${cls}">${esc(v)}</strong></div>`)
-    .join('');
+  const fees = Number(t.commission || 0) + Number(t.swap || 0) + Number(t.fee || 0);
+  $('#trade-dialog-metrics').innerHTML = `
+    <div class="kv-item"><div class="kv-k">Net P&amp;L</div><div class="kv-v ${pnlClass(t.net_profit)}">${fmtMoney(t.net_profit, true)}</div></div>
+    <div class="kv-item"><div class="kv-k">Gross / Fees</div><div class="kv-v">${fmtCompactMoney(t.gross_profit, true)} / ${fmtCompactMoney(fees)}</div></div>
+    <div class="kv-item"><div class="kv-k">Entry → Exit</div><div class="kv-v">${Number(t.entry_price).toFixed(d)} → ${Number(t.exit_price).toFixed(d)}</div></div>
+    <div class="kv-item"><div class="kv-k">R / Hold</div><div class="kv-v">${fmtR(t.r_multiple, true)} · ${fmtDuration(t.duration_minutes)}</div></div>
+  `;
 
   $('#tj-position-id').value = String(t.position_id);
   $('#tj-grade').value = t.grade || '';
@@ -847,76 +1514,70 @@ function openTradeDialog(t) {
   $('#tj-session').value = t.session_tag || '';
   $('#tj-notes').value = t.notes || '';
   $('#tj-lessons').value = t.lessons || '';
-  $('#tj-reviewed').checked = Boolean(t.reviewed);
-
-  dlg.showModal();
+  $('#tj-reviewed').checked = !!t.reviewed;
+  $('#trade-dialog').showModal();
 }
 
 function openPeriodDialog(periodType, periodKey) {
-  const dlg = $('#period-dialog');
-  const j = state.journalData?.journal;
-  const rows = j ? j[periodType] || [] : [];
+  const data = state.journalData;
+  if (!data) return;
+  const rows = data.journal[periodType] || [];
   const row = rows.find((r) => r.period_key === periodKey) || {
     period_key: periodKey,
+    label: periodKey,
     trades: 0,
     wins: 0,
     losses: 0,
     breakevens: 0,
     win_rate: 0,
     net_profit: 0,
-    costs: 0,
+    r_total: 0,
     mood: '',
     plan_followed: true,
     note: '',
   };
 
-  $('#period-dialog-title').textContent = `${periodType.toUpperCase()} Journal — ${periodKey}`;
-  $('#period-dialog-sub').textContent = `${row.trades} trade${row.trades === 1 ? '' : 's'} closed in this ${periodType} period`;
+  const labelMap = { daily: 'Daily Reflection', weekly: 'Weekly Review', monthly: 'Monthly Review' };
+  $('#period-dialog-title').textContent = `${labelMap[periodType] || 'Review'} · ${periodKey}`;
+  $('#period-dialog-sub').textContent = `${row.trades} trades · ${row.wins}W / ${row.losses}L / ${row.breakevens}BE`;
 
-  $('#period-dialog-stats').innerHTML = [
-    ['Net P&L', fmtMoney(row.net_profit, true), pnlClass(row.net_profit)],
-    ['W / L / BE', `${row.wins}W / ${row.losses}L / ${row.breakevens}BE`, ''],
-    ['Win Rate', `${Number(row.win_rate || 0).toFixed(1)}%`, row.win_rate >= 50 ? 'pos' : ''],
-    ['Comm / Swap', fmtMoney(row.costs), 'neg'],
-  ]
-    .map(([k, v, cls]) => `<div class="meta-chip"><span>${esc(k)}</span><strong class="${cls}">${esc(v)}</strong></div>`)
-    .join('');
+  $('#period-dialog-stats').innerHTML = `
+    <div class="kv-item"><div class="kv-k">Net P&amp;L</div><div class="kv-v ${pnlClass(row.net_profit)}">${fmtMoney(row.net_profit, true)}</div></div>
+    <div class="kv-item"><div class="kv-k">Win Rate</div><div class="kv-v">${row.win_rate}%</div></div>
+    <div class="kv-item"><div class="kv-k">Trades</div><div class="kv-v">${row.trades} (${row.wins}W/${row.losses}L)</div></div>
+    <div class="kv-item"><div class="kv-k">Total R</div><div class="kv-v ${pnlClass(row.r_total)}">${fmtR(row.r_total, true)}</div></div>
+  `;
 
-  // List matching trades for quick drill-down
-  const allTrades = state.journalData?.trades || [];
-  const matching = allTrades.filter((t) => {
-    const dt = new Date(t.close_time);
-    if (Number.isNaN(dt.getTime())) return false;
+  const dayTrades = (data.trades || []).filter((t) => {
     if (periodType === 'daily') return t.close_time.startsWith(periodKey);
     if (periodType === 'monthly') return t.close_time.startsWith(periodKey);
-    return true;
-  }).slice(0, 20);
+    return false;
+  });
 
   const listEl = $('#period-dialog-trades');
-  if (periodType === 'daily' || periodType === 'monthly') {
-    listEl.innerHTML = matching.length
-      ? matching
-          .map(
-            (t) => `
-          <div class="period-trade-item" data-jump-trade="${t.position_id}">
-            <span><strong>${esc(t.symbol)}</strong> ${t.direction} ${t.volume.toFixed(2)} lots <span class="muted">(${esc(t.comment || t.bot)})</span></span>
-            <strong class="${pnlClass(t.net_profit)}">${fmtMoney(t.net_profit, true)}</strong>
-          </div>`
-          )
-          .join('')
-      : `<div class="muted">No closed trades on ${esc(periodKey)}. You can still log a session reflection below.</div>`;
-
-    const byId = new Map(matching.map((t) => [t.position_id, t]));
-    listEl.querySelectorAll('[data-jump-trade]').forEach((item) => {
-      item.addEventListener('click', () => {
-        const trade = byId.get(Number(item.getAttribute('data-jump-trade')));
-        if (trade) {
-          dlg.close();
-          openTradeDialog(trade);
+  if (dayTrades.length) {
+    listEl.classList.remove('hidden');
+    listEl.innerHTML = dayTrades
+      .map(
+        (t) => `
+        <div class="pt-row" data-pt-trade="${t.position_id}">
+          <span>${esc(t.symbol)} ${t.direction} <span class="hint">· ${fmtShortTime(t.close_time)}</span></span>
+          <span class="${pnlClass(t.net_profit)} mono">${fmtMoney(t.net_profit, true)} (${fmtR(t.r_multiple, true)})</span>
+        </div>`
+      )
+      .join('');
+    listEl.querySelectorAll('[data-pt-trade]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = Number(el.dataset.ptTrade);
+        const tr = dayTrades.find((x) => x.position_id === id);
+        if (tr) {
+          $('#period-dialog').close();
+          openTradeDialog(tr);
         }
       });
     });
   } else {
+    listEl.classList.add('hidden');
     listEl.innerHTML = '';
   }
 
@@ -925,162 +1586,192 @@ function openPeriodDialog(periodType, periodKey) {
   $('#pj-mood').value = row.mood || '';
   $('#pj-plan').checked = row.plan_followed !== false;
   $('#pj-notes').value = row.note || '';
-
-  dlg.showModal();
-}
-
-// Fallback click-outside dismissal for browsers without native dialog closedby
-if (!('closedBy' in HTMLDialogElement.prototype)) {
-  const outside = (e, dialog) => {
-    const r = dialog.getBoundingClientRect();
-    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-  };
-  for (const dialog of $$('dialog[closedby="any"]')) {
-    let pressedOutside = false;
-    dialog.addEventListener('pointerdown', (e) => {
-      pressedOutside = outside(e, dialog);
-    });
-    dialog.addEventListener('pointerup', (e) => {
-      if (pressedOutside && outside(e, dialog)) dialog.close();
-    });
-  }
+  $('#period-dialog').showModal();
 }
 
 // =========================================================================
-// Event Wiring
+// EVENT WIRING & BOOTSTRAP
 // =========================================================================
 
 function initEvents() {
-  // Bot Switcher
-  $$('.bot-pill').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      state.bot = btn.getAttribute('data-bot');
-      $$('.bot-pill').forEach((b) => b.classList.toggle('active', b === btn));
-      refreshAll();
-    });
-  });
-
-  // Main Tabs
-  $$('.tab-btn').forEach((btn) => {
+  // Left Sidebar Tabs
+  $$('.side-link').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      state.tab = btn.getAttribute('data-tab');
-      $$('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      state.tab = btn.dataset.tab;
+      $$('.side-link').forEach((b) => b.classList.toggle('active', b === btn));
       $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${state.tab}`));
       if (state.tab === 'history') await refreshHistory();
       if (state.tab === 'journal') await refreshJournal();
     });
   });
 
-  $('#btn-view-all-history').addEventListener('click', () => {
-    document.querySelector('[data-tab="history"]').click();
-  });
-
-  $('#btn-sync').addEventListener('click', async () => {
-    try {
-      const res = await fetch('/api/sync', { method: 'POST' }).then((r) => r.json());
+  // Bot Scope Switcher
+  $$('.scope-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      state.bot = btn.dataset.bot;
+      $$('.scope-btn').forEach((b) => b.classList.toggle('active', b === btn));
       await refreshAll();
-      showToast(res.ok ? `Synced MT5 (${res.open_count} open, ${res.closed_count} closed)` : 'MT5 offline — showing cached data');
-    } catch (err) {
-      showToast(`Sync failed: ${err.message}`);
-    }
+    });
   });
 
-  // History Filters
-  ['#filter-symbol', '#filter-outcome', '#filter-direction'].forEach((sel) => {
-    $(sel).addEventListener('change', refreshHistory);
+  // Global Display Unit ($ / % / R)
+  $$('.unit-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.unit = btn.dataset.unit;
+      applyUnitUI();
+      rerenderAllViews();
+    });
   });
+
+  // Privacy Mode Toggle
+  $('#btn-privacy').addEventListener('click', () => {
+    state.privacy = !state.privacy;
+    applyPrivacyUI();
+    rerenderAllViews();
+    showToast(state.privacy ? 'Privacy mode ON (cash amounts hidden)' : 'Privacy mode OFF');
+  });
+
+  // Light / Dark Theme Toggle
+  $('#btn-theme').addEventListener('click', () => {
+    state.theme = state.theme === 'dark' ? 'light' : 'dark';
+    applyTheme();
+    rerenderAllViews();
+  });
+
+  // Chart Mode Switcher (Cumulative P&L / Balance / Daily Bars / Drawdown)
+  $$('[data-chart-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.chartMode = btn.dataset.chartMode;
+      $$('[data-chart-mode]').forEach((b) => b.classList.toggle('active', b === btn));
+      if (state.overview) renderPerformanceChart(state.overview.report);
+    });
+  });
+
+  // Sync Button
+  $('#btn-sync').addEventListener('click', async () => {
+    showToast('Syncing with local MT5…');
+    await apiPost('/api/sync');
+    await refreshAll();
+    showToast('MT5 synced');
+  });
+
+  // Jump to Full History
+  $('#btn-view-all-history').addEventListener('click', () => {
+    const histBtn = $('.side-link[data-tab="history"]');
+    if (histBtn) histBtn.click();
+  });
+
+  // Trade Log Filters
   let searchTimer = null;
   $('#filter-search').addEventListener('input', () => {
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(refreshHistory, 200);
+    searchTimer = setTimeout(refreshHistory, 180);
   });
+  $('#filter-symbol').addEventListener('change', refreshHistory);
+  $('#filter-outcome').addEventListener('change', refreshHistory);
+  $('#filter-direction').addEventListener('change', refreshHistory);
 
-  // Journal View Switcher & Calendar Month Navigation
-  $$('.seg-btn').forEach((btn) => {
+  // Journal View Switcher
+  $$('[data-jview]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      state.journalView = btn.getAttribute('data-jview');
-      $$('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      state.journalView = btn.dataset.jview;
+      $$('[data-jview]').forEach((b) => b.classList.toggle('active', b === btn));
       if (state.journalData) renderJournal(state.journalData);
     });
   });
 
-  $('#cal-prev').addEventListener('click', () => {
+  // Calendar Month Nav
+  $('#cal-prev').addEventListener('click', async () => {
     if (!state.calYear || !state.calMonth) return;
     state.calMonth -= 1;
     if (state.calMonth < 1) {
       state.calMonth = 12;
       state.calYear -= 1;
     }
-    refreshJournal();
+    await refreshJournal();
   });
-  $('#cal-next').addEventListener('click', () => {
+  $('#cal-next').addEventListener('click', async () => {
     if (!state.calYear || !state.calMonth) return;
     state.calMonth += 1;
     if (state.calMonth > 12) {
       state.calMonth = 1;
       state.calYear += 1;
     }
-    refreshJournal();
+    await refreshJournal();
   });
 
-  // Control Center Master & Bulk Switches
-  $('#switch-forex-master').addEventListener('change', (e) => {
-    saveControl({ forex_enabled: e.target.checked }, `Forex & Gold Bot ${e.target.checked ? 'ENABLED' : 'PAUSED'}`);
+  // Bot Control Master Switches
+  $('#switch-forex-master').addEventListener('change', async (e) => {
+    const on = e.target.checked;
+    await saveControl({ forex_enabled: on }, `Forex & Gold Bot ${on ? 'ENABLED' : 'PAUSED'}`);
   });
-  $('#switch-nasdaq-master').addEventListener('change', (e) => {
-    saveControl({ nasdaq_enabled: e.target.checked }, `NASDAQ-100 Bot ${e.target.checked ? 'ENABLED' : 'PAUSED'}`);
+  $('#switch-nasdaq-master').addEventListener('change', async (e) => {
+    const on = e.target.checked;
+    await saveControl({ nasdaq_enabled: on }, `NASDAQ-100 Bot ${on ? 'ENABLED' : 'PAUSED'}`);
   });
-  $('#btn-fx-enable-all').addEventListener('click', () => {
+  $('#btn-fx-enable-all').addEventListener('click', async () => {
     const allOn = Object.fromEntries(Object.keys(state.control?.forex_pairs || {}).map((k) => [k, true]));
-    saveControl({ forex_pairs: allOn }, 'All Forex/Gold pairs ENABLED');
+    await saveControl({ forex_pairs: allOn }, 'All Forex & Gold pairs enabled');
   });
-  $('#btn-fx-disable-all').addEventListener('click', () => {
+  $('#btn-fx-disable-all').addEventListener('click', async () => {
     const allOff = Object.fromEntries(Object.keys(state.control?.forex_pairs || {}).map((k) => [k, false]));
-    saveControl({ forex_pairs: allOff }, 'All Forex/Gold pairs PAUSED');
+    await saveControl({ forex_pairs: allOff }, 'All Forex & Gold pairs paused');
   });
 
-  // Trade Journal Modal Submit
+  // Close Position Dialog
+  $('#close-pos-cancel').addEventListener('click', () => $('#close-pos-dialog').close());
+  $('#close-pos-confirm').addEventListener('click', confirmClosePosition);
+
+  // Trade Journal Form
   $('#tj-cancel').addEventListener('click', () => $('#trade-dialog').close());
   $('#trade-journal-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const id = Number($('#tj-position-id').value);
-    await apiPut(`/api/journal/trade/${id}`, {
+    const pid = $('#tj-position-id').value;
+    await apiPut(`/api/journal/trade/${pid}`, {
       grade: $('#tj-grade').value,
-      setup_tag: $('#tj-setup').value,
+      setup_tag: $('#tj-setup').value.trim(),
       emotion_tag: $('#tj-emotion').value,
       session_tag: $('#tj-session').value,
-      notes: $('#tj-notes').value,
-      lessons: $('#tj-lessons').value,
+      notes: $('#tj-notes').value.trim(),
+      lessons: $('#tj-lessons').value.trim(),
       reviewed: $('#tj-reviewed').checked,
     });
     $('#trade-dialog').close();
-    showToast(`Journal saved for #${id}`);
+    showToast(`Saved journal for #${pid}`);
     await refreshAll();
   });
 
-  // Period Journal Modal Submit
+  // Period Journal Form
   $('#pj-cancel').addEventListener('click', () => $('#period-dialog').close());
   $('#period-journal-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const ptype = $('#pj-type').value;
     const pkey = $('#pj-key').value;
-    await apiPut(`/api/journal/period/${encodeURIComponent(ptype)}/${encodeURIComponent(pkey)}`, {
+    await apiPut(`/api/journal/period/${ptype}/${pkey}`, {
       mood: $('#pj-mood').value,
       plan_followed: $('#pj-plan').checked,
-      notes: $('#pj-notes').value,
+      notes: $('#pj-notes').value.trim(),
     });
     $('#period-dialog').close();
-    showToast(`Saved ${ptype} reflection (${pkey})`);
+    showToast(`Saved reflection for ${pkey}`);
     await refreshJournal();
+  });
+
+  // Re-render responsive SVG width cleanly on window resize
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (state.overview && !state.isChartDragging) {
+        renderPerformanceChart(state.overview.report);
+      }
+    }, 150);
   });
 }
 
-// Start
+applyTheme();
+applyUnitUI();
+applyPrivacyUI();
 initEvents();
 refreshAll();
-// Auto-refresh live open positions & account strip every 5 seconds
-setInterval(() => {
-  if (document.visibilityState === 'visible' && !$('#trade-dialog').open && !$('#period-dialog').open) {
-    refreshAll();
-  }
-}, 5000);
+setInterval(refreshAll, 5000);

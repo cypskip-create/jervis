@@ -118,13 +118,22 @@ def compute_mt5_report(
     if ordered:
         equity_curve.append(
             {
+                "index": 0,
+                "position_id": 0,
                 "time": ordered[0].open_time,
-                "label": "Start",
+                "label": ordered[0].open_time[:16].replace("T", " "),
                 "balance": round(base_balance, 2),
                 "cum_pnl": 0.0,
+                "cum_r": 0.0,
+                "return_pct": 0.0,
                 "drawdown_pct": 0.0,
+                "drawdown_cash": 0.0,
                 "trade_pnl": 0.0,
-                "symbol": "",
+                "r_multiple": 0.0,
+                "symbol": "Start",
+                "direction": "",
+                "outcome": "START",
+                "bot": "",
             }
         )
 
@@ -138,9 +147,11 @@ def compute_mt5_report(
     max_consec_losses_cash = 0.0
 
     returns: list[float] = []
-    for trade in ordered:
+    cum_r = 0.0
+    for idx, trade in enumerate(ordered, start=1):
         prev_bal = running
         running += trade.net_profit
+        cum_r += float(trade.r_multiple or 0.0)
         balance_series.append(running)
         if prev_bal > 0:
             returns.append(trade.net_profit / prev_bal)
@@ -155,13 +166,23 @@ def compute_mt5_report(
 
         equity_curve.append(
             {
+                "index": idx,
+                "position_id": trade.position_id,
                 "time": trade.close_time,
                 "label": trade.close_time[:16].replace("T", " "),
                 "balance": round(running, 2),
                 "cum_pnl": round(running - base_balance, 2),
+                "cum_r": round(cum_r, 2),
+                "return_pct": round(((running - base_balance) / base_balance) * 100.0, 2)
+                if base_balance > 0
+                else 0.0,
                 "drawdown_pct": round(-dd_pct, 2),
+                "drawdown_cash": round(-dd_cash, 2),
                 "trade_pnl": round(trade.net_profit, 2),
-                "symbol": trade.symbol,
+                "r_multiple": trade.r_multiple,
+                "symbol": trade.canonical_symbol or trade.symbol,
+                "direction": trade.direction,
+                "outcome": trade.outcome,
                 "bot": trade.bot,
             }
         )
@@ -297,8 +318,129 @@ def compute_mt5_report(
         for b, items in by_bot.items()
     }
 
+    # Daily P&L series + Day Win % (TradeZella-style daily stats)
+    by_day_map: dict[str, list[ClosedTradeRecord]] = defaultdict(list)
+    for t in ordered:
+        day_str = t.close_time[:10]
+        if day_str:
+            by_day_map[day_str].append(t)
+
+    daily_pnl_series: list[dict[str, Any]] = []
+    running_daily_pnl = 0.0
+    winning_days = 0
+    losing_days = 0
+    be_days = 0
+    for day_str in sorted(by_day_map.keys()):
+        ditems = by_day_map[day_str]
+        dnet = sum(x.net_profit for x in ditems)
+        running_daily_pnl += dnet
+        dr = sum(float(x.r_multiple or 0.0) for x in ditems)
+        dwins = sum(1 for x in ditems if x.outcome == "WIN")
+        dlosses = sum(1 for x in ditems if x.outcome == "LOSS")
+        if dnet > 5.0:
+            winning_days += 1
+        elif dnet < -5.0:
+            losing_days += 1
+        else:
+            be_days += 1
+        daily_pnl_series.append(
+            {
+                "date": day_str,
+                "trades": len(ditems),
+                "wins": dwins,
+                "losses": dlosses,
+                "win_rate": round((dwins / len(ditems)) * 100.0, 1) if ditems else 0.0,
+                "net_profit": round(dnet, 2),
+                "cum_pnl": round(running_daily_pnl, 2),
+                "balance": round(base_balance + running_daily_pnl, 2),
+                "return_pct": round((dnet / base_balance) * 100.0, 2)
+                if base_balance > 0
+                else 0.0,
+                "r_total": round(dr, 2),
+            }
+        )
+
+    trading_days = len(daily_pnl_series)
+    day_win_rate = (winning_days / trading_days * 100.0) if trading_days else 0.0
+    avg_daily_pnl = (total_net / trading_days) if trading_days else 0.0
+    best_day = max((d["net_profit"] for d in daily_pnl_series), default=0.0)
+    worst_day = min((d["net_profit"] for d in daily_pnl_series), default=0.0)
+
+    # Playbook / Setup breakdown
+    by_setup: dict[str, list[ClosedTradeRecord]] = defaultdict(list)
+    for t in ordered:
+        label = (t.setup_tag or t.comment or "Unlabeled").strip() or "Unlabeled"
+        by_setup[label].append(t)
+
+    setup_stats: list[dict[str, Any]] = []
+    for setup_name, sitems in by_setup.items():
+        s_net = sum(x.net_profit for x in sitems)
+        s_gp = sum(x.net_profit for x in sitems if x.net_profit > 0)
+        s_gl = sum(x.net_profit for x in sitems if x.net_profit < 0)
+        s_wins = sum(1 for x in sitems if x.outcome == "WIN")
+        s_losses = sum(1 for x in sitems if x.outcome == "LOSS")
+        s_rvals = [x.r_multiple for x in sitems if x.r_multiple is not None]
+        s_pf = (s_gp / abs(s_gl)) if abs(s_gl) > 1e-9 else (99.99 if s_gp > 0 else 0.0)
+        setup_stats.append(
+            {
+                "setup": setup_name,
+                "trades": len(sitems),
+                "wins": s_wins,
+                "losses": s_losses,
+                "win_rate": round((s_wins / len(sitems)) * 100.0, 1) if sitems else 0.0,
+                "avg_r": round(sum(s_rvals) / len(s_rvals), 2) if s_rvals else 0.0,
+                "profit_factor": round(s_pf, 2),
+                "net_profit": round(s_net, 2),
+            }
+        )
+    setup_stats.sort(key=lambda r: float(r["net_profit"]), reverse=True)
+
+    # 6-Pillar Performance Score (TradeZella-style composite 0..100)
+    if total == 0:
+        zella_score: dict[str, Any] = {
+            "score": 0.0,
+            "win_pct": 0.0,
+            "profit_factor": 0.0,
+            "avg_win_loss": 0.0,
+            "recovery_factor": 0.0,
+            "max_drawdown": 0.0,
+            "consistency": 0.0,
+        }
+    else:
+        sc_win = min(100.0, max(0.0, (win_rate / 65.0) * 100.0))
+        sc_pf = min(100.0, max(0.0, (min(profit_factor, 3.5) / 2.6) * 100.0))
+        effective_ratio = payoff_ratio if payoff_ratio > 0 else (2.5 if win_count > 0 else 0.0)
+        sc_ratio = min(100.0, max(0.0, (effective_ratio / 2.0) * 100.0))
+        sc_rf = min(100.0, max(0.0, (min(recovery_factor, 5.0) / 3.5) * 100.0))
+        sc_dd = min(100.0, max(0.0, 100.0 - (max_dd_pct * 7.5)))
+        sc_cons = min(
+            100.0,
+            max(
+                0.0,
+                ((max(0.0, lr_corr) * 60.0) + (day_win_rate * 0.4)),
+            ),
+        )
+        composite = (
+            sc_win * 0.18
+            + sc_pf * 0.22
+            + sc_ratio * 0.16
+            + sc_rf * 0.14
+            + sc_dd * 0.15
+            + sc_cons * 0.15
+        )
+        zella_score = {
+            "score": round(composite, 1),
+            "win_pct": round(sc_win, 1),
+            "profit_factor": round(sc_pf, 1),
+            "avg_win_loss": round(sc_ratio, 1),
+            "recovery_factor": round(sc_rf, 1),
+            "max_drawdown": round(sc_dd, 1),
+            "consistency": round(sc_cons, 1),
+        }
+
     return {
         "summary": {
+            "base_balance": round(base_balance, 2),
             "total_trades": total,
             "wins": win_count,
             "losses": loss_count,
@@ -335,6 +477,14 @@ def compute_mt5_report(
             "avg_duration_minutes": round(avg_duration, 1),
             "avg_r": round(avg_r, 2),
             "total_r": round(total_r, 2),
+            "trading_days": trading_days,
+            "winning_days": winning_days,
+            "losing_days": losing_days,
+            "breakeven_days": be_days,
+            "day_win_rate": round(day_win_rate, 1),
+            "avg_daily_pnl": round(avg_daily_pnl, 2),
+            "best_day": round(best_day, 2),
+            "worst_day": round(worst_day, 2),
             "long_trades": len(longs),
             "long_win_rate": round((long_wins / len(longs) * 100.0) if longs else 0.0, 1),
             "long_net_profit": round(sum(t.net_profit for t in longs), 2),
@@ -342,8 +492,11 @@ def compute_mt5_report(
             "short_win_rate": round((short_wins / len(shorts) * 100.0) if shorts else 0.0, 1),
             "short_net_profit": round(sum(t.net_profit for t in shorts), 2),
         },
+        "zella_score": zella_score,
         "equity_curve": equity_curve,
+        "daily_pnl_series": daily_pnl_series,
         "symbol_stats": symbol_stats,
+        "setup_stats": setup_stats,
         "hourly_stats": hourly_stats,
         "weekday_stats": weekday_stats,
         "bot_breakdown": bot_breakdown,
@@ -358,6 +511,7 @@ def _aggregate_period(items: Sequence[ClosedTradeRecord]) -> dict[str, Any]:
     net = sum(t.net_profit for t in items)
     gross = sum(t.gross_profit for t in items)
     costs = sum(t.commission + t.swap + t.fee for t in items)
+    r_total = sum(float(t.r_multiple or 0.0) for t in items)
     reviewed = sum(1 for t in items if t.reviewed)
     return {
         "trades": total,
@@ -368,6 +522,7 @@ def _aggregate_period(items: Sequence[ClosedTradeRecord]) -> dict[str, Any]:
         "gross_profit": round(gross, 2),
         "costs": round(costs, 2),
         "net_profit": round(net, 2),
+        "r_total": round(r_total, 2),
         "reviewed": reviewed,
     }
 

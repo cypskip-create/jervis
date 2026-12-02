@@ -1,6 +1,7 @@
-"""Strictly read-only MetaTrader 5 telemetry and history reader for the local dashboard.
+"""MetaTrader 5 telemetry, history reader, and explicit manual close bridge for the dashboard.
 
-Never places, modifies, or closes any order. Safe to run alongside active MT5 EAs.
+Telemetry snapshots are strictly read-only. Orders are never placed automatically; a position
+is only closed when the user explicitly confirms closing it via the dashboard UI.
 """
 
 from __future__ import annotations
@@ -348,3 +349,106 @@ class ReadOnlyMT5Reader:
 
             closed_trades.sort(key=lambda t: t.close_time, reverse=True)
             return account, open_positions, closed_trades, ""
+
+    def close_position(self, ticket: int) -> dict[str, Any]:
+        """Explicitly close a single open MT5 position by ticket with filling-mode fallback."""
+        with self._lock:
+            mt5 = self._ensure_connected()
+            if mt5 is None:
+                return {"ok": False, "error": self._last_error or "MT5 terminal is not connected."}
+
+            positions = mt5.positions_get(ticket=ticket)
+            if not positions:
+                return {"ok": False, "error": f"Position #{ticket} is no longer open."}
+
+            pos = positions[0]
+            symbol = str(getattr(pos, "symbol", ""))
+            volume = float(getattr(pos, "volume", 0.0))
+            magic = int(getattr(pos, "magic", 0))
+            pos_type = int(getattr(pos, "type", 0))
+            pos_buy = int(getattr(mt5, "POSITION_TYPE_BUY", 0))
+
+            tick = mt5.symbol_info_tick(symbol)
+            if tick is None:
+                return {"ok": False, "error": f"No live market tick available for {symbol}."}
+
+            is_buy = pos_type == pos_buy
+            close_type = (
+                int(getattr(mt5, "ORDER_TYPE_SELL", 1))
+                if is_buy
+                else int(getattr(mt5, "ORDER_TYPE_BUY", 0))
+            )
+            close_price = float(getattr(tick, "bid", 0.0) if is_buy else getattr(tick, "ask", 0.0))
+            if close_price <= 0.0:
+                return {"ok": False, "error": f"Invalid live quote for {symbol}."}
+
+            sym_info = mt5.symbol_info(symbol)
+            filling_modes = self._filling_candidates(mt5, sym_info)
+            action_deal = int(getattr(mt5, "TRADE_ACTION_DEAL", 1))
+            order_time_gtc = int(getattr(mt5, "ORDER_TIME_GTC", 0))
+            done_codes = {
+                int(getattr(mt5, "TRADE_RETCODE_DONE", 10009)),
+                int(getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)),
+            }
+
+            last_retcode = 0
+            last_comment = ""
+            for fill_mode in filling_modes:
+                req = {
+                    "action": action_deal,
+                    "symbol": symbol,
+                    "volume": volume,
+                    "type": close_type,
+                    "position": ticket,
+                    "price": close_price,
+                    "deviation": 30,
+                    "magic": magic,
+                    "comment": "Jervis Dashboard close",
+                    "type_time": order_time_gtc,
+                    "type_filling": fill_mode,
+                }
+                result = mt5.order_send(req)
+                if result is None:
+                    last_comment = f"order_send returned None ({mt5.last_error()})"
+                    continue
+                last_retcode = int(getattr(result, "retcode", 0))
+                last_comment = str(getattr(result, "comment", "") or "")
+                if last_retcode in done_codes:
+                    return {
+                        "ok": True,
+                        "ticket": ticket,
+                        "symbol": symbol,
+                        "volume": volume,
+                        "direction": "BUY" if is_buy else "SELL",
+                        "close_price": float(getattr(result, "price", close_price) or close_price),
+                        "retcode": last_retcode,
+                        "comment": last_comment,
+                    }
+
+            return {
+                "ok": False,
+                "ticket": ticket,
+                "symbol": symbol,
+                "retcode": last_retcode,
+                "error": (
+                    f"MT5 rejected close ({last_retcode}: {last_comment}). "
+                    "Ensure Algo Trading is enabled in MT5."
+                ),
+            }
+
+    @staticmethod
+    def _filling_candidates(mt5: Any, sym_info: Any) -> list[int]:
+        """Return broker-compatible order filling modes in priority order."""
+        fok = int(getattr(mt5, "ORDER_FILLING_FOK", 0))
+        ioc = int(getattr(mt5, "ORDER_FILLING_IOC", 1))
+        ret = int(getattr(mt5, "ORDER_FILLING_RETURN", 2))
+        mask = int(getattr(sym_info, "filling_mode", 0) or 0) if sym_info is not None else 0
+        candidates: list[int] = []
+        if mask & 1:
+            candidates.append(fok)
+        if mask & 2:
+            candidates.append(ioc)
+        for fallback in (ioc, fok, ret):
+            if fallback not in candidates:
+                candidates.append(fallback)
+        return candidates

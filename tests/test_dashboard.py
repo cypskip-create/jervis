@@ -47,6 +47,22 @@ class _FakeMT5Reader(ReadOnlyMT5Reader):
         )
         return acct, list(self._opens), list(self._trades), ""
 
+    def close_position(self, ticket: int) -> dict[str, object]:
+        for idx, pos in enumerate(self._opens):
+            if pos.ticket == ticket:
+                self._opens.pop(idx)
+                return {
+                    "ok": True,
+                    "ticket": ticket,
+                    "symbol": pos.symbol,
+                    "volume": pos.volume,
+                    "direction": pos.direction,
+                    "close_price": pos.current_price,
+                    "retcode": 10009,
+                    "comment": "Request executed",
+                }
+        return {"ok": False, "error": f"Position #{ticket} is no longer open."}
+
 
 def _sample_trades() -> list[ClosedTradeRecord]:
     return [
@@ -235,16 +251,28 @@ class DashboardTests(unittest.TestCase):
             # Index page loads
             html_res = client.get("/")
             self.assertEqual(html_res.status_code, 200)
-            self.assertIn("Jervis Control Center", html_res.text)
+            self.assertIn("Trading Journal &amp; Control Center", html_res.text)
 
-            # Bot filtering works cleanly
+            # Bot filtering & TradeZella analytics work cleanly
             ov_all = client.get("/api/overview?bot=all").json()
             self.assertEqual(ov_all["report"]["summary"]["total_trades"], 4)
             self.assertEqual(len(ov_all["open_positions"]), 1)
+            self.assertGreater(ov_all["report"]["zella_score"]["score"], 0.0)
+            self.assertGreaterEqual(len(ov_all["report"]["daily_pnl_series"]), 2)
+            self.assertGreaterEqual(len(ov_all["report"]["setup_stats"]), 1)
 
             ov_nq = client.get("/api/overview?bot=nasdaq").json()
             self.assertEqual(ov_nq["report"]["summary"]["total_trades"], 1)
             self.assertEqual(len(ov_nq["open_positions"]), 0)
+
+            # Direct close open position works and removes it from live list
+            close_ok = client.post("/api/positions/625922729/close").json()
+            self.assertTrue(close_ok["ok"])
+            self.assertEqual(close_ok["symbol"], "USDCHFz")
+            close_missing = client.post("/api/positions/999999/close").json()
+            self.assertFalse(close_missing["ok"])
+            ov_after = client.get("/api/overview?bot=all").json()
+            self.assertEqual(len(ov_after["open_positions"]), 0)
 
             # Pair switch toggle persists
             ctrl_res = client.put(
