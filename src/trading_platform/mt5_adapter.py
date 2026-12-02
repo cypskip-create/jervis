@@ -722,3 +722,62 @@ class UniversalMT5Client:
             if net < 0.0:
                 return True
         return False
+
+    def count_entries_since(
+        self,
+        since_utc: datetime,
+        until_utc: datetime,
+        *,
+        broker_symbol: str | None = None,
+        magic_number: int | None = None,
+    ) -> int:
+        """Count DEAL_ENTRY_IN deals since `since_utc` (survives bot restarts)."""
+        terminal = self.terminal
+        offset = timedelta(seconds=self._server_offset_seconds or 0.0)
+        deals = terminal.history_deals_get(since_utc + offset, until_utc + offset)
+        if not deals:
+            return 0
+        deal_in = int(getattr(terminal, "DEAL_ENTRY_IN", 0))
+        count = 0
+        for deal in deals:
+            if int(getattr(deal, "entry", -1)) != deal_in:
+                continue
+            if broker_symbol is not None and str(getattr(deal, "symbol", "")) != broker_symbol:
+                continue
+            if magic_number is not None and int(getattr(deal, "magic", -1)) != magic_number:
+                continue
+            count += 1
+        return count
+
+    def count_losses_since(
+        self,
+        since_utc: datetime,
+        until_utc: datetime,
+        *,
+        broker_symbol: str | None = None,
+        magic_number: int | None = None,
+    ) -> int:
+        """Count net-losing DEAL_ENTRY_OUT deals since `since_utc`."""
+        terminal = self.terminal
+        offset = timedelta(seconds=self._server_offset_seconds or 0.0)
+        deals = terminal.history_deals_get(since_utc + offset, until_utc + offset)
+        if not deals:
+            return 0
+        deal_out = int(getattr(terminal, "DEAL_ENTRY_OUT", 1))
+        losses = 0
+        for deal in deals:
+            if int(getattr(deal, "entry", -1)) != deal_out:
+                continue
+            if broker_symbol is not None and str(getattr(deal, "symbol", "")) != broker_symbol:
+                continue
+            if magic_number is not None and int(getattr(deal, "magic", -1)) != magic_number:
+                continue
+            net = (
+                float(getattr(deal, "profit", 0.0))
+                + float(getattr(deal, "swap", 0.0))
+                + float(getattr(deal, "commission", 0.0))
+                + float(getattr(deal, "fee", 0.0))
+            )
+            if net < 0.0:
+                losses += 1
+        return losses

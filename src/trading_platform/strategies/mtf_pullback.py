@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from math import isfinite
 from uuid import NAMESPACE_URL, uuid5
@@ -185,9 +185,11 @@ class AssetStrategyProfile:
     """Volatility-calibrated execution parameters per instrument group."""
 
     name: str
-    min_adx: float = 20.0
+    min_adx: float = 22.0
     min_sl_atr: float = 1.3
     max_sl_atr: float = 2.6
+    min_sl_pips: float = 8.0
+    min_sl_price: float | None = None
     swing_sl_buffer_atr: float = 0.4
     target_rr: Decimal = Decimal("2.0")
     max_spread_pips: float = 2.5
@@ -198,9 +200,10 @@ class AssetStrategyProfile:
 
 FOREX_MAJOR_PROFILE = AssetStrategyProfile(
     name="forex_major",
-    min_adx=20.0,
+    min_adx=22.0,
     min_sl_atr=1.3,
-    max_sl_atr=2.5,
+    max_sl_atr=3.0,
+    min_sl_pips=8.0,
     swing_sl_buffer_atr=0.40,
     target_rr=Decimal("2.0"),
     max_spread_pips=2.5,
@@ -210,9 +213,10 @@ FOREX_MAJOR_PROFILE = AssetStrategyProfile(
 
 FOREX_JPY_CROSS_PROFILE = AssetStrategyProfile(
     name="forex_jpy_cross",
-    min_adx=20.0,
+    min_adx=22.0,
     min_sl_atr=1.6,
-    max_sl_atr=3.0,
+    max_sl_atr=3.4,
+    min_sl_pips=12.0,
     swing_sl_buffer_atr=0.50,
     target_rr=Decimal("2.0"),
     max_spread_pips=3.5,
@@ -222,9 +226,11 @@ FOREX_JPY_CROSS_PROFILE = AssetStrategyProfile(
 
 GOLD_PROFILE = AssetStrategyProfile(
     name="gold",
-    min_adx=20.0,
+    min_adx=22.0,
     min_sl_atr=1.8,
-    max_sl_atr=3.2,
+    max_sl_atr=3.6,
+    min_sl_pips=20.0,
+    min_sl_price=2.00,
     swing_sl_buffer_atr=0.50,
     target_rr=Decimal("2.2"),
     max_spread_pips=60.0,
@@ -263,7 +269,10 @@ class MTFStrategyConfig:
     h1_fast_ema: int = 50
     h1_slow_ema: int = 200
     h1_adx_period: int = 14
+    h1_atr_period: int = 14
     h1_slope_lookback: int = 3
+    min_h1_ema_sep_atr: float = 0.25
+    max_h1_extension_atr: float = 4.0
     m15_fast_ema: int = 20
     m15_slow_ema: int = 50
     m15_atr_period: int = 14
@@ -275,8 +284,12 @@ class MTFStrategyConfig:
     m5_atr_period: int = 14
     pullback_lookback_bars: int = 4
     pullback_zone_atr: float = 0.35
+    max_ema20_chase_atr: float = 1.25
     max_breakdown_atr: float = 0.50
     max_spike_bar_atr: float = 2.80
+    min_confirm_bar_atr: float = 0.50
+    min_confirm_body_atr: float = 0.30
+    min_pin_wick_atr: float = 0.35
     long_rsi_pullback_max: float = 48.0
     long_rsi_resume_min: float = 42.0
     long_rsi_resume_max: float = 68.0
@@ -285,11 +298,13 @@ class MTFStrategyConfig:
     short_rsi_resume_max: float = 58.0
     swing_lookback_bars: int = 8
     require_m5_ema_alignment: bool = True
+    reject_overextended_sl: bool = True
     min_key_level_room_r: float = 1.0
     key_level_break_atr: float = 0.15
     enable_session_filter: bool = True
-    session_start_hour_utc: int = 7
-    session_end_hour_utc: int = 17
+    use_auto_dst_session: bool = True
+    session_start_hour_utc: int = 6
+    session_end_hour_utc: int = 18
     friday_cutoff_hour_utc: int = 18
     signal_ttl_seconds: int = 120
 
@@ -338,10 +353,17 @@ def detect_entry_confirmation(
     current: Candle,
     previous: Candle,
     direction: Direction,
+    *,
+    atr: float = 0.0,
+    min_range_atr: float = 0.50,
+    min_body_atr: float = 0.30,
+    min_wick_atr: float = 0.35,
 ) -> str | None:
     """Return the confirmation pattern name if the closed M5 candle confirms entry."""
     bar_range = current.high - current.low
     if bar_range <= 1e-12:
+        return None
+    if atr > 0.0 and bar_range < min_range_atr * atr:
         return None
     body = abs(current.close - current.open)
     close_loc = (current.close - current.low) / bar_range
@@ -357,12 +379,17 @@ def detect_entry_confirmation(
             and cur_body_low <= prev_body_low
             and cur_body_high >= prev_body_high
             and close_loc >= 0.60
+            and (atr <= 0.0 or body >= min_body_atr * atr)
         ):
             return "bullish_engulfing"
         # 2. Bullish rejection pin bar (liquidity wick)
         lower_wick = min(current.open, current.close) - current.low
         effective_body = max(body, bar_range * 0.05)
-        if lower_wick >= 1.4 * effective_body and close_loc >= 0.65:
+        if (
+            lower_wick >= 1.4 * effective_body
+            and close_loc >= 0.65
+            and (atr <= 0.0 or lower_wick >= min_wick_atr * atr)
+        ):
             return "bullish_rejection_pin"
         # 3. Bullish displacement / micro-breakout close
         if (
@@ -370,6 +397,7 @@ def detect_entry_confirmation(
             and current.close > previous.high
             and (body / bar_range) >= 0.50
             and close_loc >= 0.70
+            and (atr <= 0.0 or body >= min_body_atr * atr)
         ):
             return "bullish_displacement"
         return None
@@ -382,20 +410,70 @@ def detect_entry_confirmation(
         and cur_body_low <= prev_body_low
         and cur_body_high >= prev_body_high
         and close_loc <= 0.40
+        and (atr <= 0.0 or body >= min_body_atr * atr)
     ):
         return "bearish_engulfing"
     upper_wick = current.high - max(current.open, current.close)
     effective_body = max(body, bar_range * 0.05)
-    if upper_wick >= 1.4 * effective_body and close_loc <= 0.35:
+    if (
+        upper_wick >= 1.4 * effective_body
+        and close_loc <= 0.35
+        and (atr <= 0.0 or upper_wick >= min_wick_atr * atr)
+    ):
         return "bearish_rejection_pin"
     if (
         is_bear_bar
         and current.close < previous.low
         and (body / bar_range) >= 0.50
         and close_loc <= 0.30
+        and (atr <= 0.0 or body >= min_body_atr * atr)
     ):
         return "bearish_displacement"
     return None
+
+
+def _nth_sunday_date(year: int, month: int, n: int) -> date:
+    first = date(year, month, 1)
+    days_to_sunday = (6 - first.weekday()) % 7
+    return first + timedelta(days=days_to_sunday + (n - 1) * 7)
+
+
+def _last_sunday_date(year: int, month: int) -> date:
+    next_month = date(year + 1, 1, 1) if month == 12 else date(year, month + 1, 1)
+    last_day = next_month - timedelta(days=1)
+    days_since_sunday = (last_day.weekday() + 1) % 7
+    return last_day - timedelta(days=days_since_sunday)
+
+
+def is_uk_dst(utc_dt: datetime) -> bool:
+    """Return True if `utc_dt` falls inside UK British Summer Time (BST = UTC+1)."""
+    dt = utc_dt.astimezone(UTC)
+    start_day = _last_sunday_date(dt.year, 3)
+    end_day = _last_sunday_date(dt.year, 10)
+    dst_start = datetime(start_day.year, start_day.month, start_day.day, 1, 0, tzinfo=UTC)
+    dst_end = datetime(end_day.year, end_day.month, end_day.day, 1, 0, tzinfo=UTC)
+    return dst_start <= dt < dst_end
+
+
+def _is_us_dst(utc_dt: datetime) -> bool:
+    dt = utc_dt.astimezone(UTC)
+    start_day = _nth_sunday_date(dt.year, 3, 2)
+    end_day = _nth_sunday_date(dt.year, 11, 1)
+    dst_start = datetime(start_day.year, start_day.month, start_day.day, 7, 0, tzinfo=UTC)
+    dst_end = datetime(end_day.year, end_day.month, end_day.day, 6, 0, tzinfo=UTC)
+    return dst_start <= dt < dst_end
+
+
+def active_session_hours_utc(timestamp: datetime, config: MTFStrategyConfig) -> tuple[int, int]:
+    """Return (start_hour_utc, end_hour_utc) for London/NY session (auto-DST or manual)."""
+    if not config.use_auto_dst_session:
+        return config.session_start_hour_utc, config.session_end_hour_utc
+    utc_dt = timestamp.astimezone(UTC)
+    # 07:00 London local (08:00 Frankfurt open -> ready right at London open)
+    start_utc = 6 if is_uk_dst(utc_dt) else 7
+    # 13:00 New York local (17:00 UTC summer / 18:00 UTC winter)
+    end_utc = 17 if _is_us_dst(utc_dt) else 18
+    return start_utc, end_utc
 
 
 def is_in_active_session(timestamp: datetime, config: MTFStrategyConfig) -> tuple[bool, str]:
@@ -408,8 +486,9 @@ def is_in_active_session(timestamp: datetime, config: MTFStrategyConfig) -> tupl
         return False, "weekend_market_closed"
     if weekday == 4 and utc_dt.hour >= config.friday_cutoff_hour_utc:
         return False, "friday_cutoff_active"
-    if config.session_start_hour_utc <= utc_dt.hour < config.session_end_hour_utc:
-        return True, "active_london_ny_session"
+    start_utc, end_utc = active_session_hours_utc(utc_dt, config)
+    if start_utc <= utc_dt.hour < end_utc:
+        return True, f"active_london_ny_session_{start_utc:02d}_{end_utc:02d}_utc"
     return False, f"outside_active_session_utc_{utc_dt.hour:02d}"
 
 
@@ -441,7 +520,7 @@ class MTFTrendPullbackStrategy:
     """Quantitative H1/M15 -> M5 Trend Pullback & Momentum Resumption engine."""
 
     key = "mtf_trend_pullback"
-    version = "mtf_trend_pullback_v2.0.0"
+    version = "mtf_trend_pullback_v2.1.0"
 
     def __init__(self, config: MTFStrategyConfig | None = None) -> None:
         self.config = config or MTFStrategyConfig()
@@ -456,7 +535,7 @@ class MTFTrendPullbackStrategy:
         cfg = self.config
         profile = profile_override or profile_for_symbol(snapshot.symbol)
 
-        # 1. Session liquidity check
+        # 1. Session liquidity check (auto-DST London/NY window)
         in_session, session_reason = is_in_active_session(snapshot.timestamp, cfg)
         if not in_session:
             return StrategyDecision(
@@ -484,19 +563,21 @@ class MTFTrendPullbackStrategy:
                 },
             )
 
-        # 3. H1 Macro Trend & ADX Strength Filter
+        # 3. H1 Macro Trend, ADX Strength, EMA Separation & Overextension Filter
         h1_closes = [c.close for c in snapshot.h1_candles]
         h1_ema_fast = ema_series(h1_closes, cfg.h1_fast_ema)
         h1_ema_slow = ema_series(h1_closes, cfg.h1_slow_ema)
         h1_adx_series = wilder_adx_series(snapshot.h1_candles, cfg.h1_adx_period)
-        if not h1_adx_series:
-            return StrategyDecision("WARMING_UP", ("H1 ADX unavailable",))
+        h1_atr_series = wilder_atr_series(snapshot.h1_candles, cfg.h1_atr_period)
+        if not h1_adx_series or not h1_atr_series:
+            return StrategyDecision("WARMING_UP", ("H1 ADX/ATR unavailable",))
 
         h1_close = h1_closes[-1]
         h1_fast_now = h1_ema_fast[-1]
         h1_fast_prev = h1_ema_fast[-1 - cfg.h1_slope_lookback]
         h1_slow_now = h1_ema_slow[-1]
         h1_adx = h1_adx_series[-1]
+        h1_atr = h1_atr_series[-1]
 
         direction: Direction | None = None
         if (
@@ -522,6 +603,7 @@ class MTFTrendPullbackStrategy:
             "h1_adx": round(h1_adx.adx, 2),
             "h1_plus_di": round(h1_adx.plus_di, 2),
             "h1_minus_di": round(h1_adx.minus_di, 2),
+            "h1_atr": round(h1_atr, snapshot.digits + 1),
             "h1_bias": direction.value if direction else "neutral",
         }
 
@@ -531,6 +613,20 @@ class MTFTrendPullbackStrategy:
                 reasons=("H1 macro trend or ADX strength filter not aligned",),
                 evidence=evidence,
             )
+
+        if h1_atr > 1e-12:
+            if abs(h1_fast_now - h1_slow_now) < cfg.min_h1_ema_sep_atr * h1_atr:
+                return StrategyDecision(
+                    state="H1_COMPRESSED",
+                    reasons=("H1 EMA(50)/EMA(200) separation too narrow (range crossover guard)",),
+                    evidence=evidence,
+                )
+            if abs(h1_close - h1_fast_now) > cfg.max_h1_extension_atr * h1_atr:
+                return StrategyDecision(
+                    state="H1_OVEREXTENDED",
+                    reasons=("H1 close is overextended from H1 EMA(50) (exhaustion guard)",),
+                    evidence=evidence,
+                )
 
         # 4. M15 Intermediate Alignment & ATR Volatility Regime
         m15_dir = check_m15_trend_direction(
@@ -597,7 +693,7 @@ class MTFTrendPullbackStrategy:
                 evidence=evidence,
             )
 
-        # 6. M5 Alignment, Pullback Value Zone + RSI Exhaustion & Resumption
+        # 6. M5 Alignment, Pullback Value Zone + EMA(20) Reclaim/Anti-Chase + RSI
         fast_now = m5_ema_fast[-1]
         fast_prev = m5_ema_fast[-2]
         slow_now = m5_ema_slow[-1]
@@ -628,7 +724,11 @@ class MTFTrendPullbackStrategy:
                 bar.low <= ema_val + cfg.pullback_zone_atr * m5_atr
                 for bar, ema_val in zip(recent_bars, recent_fast, strict=True)
             )
-            structure_intact = cur_bar.close >= slow_now - cfg.max_breakdown_atr * m5_atr
+            reclaimed_and_near = (
+                cur_bar.close > fast_now
+                and cur_bar.close > slow_now
+                and (cur_bar.close - fast_now) <= cfg.max_ema20_chase_atr * m5_atr
+            )
             rsi_pulled_back = min(recent_rsi) <= cfg.long_rsi_pullback_max
             rsi_resuming = (
                 rsi_now > rsi_prev
@@ -639,17 +739,21 @@ class MTFTrendPullbackStrategy:
                 bar.high >= ema_val - cfg.pullback_zone_atr * m5_atr
                 for bar, ema_val in zip(recent_bars, recent_fast, strict=True)
             )
-            structure_intact = cur_bar.close <= slow_now + cfg.max_breakdown_atr * m5_atr
+            reclaimed_and_near = (
+                cur_bar.close < fast_now
+                and cur_bar.close < slow_now
+                and (fast_now - cur_bar.close) <= cfg.max_ema20_chase_atr * m5_atr
+            )
             rsi_pulled_back = max(recent_rsi) >= cfg.short_rsi_pullback_min
             rsi_resuming = (
                 rsi_now < rsi_prev
                 and cfg.short_rsi_resume_min <= rsi_now <= cfg.short_rsi_resume_max
             )
 
-        if not (touched_value_zone and structure_intact):
+        if not (touched_value_zone and reclaimed_and_near):
             return StrategyDecision(
                 state="WAIT_PULLBACK",
-                reasons=("waiting for M5 pullback into EMA(20) value zone",),
+                reasons=("waiting for M5 value-zone pullback & non-extended EMA(20) reclaim",),
                 evidence=evidence,
             )
         if not (rsi_pulled_back and rsi_resuming):
@@ -659,17 +763,25 @@ class MTFTrendPullbackStrategy:
                 evidence=evidence,
             )
 
-        # 7. M5 Price-Action Candle Confirmation
-        pattern = detect_entry_confirmation(cur_bar, prev_bar, direction)
+        # 7. M5 Price-Action Candle Confirmation (with ATR minimum range/body noise filter)
+        pattern = detect_entry_confirmation(
+            cur_bar,
+            prev_bar,
+            direction,
+            atr=m5_atr,
+            min_range_atr=cfg.min_confirm_bar_atr,
+            min_body_atr=cfg.min_confirm_body_atr,
+            min_wick_atr=cfg.min_pin_wick_atr,
+        )
         if pattern is None:
             return StrategyDecision(
                 state="WAIT_CONFIRMATION",
-                reasons=("waiting for engulfing, pin-bar rejection, or displacement close",),
+                reasons=("waiting for quality engulfing, pin-bar, or displacement close",),
                 evidence=evidence,
             )
         evidence["confirmation_pattern"] = pattern
 
-        # 8. Volatility-Calibrated Hard SL & Hard TP
+        # 8. Volatility-Calibrated Hard SL (reject overextended stops + enforce min SL floor)
         entry_price = snapshot.ask if direction == Direction.BULLISH else snapshot.bid
         swing_window = m5_candles[-cfg.swing_lookback_bars :]
         if direction == Direction.BULLISH:
@@ -681,7 +793,24 @@ class MTFTrendPullbackStrategy:
 
         min_dist = profile.min_sl_atr * m5_atr
         max_dist = profile.max_sl_atr * m5_atr
-        sl_dist = max(min_dist, min(raw_sl_dist, max_dist))
+        sl_floor = (
+            profile.min_sl_price if profile.min_sl_price is not None else profile.min_sl_pips * pip
+        )
+        if cfg.reject_overextended_sl and raw_sl_dist > max_dist:
+            return StrategyDecision(
+                state="OVEREXTENDED_SL",
+                reasons=("structural swing stop exceeds max ATR bound (avoid chasing)",),
+                evidence=evidence,
+            )
+        sl_dist = max(min_dist, sl_floor, raw_sl_dist)
+        if sl_dist > max_dist:
+            if cfg.reject_overextended_sl:
+                return StrategyDecision(
+                    state="LOW_VOLATILITY",
+                    reasons=("M5 ATR too compressed relative to minimum SL floor",),
+                    evidence=evidence,
+                )
+            sl_dist = max_dist
 
         # 8b. Key-Level Room-to-Run Guard (avoid buying directly under PDH or selling into PDL)
         if cfg.min_key_level_room_r > 0:
@@ -760,10 +889,18 @@ class MTFTrendPullbackStrategy:
                 evidence=evidence,
             )
 
+        # Composite setup quality score (matches MQL5 candidate ranking)
+        chase_cap = cfg.max_ema20_chase_atr * m5_atr
+        ema_prox = 1.0 - min(1.0, abs(cur_bar.close - fast_now) / chase_cap)
+        spr_eff = 1.0 - min(1.0, spread_atr_ratio / max(profile.max_spread_atr_ratio, 1e-6))
+        pat_bonus = 8.0 if "engulfing" in pattern else (6.0 if "displacement" in pattern else 4.0)
+        quality_score = min(h1_adx.adx, 50.0) + ema_prox * 20.0 + spr_eff * 15.0 + pat_bonus
+
         evidence["entry"] = str(proposal.entry)
         evidence["stop_loss"] = str(proposal.stop_loss)
         evidence["take_profit"] = str(proposal.take_profit)
         evidence["reward_risk"] = str(round(proposal.reward_risk, 2))
+        evidence["quality_score"] = round(quality_score, 2)
         return StrategyDecision(
             state="PROPOSED",
             reasons=reasons,

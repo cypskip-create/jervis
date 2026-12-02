@@ -66,17 +66,19 @@ class NasdaqBotConfig:
     allow_live: bool = False
     risk_per_trade_fraction: float = 0.005  # 0.5% risk per trade
     max_trades_per_day: int = 2
+    max_losses_per_day: int = 2
     max_daily_loss_fraction: float = 0.015  # 1.5% daily loss stop
     max_weekly_loss_fraction: float = 0.035  # 3.5% weekly loss stop
     max_drawdown_fraction: float = 0.07  # 7% peak-equity drawdown stop
     poll_seconds: float = 3.0
+    max_bar_age_seconds: int = 45
     enable_session_filter: bool = True
     enable_news_guard: bool = True
     news_block_before_minutes: int = 30
     news_exit_before_minutes: int = 15
     news_block_after_minutes: int = 20
     enable_eod_flatten: bool = True
-    post_loss_cooldown_minutes: int = 15
+    post_loss_cooldown_minutes: int = 30
     magic_number: int = 26092903  # Distinct from Forex/Gold bot (26092902)
     terminal_path: str | None = None
     server_filter: str = ""
@@ -167,6 +169,13 @@ class JervisNasdaqBot:
             self._session_date_et = ny_date
             self._trades_today = 0
 
+    def _ny_session_day_start_utc(self, now: datetime) -> datetime:
+        ny_now = to_new_york_time(now)
+        ny_midnight = datetime(
+            ny_now.year, ny_now.month, ny_now.day, 0, 0, tzinfo=ny_now.tzinfo
+        )
+        return ny_midnight.astimezone(UTC)
+
     def _risk_circuit_breakers_ok(self, now: datetime) -> tuple[bool, str]:
         account = self.client.account_status()
         equity = float(account.equity)
@@ -180,17 +189,29 @@ class JervisNasdaqBot:
             if dd >= self.config.max_drawdown_fraction:
                 return False, f"max drawdown reached ({dd * 100:.2f}%)"
 
+        ny_day_start = self._ny_session_day_start_utc(now)
         today_start = datetime.combine(now.astimezone(UTC).date(), datetime_time.min, tzinfo=UTC)
         week_start = today_start - timedelta(days=today_start.weekday())
-        daily_pnl = self.client.closed_pnl_since(today_start, now)
+        daily_pnl = self.client.closed_pnl_since(ny_day_start, now)
         if daily_pnl <= -balance * self.config.max_daily_loss_fraction:
             return False, f"daily loss limit hit ({daily_pnl:.2f})"
         weekly_pnl = self.client.closed_pnl_since(week_start, now)
         if weekly_pnl <= -balance * self.config.max_weekly_loss_fraction:
             return False, f"weekly loss limit hit ({weekly_pnl:.2f})"
+
+        broker_entries_today = self.client.count_entries_since(
+            ny_day_start, now, magic_number=self.config.magic_number
+        )
+        self._trades_today = max(self._trades_today, broker_entries_today)
         if self._trades_today >= self.config.max_trades_per_day:
             cap = self.config.max_trades_per_day
             return False, f"daily trade cap reached ({self._trades_today}/{cap})"
+        if self.config.max_losses_per_day > 0:
+            losses_today = self.client.count_losses_since(
+                ny_day_start, now, magic_number=self.config.magic_number
+            )
+            if losses_today >= self.config.max_losses_per_day:
+                return False, f"daily loss lockout reached ({losses_today} losses)"
         return True, "ok"
 
     def manage_open_positions(self, now: datetime) -> list[str]:
@@ -353,8 +374,27 @@ class JervisNasdaqBot:
             return events
         self._last_m5_bar_seen = latest_bar_time
 
+        if self.config.max_bar_age_seconds > 0:
+            bar_age = (now - (latest_bar_time + timedelta(minutes=5))).total_seconds()
+            if bar_age > self.config.max_bar_age_seconds:
+                LOG.info(
+                    "Skipping stale NASDAQ M5 bar (age=%.0fs > %ds)",
+                    bar_age,
+                    self.config.max_bar_age_seconds,
+                )
+                return events
+
         h1_bars = self.client.get_bars(self.broker_symbol, "H1", limit=260)
         m15_bars = self.client.get_bars(self.broker_symbol, "M15", limit=120)
+        pdh: float | None = None
+        pdl: float | None = None
+        try:
+            d1_bars = self.client.get_bars(self.broker_symbol, "D1", limit=2)
+            if d1_bars:
+                pdh = d1_bars[-1].candle.high
+                pdl = d1_bars[-1].candle.low
+        except Exception:
+            pass
         quote = self.client.get_live_quote(self.broker_symbol)
         info = self.client.terminal.symbol_info(self.broker_symbol)
         digits = int(getattr(info, "digits", 2)) if info is not None else 2
@@ -368,6 +408,8 @@ class JervisNasdaqBot:
             m15_bars=m15_bars,
             m5_bars=m5_bars,
             digits=digits,
+            prev_day_high=pdh,
+            prev_day_low=pdl,
         )
         decision = self.strategy.analyze(snapshot)
         LOG.info(
@@ -380,6 +422,13 @@ class JervisNasdaqBot:
             decision.reasons,
         )
         if decision.proposal is None:
+            return events
+
+        # Re-check open positions right before sending order to guard against duplicates
+        if self.client.get_managed_positions(
+            canonical_by_broker={self.broker_symbol: self.config.canonical_symbol},
+            only_own_magic=True,
+        ):
             return events
 
         proposal = decision.proposal

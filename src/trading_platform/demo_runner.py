@@ -75,11 +75,13 @@ class BotConfig:
     allow_live: bool = False
     risk_per_trade_fraction: float = 0.005  # 0.5% risk per trade
     max_open_positions: int = 2
-    max_positions_per_currency: int = 2
+    max_positions_per_currency: int = 1
+    max_losses_per_symbol_per_day: int = 1
     max_daily_loss_fraction: float = 0.02  # 2% daily loss stop
     max_weekly_loss_fraction: float = 0.04  # 4% weekly loss stop
     max_drawdown_fraction: float = 0.08  # 8% peak-equity drawdown stop
     poll_seconds: float = 5.0
+    max_bar_age_seconds: int = 45
     enable_session_filter: bool = True
     enable_news_guard: bool = True
     news_block_before_minutes: int = 30
@@ -87,7 +89,7 @@ class BotConfig:
     news_block_after_minutes: int = 20
     enable_partial_close: bool = True
     enable_friday_close: bool = True
-    post_loss_cooldown_minutes: int = 15
+    post_loss_cooldown_minutes: int = 30
     magic_number: int = 26092902
     terminal_path: str | None = None
     server_filter: str = ""
@@ -322,17 +324,10 @@ class JervisForexGoldBot:
     def scan_for_entries(self, now: datetime) -> list[str]:
         """Scan all discovered symbols on newly completed M5 bars and route approved setups."""
         events: list[str] = []
-        open_positions = self.client.get_managed_positions(
-            canonical_by_broker=self._canonical_by_broker,
-            only_own_magic=False,
-        )
-        open_symbols = {pos.canonical_symbol for pos in open_positions}
-        currency_counts: dict[str, int] = {}
-        for pos in open_positions:
-            for ccy in symbol_currencies(pos.canonical_symbol):
-                currency_counts[ccy] = currency_counts.get(ccy, 0) + 1
-
         candidates = []
+        today_start_utc = datetime.combine(
+            now.astimezone(UTC).date(), datetime_time.min, tzinfo=UTC
+        )
         for canonical, broker_sym in sorted(self._broker_by_canonical.items()):
             try:
                 news_dec = self.news_guard.evaluate(canonical, now)
@@ -344,6 +339,12 @@ class JervisForexGoldBot:
                     cooldown_minutes=self.config.post_loss_cooldown_minutes,
                 ):
                     continue
+                if self.config.max_losses_per_symbol_per_day > 0:
+                    losses_today = self.client.count_losses_since(
+                        today_start_utc, now, broker_symbol=broker_sym
+                    )
+                    if losses_today >= self.config.max_losses_per_symbol_per_day:
+                        continue
 
                 m5_bars = self.client.get_bars(broker_sym, "M5", limit=120)
                 if len(m5_bars) < 60:
@@ -352,6 +353,17 @@ class JervisForexGoldBot:
                 if self._last_m5_bar_seen.get(canonical) == latest_bar_time:
                     continue
                 self._last_m5_bar_seen[canonical] = latest_bar_time
+
+                if self.config.max_bar_age_seconds > 0:
+                    bar_age = (now - (latest_bar_time + timedelta(minutes=5))).total_seconds()
+                    if bar_age > self.config.max_bar_age_seconds:
+                        LOG.info(
+                            "Skipping stale M5 bar for %s (age=%.0fs > %ds)",
+                            canonical,
+                            bar_age,
+                            self.config.max_bar_age_seconds,
+                        )
+                        continue
 
                 h1_bars = self.client.get_bars(broker_sym, "H1", limit=260)
                 m15_bars = self.client.get_bars(broker_sym, "M15", limit=120)
@@ -384,26 +396,29 @@ class JervisForexGoldBot:
                 )
                 decision = self.strategy.analyze(snapshot)
                 LOG.info(
-                    "M5 %s (%s) state=%s h1_bias=%s adx=%s reasons=%s",
+                    "M5 %s (%s) state=%s h1_bias=%s adx=%s score=%s reasons=%s",
                     canonical,
                     broker_sym,
                     decision.state,
                     decision.evidence.get("h1_bias", "-"),
                     decision.evidence.get("h1_adx", "-"),
+                    decision.evidence.get("quality_score", "-"),
                     decision.reasons,
                 )
                 if decision.proposal is not None:
-                    adx_raw = decision.evidence.get("h1_adx", 0.0)
-                    adx_val = float(adx_raw) if isinstance(adx_raw, int | float | str) else 0.0
-                    candidates.append((decision.proposal, broker_sym, adx_val))
+                    score_raw = decision.evidence.get("quality_score", 0.0)
+                    score_val = (
+                        float(score_raw) if isinstance(score_raw, int | float | str) else 0.0
+                    )
+                    candidates.append((decision.proposal, broker_sym, score_val))
             except Exception as exc:
                 LOG.warning("Scan failed for %s (%s): %s", canonical, broker_sym, exc)
 
         if not candidates:
             return events
 
-        # Prioritize strongest trending setup (highest ADX * R:R)
-        candidates.sort(key=lambda item: (float(item[0].reward_risk), item[2]), reverse=True)
+        # Prioritize highest composite setup quality score (matches MQL5 ranked scan)
+        candidates.sort(key=lambda item: item[2], reverse=True)
 
         risk_ok, risk_reason = self._risk_circuit_breakers_ok(now)
         if not risk_ok:
@@ -413,17 +428,23 @@ class JervisForexGoldBot:
             return events
 
         account = self.client.account_status()
-        current_open_count = len(open_positions)
 
         for proposal, broker_sym, _ in candidates:
-            if current_open_count >= self.config.max_open_positions:
+            # Re-check live broker positions right before routing to prevent duplicates
+            live_positions = self.client.get_managed_positions(
+                canonical_by_broker=self._canonical_by_broker,
+                only_own_magic=False,
+            )
+            if len(live_positions) >= self.config.max_open_positions:
                 break
-            if proposal.symbol in open_symbols:
+            if any(p.broker_symbol == broker_sym for p in live_positions):
                 continue
+            live_ccys: dict[str, int] = {}
+            for pos in live_positions:
+                for ccy in symbol_currencies(pos.canonical_symbol):
+                    live_ccys[ccy] = live_ccys.get(ccy, 0) + 1
             ccys = symbol_currencies(proposal.symbol)
-            if any(
-                currency_counts.get(c, 0) >= self.config.max_positions_per_currency for c in ccys
-            ):
+            if any(live_ccys.get(c, 0) >= self.config.max_positions_per_currency for c in ccys):
                 LOG.info(
                     "Skipping %s: per-currency exposure cap reached (%s)",
                     proposal.symbol,
@@ -473,10 +494,6 @@ class JervisForexGoldBot:
                 ticket = int(getattr(res, "order", 0) or getattr(res, "deal", 0))
                 if ticket > 0:
                     self.trade_manager.register_position(ticket, abs(entry_f - sl_f))
-                current_open_count += 1
-                open_symbols.add(proposal.symbol)
-                for c in ccys:
-                    currency_counts[c] = currency_counts.get(c, 0) + 1
                 msg = (
                     f"OPENED {proposal.direction.value.upper()} {proposal.symbol} ({broker_sym}) "
                     f"ticket={ticket} vol={volume:.2f} entry={entry_f} SL={sl_f} TP={tp_f} "

@@ -58,10 +58,12 @@ def _make_bars(
 def _trend_candles(count: int, start: float, step: float, bar_size: float) -> list[Candle]:
     bars: list[Candle] = []
     p = start
-    for _ in range(count):
+    wave = (1.5, 1.1, -0.7, 1.2, -0.6, 0.9)
+    for idx in range(count):
+        delta = step * wave[idx % len(wave)]
         o = p
-        c = p + step
-        bars.append(Candle(o, max(o, c) + bar_size * 0.4, min(o, c) - bar_size * 0.4, c))
+        c = p + delta
+        bars.append(Candle(o, max(o, c) + bar_size * 0.75, min(o, c) - bar_size * 0.75, c))
         p = c
     return bars
 
@@ -115,16 +117,15 @@ class NasdaqStrategyAndBotTests(unittest.TestCase):
 
         # Build 60 pre-market M5 bars ending at 13:25 UTC, then NY open bars 13:30..14:00 UTC
         pre_candles = _trend_candles(60, start=19400.0, step=1.0, bar_size=12.0)
-        # 15m Opening Range bars (09:30, 09:35, 09:40 ET): ORL=19485, ORH=19515 (height=30)
+        # 10m Opening Range bars (09:30, 09:35 ET): ORL=19485, ORH=19515 (height=30)
         ny_bars = [
             Candle(19495.0, 19510.0, 19485.0, 19502.0),  # 09:30 ET
             Candle(19502.0, 19515.0, 19492.0, 19508.0),  # 09:35 ET
-            Candle(19508.0, 19512.0, 19496.0, 19505.0),  # 09:40 ET
-            # 09:45 ET: Clean breakout close above ORH (19515) & VWAP
-            Candle(19506.0, 19528.0, 19504.0, 19524.0),
-            # 09:50 ET: Pullback bar testing ORH
+            # 09:40 ET: Clean breakout close above ORH (19515) & VWAP
+            Candle(19508.0, 19528.0, 19504.0, 19524.0),
+            # 09:45 ET: Pullback bar testing ORH
             Candle(19524.0, 19525.0, 19514.0, 19517.0),
-            # 09:55 ET: Bullish engulfing retest off ORH closing cleanly above ORH & VWAP
+            # 09:50 ET: Bullish engulfing retest off ORH closing cleanly above ORH & VWAP
             Candle(19516.5, 19532.0, 19514.5, 19530.0),
         ]
         m5_all = pre_candles + ny_bars
@@ -137,14 +138,14 @@ class NasdaqStrategyAndBotTests(unittest.TestCase):
             now_utc - timedelta(minutes=15 * len(m15_candles)), 15, m15_candles, timeframe="M15"
         )
 
-        # Verify OR and VWAP computations
+        # Verify 10m OR and VWAP computations
         ny_date = to_new_york_time(now_utc).date()
-        or_obj = compute_opening_range(m5_bars, session_date_et=ny_date)
+        or_obj = compute_opening_range(m5_bars, session_date_et=ny_date, or_minutes=10)
         assert or_obj is not None
         self.assertEqual(or_obj.high, 19515.0)
         self.assertEqual(or_obj.low, 19485.0)
         vwap_pts = compute_session_vwap(m5_bars, session_date_et=ny_date)
-        self.assertEqual(len(vwap_pts), 6)
+        self.assertEqual(len(vwap_pts), 5)
 
         snap = NasdaqMarketSnapshot(
             symbol="NAS100",
@@ -162,6 +163,21 @@ class NasdaqStrategyAndBotTests(unittest.TestCase):
         self.assertEqual(decision.proposal.direction, Direction.BULLISH)
         self.assertIn("orb_vwap_retest", decision.proposal.setup_id)
         self.assertGreaterEqual(decision.proposal.reward_risk, Decimal("2.15"))
+
+        # Verify PDH guard blocks buying directly into Prior Day High resistance
+        pdh_blocked = NasdaqMarketSnapshot(
+            symbol="NAS100",
+            timestamp=now_utc,
+            bid=19530.0,
+            ask=19531.5,
+            h1_bars=h1_bars,
+            m15_bars=m15_bars,
+            m5_bars=m5_bars,
+            digits=2,
+            prev_day_high=19540.0,  # Only 8.5 pts room < 1R SL (>=30 pts)
+            prev_day_low=19200.0,
+        )
+        self.assertEqual(NasdaqORBVWAPStrategy().analyze(pdh_blocked).state, "KEY_LEVEL_BLOCKED")
 
     def test_session_filter_blocks_premarket_and_post_cutoff(self) -> None:
         h1_bars = _make_bars(
@@ -182,17 +198,41 @@ class NasdaqStrategyAndBotTests(unittest.TestCase):
             _trend_candles(60, 19450.0, 0.5, 8.0),
             timeframe="M5",
         )
-        # 08:30 ET (12:30 UTC) -> WAIT_NY_OPEN
-        pre = NasdaqMarketSnapshot(
+        # 08:00 ET (12:00 UTC) -> WAIT_NY_OPEN (before 08:30 ET futures open)
+        early = NasdaqMarketSnapshot(
             symbol="NAS100",
-            timestamp=datetime(2026, 6, 10, 12, 30, tzinfo=UTC),
+            timestamp=datetime(2026, 6, 10, 12, 0, tzinfo=UTC),
             bid=19500.0,
             ask=19501.0,
             h1_bars=h1_bars,
             m15_bars=m15_bars,
             m5_bars=m5_bars,
         )
-        self.assertEqual(NasdaqORBVWAPStrategy().analyze(pre).state, "WAIT_NY_OPEN")
+        self.assertEqual(NasdaqORBVWAPStrategy().analyze(early).state, "WAIT_NY_OPEN")
+
+        # 08:35 ET (12:35 UTC) -> Active NY Pre-Market Futures scan (NOT blocked!)
+        premarket = NasdaqMarketSnapshot(
+            symbol="NAS100",
+            timestamp=datetime(2026, 6, 10, 12, 35, tzinfo=UTC),
+            bid=19500.0,
+            ask=19501.0,
+            h1_bars=h1_bars,
+            m15_bars=m15_bars,
+            m5_bars=m5_bars,
+        )
+        self.assertEqual(NasdaqORBVWAPStrategy().analyze(premarket).state, "SCANNING")
+
+        # 09:25 ET (13:25 UTC) -> Paused before 09:30 ET cash open bell whip
+        pre_bell = NasdaqMarketSnapshot(
+            symbol="NAS100",
+            timestamp=datetime(2026, 6, 10, 13, 25, tzinfo=UTC),
+            bid=19500.0,
+            ask=19501.0,
+            h1_bars=h1_bars,
+            m15_bars=m15_bars,
+            m5_bars=m5_bars,
+        )
+        self.assertEqual(NasdaqORBVWAPStrategy().analyze(pre_bell).state, "WAIT_NY_OPEN")
 
         # 15:10 ET (19:10 UTC) -> SESSION_BLOCKED
         late = NasdaqMarketSnapshot(

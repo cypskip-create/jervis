@@ -1,16 +1,18 @@
 //+------------------------------------------------------------------+
-//| Jervis Dedicated NASDAQ-100 EA (Broker-Agnostic v2.00)           |
+//| Jervis Dedicated NASDAQ-100 EA (Broker-Agnostic v2.10)           |
 //| Works with ANY MT5 broker (auto-discovers NAS100/USTEC/US100/etc)|
-//| Strategy: DST-Aware NY Cash Session Dual-Engine (H1/M15 -> M5)   |
-//|   Engine A (09:45-12:00 ET): 15m ORB + Session VWAP + Retest     |
-//|   Engine B (10:15-15:00 ET): H1/M15 Trend + VWAP/EMA20 Pullback  |
+//| Strategy: DST-Aware NY Session Triple-Engine (H1/M15 -> M5)      |
+//|   Engine 0 (08:30-09:20 ET): NY Pre-Market Futures Trend Pullback|
+//|   Engine A (09:40-12:00 ET): 10m ORB + Session VWAP + Retest     |
+//|   Engine B (09:45-15:00 ET): H1/M15 Trend + VWAP/EMA20 Pullback  |
+//|   + PDH/PDL Guard + Cross-Chart Mutex + Fresh-Bar Guard          |
 //| Lifecycle: Hard SL/TP + Failed-ORB Time Stop + +1R Partial/BE +  |
 //|   ATR/EMA9 Runner Trail + USD High-Impact News Exit + 15:50 EOD  |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "2.00"
+#property version   "2.10"
 #property strict
-#property description "Dedicated broker-agnostic MT5 NASDAQ-100 (NAS100/US100/USTEC) EA with ORB+VWAP, news exit, and EOD flatten."
+#property description "Dedicated broker-agnostic MT5 NASDAQ-100 (NAS100/US100/USTEC) EA with NY Pre-Market + ORB + VWAP, PDH/PDL guard, cross-chart mutex, news exit & EOD flatten."
 
 #include <Trade\Trade.mqh>
 
@@ -23,24 +25,30 @@ input string InpServerFilter          = "";       // Optional broker server subs
 input int    InpScanSeconds           = 2;        // Management & scan interval (seconds)
 input ulong  InpMagic                 = 26092903; // Unique Magic Number (distinct from Forex/Gold EA)
 input int    InpMaxSlippagePoints     = 50;       // Max order deviation in broker points
+input int    InpMaxBarAgeSeconds      = 45;       // Max seconds into new M5 bar allowed for fresh entry (0 = off)
+input int    InpTesterGmtOffsetHours  = 0;        // Strategy Tester only: broker server GMT offset (hours)
 
 //--- 2. Risk & Session Guardrails
 input group "=== 2. Risk & Daily Limits ==="
 input double InpRiskPercent           = 0.50;     // Risk per trade (% of equity, e.g. 0.50 = 0.5%)
 input int    InpMaxTradesPerDay       = 2;        // Max NASDAQ trades per NY session
+input int    InpMaxLossesPerDay       = 2;        // Daily losing-trade lockout per NY session (0 = off)
 input double InpMaxDailyLossPercent   = 1.5;      // Daily realized loss stop (% of balance)
 input double InpMaxWeeklyLossPercent  = 3.5;      // Weekly realized loss stop (% of balance)
 input double InpMaxDrawdownPercent    = 7.0;      // Peak equity drawdown stop (%)
 
-//--- 3. NASDAQ Strategy Parameters (NY Cash Session)
-input group "=== 3. NASDAQ Dual-Engine Settings ==="
-input int    InpORMinutes             = 15;       // Opening Range duration from 09:30 ET (minutes)
-input double InpMinORM15AtrRatio      = 0.35;     // Min OR height / M15 ATR(14)
-input double InpMaxORM15AtrRatio      = 2.20;     // Max OR height / M15 ATR(14) (avoids wild whipsaw opens)
-input double InpMinH1ADX              = 20.0;     // Min H1 ADX(14) for VWAP Pullback engine
+//--- 3. NASDAQ Strategy Parameters (NY Pre-Market & Cash Session)
+input group "=== 3. NASDAQ Triple-Engine Settings ==="
+input bool   InpEnablePreMarketNY     = true;     // Enable Engine 0: 08:30-09:20 ET NY Futures Trend Pullback
+input int    InpORMinutes             = 10;       // Opening Range duration from 09:30 ET (minutes; 10m = faster open catch)
+input double InpMinORM15AtrRatio      = 0.30;     // Min OR height / M15 ATR(14)
+input double InpMaxORM15AtrRatio      = 2.60;     // Max OR height / M15 ATR(14) (avoids wild whipsaw opens)
+input double InpMinH1ADX              = 22.0;     // Min H1 ADX(14) for trend pullback engines
 input double InpMaxSpreadIndexPts     = 4.0;      // Max spread in index points (e.g. 4.00 on NAS100)
+input double InpMinSLIndexPts         = 30.0;     // Min SL floor in index points (avoids tight-stop noise & fee drag)
 input double InpTargetRR              = 2.2;      // Hard Take Profit R:R target
-input bool   InpEnableSessionFilter   = true;     // Trade NY Cash Session only (09:45-15:00 ET)
+input bool   InpEnableKeyLevelGuard   = true;     // Require >= 1.0R room before Prior Day High/Low (PDH/PDL)
+input bool   InpEnableSessionFilter   = true;     // Trade NY Session only (08:30-15:00 ET with 09:20-09:30 bell pause)
 
 //--- 4. Active Trade Management (Entry to Close)
 input group "=== 4. Active Trade Lifecycle Manager ==="
@@ -52,7 +60,7 @@ input double InpTrailAtrMult          = 1.25;     // Dynamic ATR trailing multip
 input bool   InpEnableEMA9RunnerTrail = true;     // Tighten runner behind M5 EMA(9) at +1.5R+
 input bool   InpEnableFailedOrbStop   = true;     // Exit failed breakouts after 20m back across VWAP/OR
 input bool   InpExitOnM15Flip         = true;     // Exit early (< +0.8R) if M15 trend reverses cleanly
-input int    InpPostLossCooldownMin   = 15;       // Cooldown minutes after a losing NASDAQ close
+input int    InpPostLossCooldownMin   = 30;       // Cooldown minutes after a losing NASDAQ close
 input bool   InpEnableEODFlatten      = true;     // Mandatory flatten at 15:50 ET (no overnight gap risk)
 
 //--- 5. USD High-Impact News & Flash-Shock Protection
@@ -73,7 +81,9 @@ struct UsdNewsEvent
 CTrade       g_trade;
 string       g_symbol              = "";
 int          g_h1_ema50            = INVALID_HANDLE;
+int          g_h1_ema200           = INVALID_HANDLE;
 int          g_h1_adx              = INVALID_HANDLE;
+int          g_h1_atr              = INVALID_HANDLE;
 int          g_m15_ema20           = INVALID_HANDLE;
 int          g_m15_ema50           = INVALID_HANDLE;
 int          g_m15_atr             = INVALID_HANDLE;
@@ -90,6 +100,9 @@ UsdNewsEvent g_usd_news[];
 string       g_news_banner         = "OK";
 string       g_status              = "initializing";
 string       g_peak_key            = "";
+string       g_exec_mutex_key      = "";
+string       g_instance_hb_key     = "";
+bool         g_multi_chart_warn    = false;
 int          g_session_day_key     = 0;
 int          g_trades_today        = 0;
 
@@ -211,6 +224,13 @@ bool IsUSEasternDST(const datetime gmt_ts)
    return (gmt_ts >= s_ts && gmt_ts < e_ts);
   }
 
+datetime CurrentUTC()
+  {
+   if(MQLInfoInteger(MQL_TESTER))
+      return TimeTradeServer() - InpTesterGmtOffsetHours * 3600;
+   return TimeGMT();
+  }
+
 datetime GmtToNewYork(const datetime gmt_ts)
   {
    int offset_sec = IsUSEasternDST(gmt_ts) ? (-4 * 3600) : (-5 * 3600);
@@ -219,6 +239,8 @@ datetime GmtToNewYork(const datetime gmt_ts)
 
 int ServerToGmtOffsetSeconds()
   {
+   if(MQLInfoInteger(MQL_TESTER))
+      return InpTesterGmtOffsetHours * 3600;
    long diff = (long)(TimeTradeServer() - TimeGMT());
    // Round to nearest 15 minutes (900 seconds)
    long rounded = (long)MathRound((double)diff / 900.0) * 900;
@@ -236,6 +258,48 @@ int NyDateKey(const datetime ny_ts)
    MqlDateTime tm;
    TimeToStruct(ny_ts, tm);
    return tm.year * 10000 + tm.mon * 100 + tm.day;
+  }
+
+// Convert NY midnight (00:00 ET of current NY date) back to broker server time
+datetime StartOfNyDayServerTime(const datetime ny_now)
+  {
+   MqlDateTime tm;
+   TimeToStruct(ny_now, tm);
+   tm.hour = 0; tm.min = 0; tm.sec = 0;
+   datetime ny_midnight = StructToTime(tm);
+   datetime now_utc = CurrentUTC();
+   int ny_offset_sec = IsUSEasternDST(now_utc) ? (-4 * 3600) : (-5 * 3600);
+   datetime gmt_at_ny_midnight = ny_midnight - ny_offset_sec;
+   return gmt_at_ny_midnight + ServerToGmtOffsetSeconds();
+  }
+
+//+------------------------------------------------------------------+
+//| Cross-chart atomic mutex (GlobalVariableTemp + SetOnCondition)   |
+//+------------------------------------------------------------------+
+bool AcquireExecutionMutex(const string mutex_name, const uint timeout_ms = 500)
+  {
+   if(MQLInfoInteger(MQL_TESTER))
+      return true;
+   uint start_ms = GetTickCount();
+   if(!GlobalVariableCheck(mutex_name))
+     {
+      GlobalVariableTemp(mutex_name);
+      GlobalVariableSet(mutex_name, 0.0);
+     }
+   while((uint)(GetTickCount() - start_ms) < timeout_ms)
+     {
+      if(GlobalVariableSetOnCondition(mutex_name, 1.0, 0.0))
+         return true;
+      Sleep(10);
+     }
+   return false;
+  }
+
+void ReleaseExecutionMutex(const string mutex_name)
+  {
+   if(MQLInfoInteger(MQL_TESTER))
+      return;
+   GlobalVariableSetOnCondition(mutex_name, 0.0, 1.0);
   }
 
 //+------------------------------------------------------------------+
@@ -328,7 +392,9 @@ int OnInit()
      }
 
    g_h1_ema50  = iMA(g_symbol, PERIOD_H1, 50, 0, MODE_EMA, PRICE_CLOSE);
+   g_h1_ema200 = iMA(g_symbol, PERIOD_H1, 200, 0, MODE_EMA, PRICE_CLOSE);
    g_h1_adx    = iADX(g_symbol, PERIOD_H1, 14);
+   g_h1_atr    = iATR(g_symbol, PERIOD_H1, 14);
    g_m15_ema20 = iMA(g_symbol, PERIOD_M15, 20, 0, MODE_EMA, PRICE_CLOSE);
    g_m15_ema50 = iMA(g_symbol, PERIOD_M15, 50, 0, MODE_EMA, PRICE_CLOSE);
    g_m15_atr   = iATR(g_symbol, PERIOD_M15, 14);
@@ -338,7 +404,8 @@ int OnInit()
    g_m5_rsi    = iRSI(g_symbol, PERIOD_M5, 14, PRICE_CLOSE);
    g_m5_atr    = iATR(g_symbol, PERIOD_M5, 14);
 
-   if(g_h1_ema50 == INVALID_HANDLE || g_h1_adx == INVALID_HANDLE ||
+   if(g_h1_ema50 == INVALID_HANDLE || g_h1_ema200 == INVALID_HANDLE ||
+      g_h1_adx == INVALID_HANDLE || g_h1_atr == INVALID_HANDLE ||
       g_m15_ema20 == INVALID_HANDLE || g_m15_ema50 == INVALID_HANDLE || g_m15_atr == INVALID_HANDLE ||
       g_m5_ema9 == INVALID_HANDLE || g_m5_ema20 == INVALID_HANDLE || g_m5_ema50 == INVALID_HANDLE ||
       g_m5_rsi == INVALID_HANDLE || g_m5_atr == INVALID_HANDLE)
@@ -347,22 +414,46 @@ int OnInit()
       return INIT_FAILED;
      }
 
+   // Seed last_m5_bar on startup so attaching mid-bar never fires a stale entry
+   g_last_m5_bar = iTime(g_symbol, PERIOD_M5, 1);
+
    g_trade.SetExpertMagicNumber(InpMagic);
    g_trade.SetDeviationInPoints(InpMaxSlippagePoints);
    g_trade.SetAsyncMode(false);
 
-   g_peak_key = StringFormat("JERVIS_NQ_PEAK_%I64d", AccountInfoInteger(ACCOUNT_LOGIN));
+   long login_id     = AccountInfoInteger(ACCOUNT_LOGIN);
+   g_peak_key        = StringFormat("JERVIS_NQ_PEAK_%I64d", login_id);
+   g_exec_mutex_key  = StringFormat("JERVIS_NQ_MUTEX_%I64d_%I64u", login_id, InpMagic);
+   g_instance_hb_key = StringFormat("JERVIS_NQ_OWNER_%I64d_%I64u", login_id, InpMagic);
+
    double eq = AccountInfoDouble(ACCOUNT_EQUITY);
    if(!GlobalVariableCheck(g_peak_key) && eq > 0.0)
       GlobalVariableSet(g_peak_key, eq);
 
-   g_session_day_key = NyDateKey(GmtToNewYork(TimeGMT()));
-   g_trades_today = CountTodayNasdaqTrades();
+   g_multi_chart_warn = false;
+   if(!MQLInfoInteger(MQL_TESTER))
+     {
+      double existing_chart = GlobalVariableCheck(g_instance_hb_key) ? GlobalVariableGet(g_instance_hb_key) : 0.0;
+      if(existing_chart > 0.0 && (long)existing_chart != ChartID())
+        {
+         g_multi_chart_warn = true;
+         PrintFormat("Jervis NASDAQ WARNING: EA already attached on chart %I64d! Keep on ONE chart only (mutex active).", (long)existing_chart);
+        }
+      else
+        {
+         GlobalVariableTemp(g_instance_hb_key);
+         GlobalVariableSet(g_instance_hb_key, (double)ChartID());
+        }
+     }
+
+   datetime ny_now = GmtToNewYork(CurrentUTC());
+   g_session_day_key = NyDateKey(ny_now);
+   g_trades_today = CountTodayNasdaqTrades(ny_now);
    RefreshUsdCalendar();
    EventSetTimer(InpScanSeconds);
 
    g_status = "ready (" + g_symbol + ")";
-   PrintFormat("Jervis NASDAQ EA v2.00 initialized on %s | Symbol: %s | Magic: %I64u",
+   PrintFormat("Jervis NASDAQ EA v2.10 initialized on %s | Symbol: %s | Magic: %I64u",
                AccountInfoString(ACCOUNT_SERVER), g_symbol, InpMagic);
    return INIT_SUCCEEDED;
   }
@@ -370,8 +461,15 @@ int OnInit()
 void OnDeinit(const int reason)
   {
    EventKillTimer();
+   if(!MQLInfoInteger(MQL_TESTER) && g_instance_hb_key != "" && GlobalVariableCheck(g_instance_hb_key))
+     {
+      if((long)GlobalVariableGet(g_instance_hb_key) == ChartID())
+         GlobalVariableDel(g_instance_hb_key);
+     }
    if(g_h1_ema50  != INVALID_HANDLE) IndicatorRelease(g_h1_ema50);
+   if(g_h1_ema200 != INVALID_HANDLE) IndicatorRelease(g_h1_ema200);
    if(g_h1_adx    != INVALID_HANDLE) IndicatorRelease(g_h1_adx);
+   if(g_h1_atr    != INVALID_HANDLE) IndicatorRelease(g_h1_atr);
    if(g_m15_ema20 != INVALID_HANDLE) IndicatorRelease(g_m15_ema20);
    if(g_m15_ema50 != INVALID_HANDLE) IndicatorRelease(g_m15_ema50);
    if(g_m15_atr   != INVALID_HANDLE) IndicatorRelease(g_m15_atr);
@@ -391,7 +489,7 @@ void OnTimer()
    string auth_reason = "";
    if(!AccountAndTerminalAllowed(auth_reason))
      {
-      Comment("JERVIS NASDAQ-100 EA v2.00\nBLOCKED: " + auth_reason);
+      Comment("JERVIS NASDAQ-100 EA v2.10\nBLOCKED: " + auth_reason);
       return;
      }
 
@@ -399,7 +497,7 @@ void OnTimer()
    if(eq > GlobalVariableGet(g_peak_key))
       GlobalVariableSet(g_peak_key, eq);
 
-   datetime ny_now = GmtToNewYork(TimeGMT());
+   datetime ny_now = GmtToNewYork(CurrentUTC());
    int cur_day = NyDateKey(ny_now);
    if(cur_day != g_session_day_key)
      {
@@ -803,20 +901,39 @@ void ManageOpenNasdaqPositions(const datetime ny_now)
   }
 
 //+------------------------------------------------------------------+
-//| Scan Completed M5 Bar: Engine A (ORB+VWAP) & Engine B (VWAP PB)  |
+//| Scan Completed M5 Bar:                                           |
+//|   Engine 0 (08:30-09:20 ET): NY Pre-Market Futures Trend Pullback|
+//|   Engine A (09:40-12:00 ET): 10m ORB + Session VWAP + Retest     |
+//|   Engine B (09:45-15:00 ET): NY Cash VWAP + EMA(20) Pullback     |
 //+------------------------------------------------------------------+
 void ScanNasdaqEntry(const datetime ny_now)
   {
    MqlDateTime nytm;
    TimeToStruct(ny_now, nytm);
    int ny_mins = nytm.hour * 60 + nytm.min;
+   bool in_premarket = false;
 
    if(InpEnableSessionFilter)
      {
       if(nytm.day_of_week == 0 || nytm.day_of_week == 6) { g_status = "weekend closed"; return; }
-      if(ny_mins < 9 * 60 + 30) { g_status = "waiting 09:30 ET NY open"; return; }
-      if(ny_mins < 9 * 60 + 30 + InpORMinutes) { g_status = "building 15m NY Opening Range"; return; }
+      int earliest_min = InpEnablePreMarketNY ? (8 * 60 + 30) : (9 * 60 + 30);
+      if(ny_mins < earliest_min)
+        {
+         g_status = InpEnablePreMarketNY ? "waiting 08:30 ET NY futures open" : "waiting 09:30 ET NY cash open";
+         return;
+        }
+      if(ny_mins >= 9 * 60 + 20 && ny_mins < 9 * 60 + 30)
+        {
+         g_status = "paused 09:20-09:30 ET (pre-bell whip guard)";
+         return;
+        }
+      if(ny_mins >= 9 * 60 + 30 && ny_mins < 9 * 60 + 30 + InpORMinutes)
+        {
+         g_status = StringFormat("building %dm NY Opening Range", InpORMinutes);
+         return;
+        }
       if(ny_mins >= 15 * 60) { g_status = "past 15:00 ET entry cutoff"; return; }
+      in_premarket = (ny_mins < 9 * 60 + 20);
      }
 
    if(HasOwnOpenPosition())
@@ -850,9 +967,21 @@ void ScanNasdaqEntry(const datetime ny_now)
       g_status = "loading M5 bars";
       return;
      }
-   if(m5[1].time == g_last_m5_bar)
+   datetime closed_bar = m5[1].time;
+   if(closed_bar == g_last_m5_bar)
       return;
-   g_last_m5_bar = m5[1].time;
+   g_last_m5_bar = closed_bar;
+
+   // Fresh-bar guard: never enter stale mid-bar signals after restart/reconnect
+   if(InpMaxBarAgeSeconds > 0 && !MQLInfoInteger(MQL_TESTER))
+     {
+      long bar_age_sec = (long)(TimeTradeServer() - m5[0].time);
+      if(bar_age_sec > InpMaxBarAgeSeconds)
+        {
+         g_status = StringFormat("stale M5 bar skipped (%ds old)", (int)bar_age_sec);
+         return;
+        }
+     }
 
    MqlTick tick;
    if(!SymbolInfoTick(g_symbol, tick) || tick.bid <= 0.0 || tick.ask <= 0.0)
@@ -861,14 +990,21 @@ void ScanNasdaqEntry(const datetime ny_now)
       return;
      }
 
-   double h1_e50[], h1_adx[], m15_atr[], m5_e20[], m5_e50[], m5_rsi[], m5_atr[];
+   double h1_e50[], h1_e200[], h1_adx[], h1_pdi[], h1_mdi[], h1_atr[];
+   double m15_atr[], m5_e20[], m5_e50[], m5_rsi[], m5_atr[];
    MqlRates h1[];
-   ArraySetAsSeries(h1_e50, true); ArraySetAsSeries(h1_adx, true);
-   ArraySetAsSeries(m15_atr, true); ArraySetAsSeries(m5_e20, true); ArraySetAsSeries(m5_e50, true);
+   ArraySetAsSeries(h1_e50, true); ArraySetAsSeries(h1_e200, true);
+   ArraySetAsSeries(h1_adx, true); ArraySetAsSeries(h1_pdi, true); ArraySetAsSeries(h1_mdi, true);
+   ArraySetAsSeries(h1_atr, true); ArraySetAsSeries(m15_atr, true);
+   ArraySetAsSeries(m5_e20, true); ArraySetAsSeries(m5_e50, true);
    ArraySetAsSeries(m5_rsi, true); ArraySetAsSeries(m5_atr, true); ArraySetAsSeries(h1, true);
 
    if(CopyBuffer(g_h1_ema50, 0, 1, 5, h1_e50) < 5 ||
+      CopyBuffer(g_h1_ema200, 0, 1, 2, h1_e200) < 2 ||
       CopyBuffer(g_h1_adx, 0, 1, 2, h1_adx) < 2 ||
+      CopyBuffer(g_h1_adx, 1, 1, 2, h1_pdi) < 2 ||
+      CopyBuffer(g_h1_adx, 2, 1, 2, h1_mdi) < 2 ||
+      CopyBuffer(g_h1_atr, 0, 1, 2, h1_atr) < 2 ||
       CopyBuffer(g_m15_atr, 0, 1, 2, m15_atr) < 2 ||
       CopyBuffer(g_m5_ema20, 0, 1, 5, m5_e20) < 5 ||
       CopyBuffer(g_m5_ema50, 0, 1, 2, m5_e50) < 2 ||
@@ -896,145 +1032,233 @@ void ScanNasdaqEntry(const datetime ny_now)
       return;
      }
 
-   double vwap = 0.0, or_hi = 0.0, or_lo = 0.0;
-   bool has_or = false;
-   if(!ComputeNyVwapAndOR(ny_now, vwap, has_or, or_hi, or_lo))
+   // Macro H1 bias with EMA(50) > EMA(200), slope, DI alignment, separation & overextension guard
+   int h1_bias = 0;
+   if(h1[0].close > h1_e50[0] && h1_e50[0] > h1_e200[0] && h1_e50[0] > h1_e50[3] && h1_pdi[0] > h1_mdi[0])
+      h1_bias = 1;
+   else if(h1[0].close < h1_e50[0] && h1_e50[0] < h1_e200[0] && h1_e50[0] < h1_e50[3] && h1_mdi[0] > h1_pdi[0])
+      h1_bias = -1;
+
+   bool h1_healthy = (h1_bias != 0);
+   if(h1_healthy && h1_atr[0] > 0.0)
      {
-      g_status = "waiting NY session VWAP bars";
-      return;
+      if(MathAbs(h1_e50[0] - h1_e200[0]) < 0.25 * h1_atr[0] ||
+         MathAbs(h1[0].close - h1_e50[0]) > 4.0 * h1_atr[0])
+         h1_healthy = false;
      }
 
-   int h1_bias = 0;
-   if(h1[0].close > h1_e50[0] && h1_e50[0] > h1_e50[3]) h1_bias = 1;
-   else if(h1[0].close < h1_e50[0] && h1_e50[0] < h1_e50[3]) h1_bias = -1;
    int m15_dir = GetM15Direction();
+   bool m5_ema_aligned = (h1_bias == 1)
+                         ? (m5_e20[0] > m5_e50[0] && m5_e20[0] > m5_e20[1])
+                         : (h1_bias == -1 && m5_e20[0] < m5_e50[0] && m5_e20[0] < m5_e20[1]);
 
    int side = 0;
    string setup_name = "";
    double sl_dist = 0.0;
+   double vwap = 0.0, or_hi = 0.0, or_lo = 0.0;
+   bool has_or = false;
 
-   // --- ENGINE A: 15-Min ORB + VWAP Filter + Retest / Displacement (09:45-12:00 ET)
-   bool in_orb_win = (!InpEnableSessionFilter || ny_mins <= 12 * 60);
-   if(in_orb_win && has_or)
+   // --- ENGINE 0: NY Pre-Market Futures Trend Pullback (08:30-09:20 ET)
+   if(in_premarket)
      {
-      double or_h = or_hi - or_lo;
-      double or_ratio = or_h / m15_atr_val;
-      if(or_ratio >= InpMinORM15AtrRatio && or_ratio <= InpMaxORM15AtrRatio)
+      if(h1_healthy && m15_dir == h1_bias && m5_ema_aligned && h1_adx[0] >= InpMinH1ADX)
         {
-         double buf = 0.05 * atr;
          double tol = 0.35 * atr;
-         double or_mid = (or_hi + or_lo) / 2.0;
-
-         for(int try_dir = 1; try_dir >= -1; try_dir -= 2)
+         bool touched = false;
+         double min_rsi = 100.0, max_rsi = 0.0;
+         for(int b = 0; b < 4; b++)
            {
-            if(h1_bias != 0 && m15_dir == h1_bias && h1_bias != try_dir) continue;
-            if(m15_dir != 0 && m15_dir != try_dir) continue;
-
-            bool out_ok = (try_dir == 1)
-                          ? (m5[1].close > or_hi + buf && m5[1].close > vwap && (m5[1].close - or_hi) <= 1.25 * atr)
-                          : (m5[1].close < or_lo - buf && m5[1].close < vwap && (or_lo - m5[1].close) <= 1.25 * atr);
-            if(!out_ok) continue;
-
-            // Check post-breakout retest + candle confirmation
-            string pat = DetectCandleConfirmation(m5[1], m5[2], try_dir);
-            if(pat != "")
+            if(h1_bias == 1 && m5[b + 1].low <= m5_e20[b] + tol) touched = true;
+            if(h1_bias == -1 && m5[b + 1].high >= m5_e20[b] - tol) touched = true;
+            if(m5_rsi[b] < min_rsi) min_rsi = m5_rsi[b];
+            if(m5_rsi[b] > max_rsi) max_rsi = m5_rsi[b];
+           }
+         bool reclaimed = (h1_bias == 1)
+                          ? (m5[1].close > m5_e20[0] && m5[1].close > m5_e50[0] && (m5[1].close - m5_e20[0]) <= 1.25 * atr)
+                          : (m5[1].close < m5_e20[0] && m5[1].close < m5_e50[0] && (m5_e20[0] - m5[1].close) <= 1.25 * atr);
+         bool rsi_ok = (h1_bias == 1)
+                       ? (min_rsi <= 48.0 && m5_rsi[0] > m5_rsi[1] && m5_rsi[0] >= 42.0 && m5_rsi[0] <= 68.0)
+                       : (max_rsi >= 52.0 && m5_rsi[0] < m5_rsi[1] && m5_rsi[0] >= 32.0 && m5_rsi[0] <= 58.0);
+         string pat = DetectCandleConfirmation(m5[1], m5[2], h1_bias, atr);
+         if(touched && reclaimed && rsi_ok && pat != "")
+           {
+            double entry_p = (h1_bias == 1) ? tick.ask : tick.bid;
+            double swing = (h1_bias == 1) ? m5[1].low : m5[1].high;
+            for(int b = 2; b <= 8; b++)
+               swing = (h1_bias == 1) ? MathMin(swing, m5[b].low) : MathMax(swing, m5[b].high);
+            double raw = MathAbs(entry_p - swing) + 0.35 * atr;
+            double cand_sl = MathMax(MathMax(1.40 * atr, InpMinSLIndexPts), raw);
+            if(raw <= 3.20 * atr && cand_sl <= 3.20 * atr)
               {
-               bool prior_broke = false;
-               for(int b = 2; b <= 7; b++)
-                 {
-                  if(try_dir == 1 && m5[b].close > or_hi + buf) prior_broke = true;
-                  if(try_dir == -1 && m5[b].close < or_lo - buf) prior_broke = true;
-                 }
-               bool retested = (try_dir == 1)
-                               ? (m5[1].low <= or_hi + tol || m5[1].low <= vwap + tol || m5[2].low <= or_hi + tol)
-                               : (m5[1].high >= or_lo - tol || m5[1].high >= vwap - tol || m5[2].high >= or_lo - tol);
-               bool held_mid = (try_dir == 1) ? (m5[1].close > or_mid) : (m5[1].close < or_mid);
-               if(prior_broke && retested && held_mid)
-                 {
-                  side = try_dir;
-                  setup_name = "ORB_" + pat;
-                 }
-              }
-
-            // Or fresh high-conviction displacement breakout bar
-            if(side == 0)
-              {
-               double rng  = m5[1].high - m5[1].low;
-               double body = MathAbs(m5[1].close - m5[1].open);
-               if(rng > 1e-9 && (body / rng) >= 0.62)
-                 {
-                  double cloc = (m5[1].close - m5[1].low) / rng;
-                  if(try_dir == 1 && m5[2].close <= or_hi + buf && m5[1].close > m5[1].open && cloc >= 0.78)
-                    { side = 1; setup_name = "ORB_disp"; }
-                  if(try_dir == -1 && m5[2].close >= or_lo - buf && m5[1].close < m5[1].open && cloc <= 0.22)
-                    { side = -1; setup_name = "ORB_disp"; }
-                 }
-              }
-
-            if(side != 0)
-              {
-               double entry_p = (side == 1) ? tick.ask : tick.bid;
-               double struct_p = (side == 1) ? MathMin(or_mid, MathMin(m5[1].low, m5[2].low))
-                                             : MathMax(or_mid, MathMax(m5[1].high, m5[2].high));
-               double raw = MathAbs(entry_p - struct_p) + 0.35 * atr;
-               sl_dist = MathMax(1.20 * atr, MathMin(raw, 2.50 * atr));
-               break;
+               side = h1_bias;
+               setup_name = "PRE_" + pat;
+               sl_dist = cand_sl;
               }
            }
         }
-     }
-
-   // --- ENGINE B: NY Session VWAP + EMA(20) Pullback Continuation (10:15-15:00 ET)
-   bool in_pb_win = (!InpEnableSessionFilter || ny_mins >= 10 * 60 + 15);
-   bool m5_ema_aligned = (h1_bias == 1)
-                         ? (m5_e20[0] > m5_e50[0] && m5_e20[0] > m5_e20[1])
-                         : (m5_e20[0] < m5_e50[0] && m5_e20[0] < m5_e20[1]);
-   if(side == 0 && in_pb_win && h1_bias != 0 && m15_dir == h1_bias && m5_ema_aligned && h1_adx[0] >= InpMinH1ADX)
-     {
-      double tol = 0.40 * atr;
-      bool touched = false;
-      double min_rsi = 100.0, max_rsi = 0.0;
-      for(int b = 0; b < 4; b++)
+      if(side == 0)
         {
-         double zone = (h1_bias == 1) ? MathMax(vwap, m5_e20[b]) : MathMin(vwap, m5_e20[b]);
-         if(h1_bias == 1 && m5[b + 1].low <= zone + tol) touched = true;
-         if(h1_bias == -1 && m5[b + 1].high >= zone - tol) touched = true;
-         if(m5_rsi[b] < min_rsi) min_rsi = m5_rsi[b];
-         if(m5_rsi[b] > max_rsi) max_rsi = m5_rsi[b];
-        }
-      bool vwap_ok = (h1_bias == 1)
-                     ? (m5[1].close > vwap && m5[1].close >= m5_e50[0] - 0.50 * atr)
-                     : (m5[1].close < vwap && m5[1].close <= m5_e50[0] + 0.50 * atr);
-      bool rsi_ok  = (h1_bias == 1)
-                     ? (min_rsi <= 48.0 && m5_rsi[0] > m5_rsi[1] && m5_rsi[0] >= 42.0 && m5_rsi[0] <= 68.0)
-                     : (max_rsi >= 52.0 && m5_rsi[0] < m5_rsi[1] && m5_rsi[0] >= 32.0 && m5_rsi[0] <= 58.0);
-      string pat = DetectCandleConfirmation(m5[1], m5[2], h1_bias);
-
-      if(touched && vwap_ok && rsi_ok && pat != "")
-        {
-         side = h1_bias;
-         setup_name = "VWAP_" + pat;
-         double entry_p = (side == 1) ? tick.ask : tick.bid;
-         double swing = (side == 1) ? m5[1].low : m5[1].high;
-         for(int b = 2; b <= 8; b++)
-            swing = (side == 1) ? MathMin(swing, m5[b].low) : MathMax(swing, m5[b].high);
-         double raw = MathAbs(entry_p - swing) + 0.35 * atr;
-         sl_dist = MathMax(1.40 * atr, MathMin(raw, 2.80 * atr));
+         g_status = StringFormat("NY pre-market scan (08:30-09:20 ET) | ADX=%.0f", h1_adx[0]);
+         return;
         }
      }
-
-   if(side == 0)
+   else
      {
-      g_status = StringFormat("scanning | VWAP=%.1f OR=%.1f-%.1f ADX=%.0f", vwap, or_lo, or_hi, h1_adx[0]);
-      return;
+      if(!ComputeNyVwapAndOR(ny_now, vwap, has_or, or_hi, or_lo))
+        {
+         g_status = "waiting NY session VWAP bars";
+         return;
+        }
+
+      // --- ENGINE A: Cash Opening Range Breakout + VWAP Filter + Retest / Displacement (09:40-12:00 ET)
+      bool in_orb_win = (!InpEnableSessionFilter || ny_mins <= 12 * 60);
+      if(in_orb_win && has_or)
+        {
+         double or_h = or_hi - or_lo;
+         double or_ratio = or_h / m15_atr_val;
+         if(or_ratio >= InpMinORM15AtrRatio && or_ratio <= InpMaxORM15AtrRatio)
+           {
+            double buf = 0.05 * atr;
+            double tol = 0.35 * atr;
+            double or_mid = (or_hi + or_lo) / 2.0;
+
+            for(int try_dir = 1; try_dir >= -1; try_dir -= 2)
+              {
+               // Never trade ORB directly against macro H1 trend unless M15 has already reversed with ORB
+               if(h1_bias != 0 && h1_bias != try_dir && m15_dir != try_dir) continue;
+               if(m15_dir != 0 && m15_dir != try_dir) continue;
+
+               bool out_ok = (try_dir == 1)
+                             ? (m5[1].close > or_hi + buf && m5[1].close > vwap && (m5[1].close - or_hi) <= 1.25 * atr)
+                             : (m5[1].close < or_lo - buf && m5[1].close < vwap && (or_lo - m5[1].close) <= 1.25 * atr);
+               if(!out_ok) continue;
+
+               // Check post-breakout retest + quality candle confirmation
+               string pat = DetectCandleConfirmation(m5[1], m5[2], try_dir, atr);
+               if(pat != "")
+                 {
+                  bool prior_broke = false;
+                  for(int b = 2; b <= 7; b++)
+                    {
+                     if(try_dir == 1 && m5[b].close > or_hi + buf) prior_broke = true;
+                     if(try_dir == -1 && m5[b].close < or_lo - buf) prior_broke = true;
+                    }
+                  bool retested = (try_dir == 1)
+                                  ? (m5[1].low <= or_hi + tol || m5[1].low <= vwap + tol || m5[2].low <= or_hi + tol)
+                                  : (m5[1].high >= or_lo - tol || m5[1].high >= vwap - tol || m5[2].high >= or_lo - tol);
+                  bool held_mid = (try_dir == 1) ? (m5[1].close > or_mid) : (m5[1].close < or_mid);
+                  if(prior_broke && retested && held_mid)
+                    {
+                     side = try_dir;
+                     setup_name = "ORB_" + pat;
+                    }
+                 }
+
+               // Or fresh high-conviction displacement breakout bar (must meet ATR range floor)
+               if(side == 0)
+                 {
+                  double rng  = m5[1].high - m5[1].low;
+                  double body = MathAbs(m5[1].close - m5[1].open);
+                  if(rng >= 0.50 * atr && (body / rng) >= 0.62)
+                    {
+                     double cloc = (m5[1].close - m5[1].low) / rng;
+                     if(try_dir == 1 && m5[2].close <= or_hi + buf && m5[1].close > m5[1].open && cloc >= 0.78)
+                       { side = 1; setup_name = "ORB_disp"; }
+                     if(try_dir == -1 && m5[2].close >= or_lo - buf && m5[1].close < m5[1].open && cloc <= 0.22)
+                       { side = -1; setup_name = "ORB_disp"; }
+                    }
+                 }
+
+               if(side != 0)
+                 {
+                  double entry_p = (side == 1) ? tick.ask : tick.bid;
+                  double struct_p = (side == 1) ? MathMin(or_mid, MathMin(m5[1].low, m5[2].low))
+                                                : MathMax(or_mid, MathMax(m5[1].high, m5[2].high));
+                  double raw = MathAbs(entry_p - struct_p) + 0.35 * atr;
+                  double cand_sl = MathMax(MathMax(1.20 * atr, InpMinSLIndexPts), raw);
+                  if(raw > 2.80 * atr || cand_sl > 2.80 * atr)
+                    {
+                     // Reject overextended stop instead of silently truncating inside OR/swing
+                     side = 0;
+                     setup_name = "";
+                     continue;
+                    }
+                  sl_dist = cand_sl;
+                  break;
+                 }
+              }
+           }
+        }
+
+      // --- ENGINE B: NY Cash VWAP + EMA(20) Pullback Continuation (unlocked at 09:45-15:00 ET!)
+      bool in_pb_win = (!InpEnableSessionFilter || ny_mins >= 9 * 60 + 45);
+      if(side == 0 && in_pb_win && h1_healthy && m15_dir == h1_bias && m5_ema_aligned && h1_adx[0] >= InpMinH1ADX)
+        {
+         double tol = 0.40 * atr;
+         bool touched = false;
+         double min_rsi = 100.0, max_rsi = 0.0;
+         for(int b = 0; b < 4; b++)
+           {
+            double zone = (h1_bias == 1) ? MathMax(vwap, m5_e20[b]) : MathMin(vwap, m5_e20[b]);
+            if(h1_bias == 1 && m5[b + 1].low <= zone + tol) touched = true;
+            if(h1_bias == -1 && m5[b + 1].high >= zone - tol) touched = true;
+            if(m5_rsi[b] < min_rsi) min_rsi = m5_rsi[b];
+            if(m5_rsi[b] > max_rsi) max_rsi = m5_rsi[b];
+           }
+         // Signal candle must close on trend side of BOTH VWAP and EMA(20)/EMA(50), and not chase > 1.25 ATR
+         double value_anchor = (h1_bias == 1) ? MathMax(vwap, m5_e20[0]) : MathMin(vwap, m5_e20[0]);
+         bool vwap_ok = (h1_bias == 1)
+                        ? (m5[1].close > vwap && m5[1].close > m5_e20[0] && m5[1].close > m5_e50[0] && (m5[1].close - value_anchor) <= 1.25 * atr)
+                        : (m5[1].close < vwap && m5[1].close < m5_e20[0] && m5[1].close < m5_e50[0] && (value_anchor - m5[1].close) <= 1.25 * atr);
+         bool rsi_ok  = (h1_bias == 1)
+                        ? (min_rsi <= 48.0 && m5_rsi[0] > m5_rsi[1] && m5_rsi[0] >= 42.0 && m5_rsi[0] <= 68.0)
+                        : (max_rsi >= 52.0 && m5_rsi[0] < m5_rsi[1] && m5_rsi[0] >= 32.0 && m5_rsi[0] <= 58.0);
+         string pat = DetectCandleConfirmation(m5[1], m5[2], h1_bias, atr);
+
+         if(touched && vwap_ok && rsi_ok && pat != "")
+           {
+            double entry_p = (h1_bias == 1) ? tick.ask : tick.bid;
+            double swing = (h1_bias == 1) ? m5[1].low : m5[1].high;
+            for(int b = 2; b <= 8; b++)
+               swing = (h1_bias == 1) ? MathMin(swing, m5[b].low) : MathMax(swing, m5[b].high);
+            double raw = MathAbs(entry_p - swing) + 0.35 * atr;
+            double cand_sl = MathMax(MathMax(1.40 * atr, InpMinSLIndexPts), raw);
+            if(raw <= 3.20 * atr && cand_sl <= 3.20 * atr)
+              {
+               side = h1_bias;
+               setup_name = "VWAP_" + pat;
+               sl_dist = cand_sl;
+              }
+           }
+        }
+
+      if(side == 0)
+        {
+         g_status = StringFormat("scanning | VWAP=%.1f OR=%.1f-%.1f ADX=%.0f", vwap, or_lo, or_hi, h1_adx[0]);
+         return;
+        }
      }
 
-   // Risk gates
-   string risk_reason = "";
-   if(!RiskGatesPass(risk_reason))
+   // Key-Level Room-to-Run Guard (PDH/PDL clearance >= 1.0R)
+   double entry = (side == 1) ? tick.ask : tick.bid;
+   if(InpEnableKeyLevelGuard)
      {
-      g_status = "blocked: " + risk_reason;
-      return;
+      MqlRates d1[];
+      ArraySetAsSeries(d1, true);
+      if(CopyRates(g_symbol, PERIOD_D1, 1, 1, d1) == 1)
+        {
+         double brk_buf = 0.15 * atr;
+         if(side == 1 && entry < d1[0].high + brk_buf && (d1[0].high - entry) < sl_dist)
+           {
+            g_status = "blocked: too close to Prior Day High (PDH)";
+            return;
+           }
+         if(side == -1 && entry > d1[0].low - brk_buf && (entry - d1[0].low) < sl_dist)
+           {
+            g_status = "blocked: too close to Prior Day Low (PDL)";
+            return;
+           }
+        }
      }
 
    int digits       = (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS);
@@ -1043,13 +1267,47 @@ void ScanNasdaqEntry(const datetime ny_now)
    double min_stops = MathMax(stops_lvl * point, point * 5.0) + spread;
    if(sl_dist < min_stops) sl_dist = min_stops;
 
-   double entry = (side == 1) ? tick.ask : tick.bid;
    double sl    = NormalizeDouble(side == 1 ? (entry - sl_dist) : (entry + sl_dist), digits);
    double tp    = NormalizeDouble(side == 1 ? (entry + sl_dist * InpTargetRR) : (entry - sl_dist * InpTargetRR), digits);
-   double vol   = CalculateRiskVolume(side, entry, sl);
+
+   // Atomic cross-chart execution mutex + per-bar dedup
+   if(!AcquireExecutionMutex(g_exec_mutex_key, 500))
+     {
+      g_status = "mutex busy; skipped";
+      return;
+     }
+
+   long login_id = AccountInfoInteger(ACCOUNT_LOGIN);
+   string bar_key = StringFormat("JERVIS_NQ_BAR_%I64d", login_id);
+   if(!MQLInfoInteger(MQL_TESTER) && GlobalVariableCheck(bar_key) &&
+      (datetime)GlobalVariableGet(bar_key) == closed_bar)
+     {
+      g_status = "dedup: already traded this M5 bar";
+      ReleaseExecutionMutex(g_exec_mutex_key);
+      return;
+     }
+
+   if(HasOwnOpenPosition())
+     {
+      g_status = "managing open NASDAQ position";
+      ReleaseExecutionMutex(g_exec_mutex_key);
+      return;
+     }
+
+   // Risk gates (re-checked inside mutex with exact NY session counts)
+   string risk_reason = "";
+   if(!RiskGatesPass(ny_now, risk_reason))
+     {
+      g_status = "blocked: " + risk_reason;
+      ReleaseExecutionMutex(g_exec_mutex_key);
+      return;
+     }
+
+   double vol = CalculateRiskVolume(side, entry, sl);
    if(vol <= 0.0)
      {
       g_status = "blocked: broker min lot exceeds risk budget";
+      ReleaseExecutionMutex(g_exec_mutex_key);
       return;
      }
 
@@ -1058,7 +1316,14 @@ void ScanNasdaqEntry(const datetime ny_now)
       g_status = StringFormat("[SIGNAL] %s %s vol=%.2f", side == 1 ? "BUY" : "SELL", setup_name, vol);
       PrintFormat("Jervis NASDAQ [DRY-RUN] %s %s vol=%.2f entry=%.*f SL=%.*f TP=%.*f",
                   side == 1 ? "BUY" : "SELL", setup_name, vol, digits, entry, digits, sl, digits, tp);
+      ReleaseExecutionMutex(g_exec_mutex_key);
       return;
+     }
+
+   if(!MQLInfoInteger(MQL_TESTER))
+     {
+      GlobalVariableTemp(bar_key);
+      GlobalVariableSet(bar_key, (double)closed_bar);
      }
 
    ulong ticket = 0;
@@ -1076,15 +1341,20 @@ void ScanNasdaqEntry(const datetime ny_now)
      }
    else
      {
+      if(!MQLInfoInteger(MQL_TESTER))
+         GlobalVariableDel(bar_key);
       g_status = "order error: " + g_trade.ResultRetcodeDescription();
       PrintFormat("Jervis NASDAQ ORDER FAILED: %u (%s)", g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
      }
+   ReleaseExecutionMutex(g_exec_mutex_key);
   }
 
-string DetectCandleConfirmation(const MqlRates &cur, const MqlRates &prev, const int dir)
+string DetectCandleConfirmation(const MqlRates &cur, const MqlRates &prev, const int dir, const double atr)
   {
    double rng = cur.high - cur.low;
    if(rng <= 1e-12) return "";
+   if(atr > 0.0 && rng < 0.50 * atr) return "";
+
    double body    = MathAbs(cur.close - cur.open);
    double cloc    = (cur.close - cur.low) / rng;
    double prev_lo = MathMin(prev.open, prev.close);
@@ -1095,20 +1365,24 @@ string DetectCandleConfirmation(const MqlRates &cur, const MqlRates &prev, const
    if(dir == 1)
      {
       bool bull = (cur.close > cur.open);
-      if(bull && prev.close <= prev.open && cur_lo <= prev_lo && cur_hi >= prev_hi && cloc >= 0.60)
+      if(bull && prev.close <= prev.open && cur_lo <= prev_lo && cur_hi >= prev_hi &&
+         cloc >= 0.60 && (atr <= 0.0 || body >= 0.30 * atr))
          return "engulf";
-      if((cur_lo - cur.low) >= 1.4 * MathMax(body, rng * 0.05) && cloc >= 0.65)
+      double lower_wick = cur_lo - cur.low;
+      if(lower_wick >= 1.4 * MathMax(body, rng * 0.05) && cloc >= 0.65 && (atr <= 0.0 || lower_wick >= 0.35 * atr))
          return "pin";
-      if(bull && cur.close > prev.high && (body / rng) >= 0.50 && cloc >= 0.70)
+      if(bull && cur.close > prev.high && (body / rng) >= 0.50 && cloc >= 0.70 && (atr <= 0.0 || body >= 0.30 * atr))
          return "disp";
       return "";
      }
    bool bear = (cur.close < cur.open);
-   if(bear && prev.close >= prev.open && cur_lo <= prev_lo && cur_hi >= prev_hi && cloc <= 0.40)
+   if(bear && prev.close >= prev.open && cur_lo <= prev_lo && cur_hi >= prev_hi &&
+      cloc <= 0.40 && (atr <= 0.0 || body >= 0.30 * atr))
       return "engulf";
-   if((cur.high - cur_hi) >= 1.4 * MathMax(body, rng * 0.05) && cloc <= 0.35)
+   double upper_wick = cur.high - cur_hi;
+   if(upper_wick >= 1.4 * MathMax(body, rng * 0.05) && cloc <= 0.35 && (atr <= 0.0 || upper_wick >= 0.35 * atr))
       return "pin";
-   if(bear && cur.close < prev.low && (body / rng) >= 0.50 && cloc <= 0.30)
+   if(bear && cur.close < prev.low && (body / rng) >= 0.50 && cloc <= 0.30 && (atr <= 0.0 || body >= 0.30 * atr))
       return "disp";
    return "";
   }
@@ -1125,9 +1399,9 @@ bool HasOwnOpenPosition()
    return false;
   }
 
-int CountTodayNasdaqTrades()
+int CountTodayNasdaqTrades(const datetime ny_now)
   {
-   datetime since = StartOfDay();
+   datetime since = StartOfNyDayServerTime(ny_now);
    if(!HistorySelect(since, TimeTradeServer())) return 0;
    int count = 0;
    for(int i = 0; i < HistoryDealsTotal(); i++)
@@ -1141,14 +1415,36 @@ int CountTodayNasdaqTrades()
    return count;
   }
 
-bool RiskGatesPass(string &reason)
+int CountTodayNasdaqLosses(const datetime ny_now)
   {
+   datetime since = StartOfNyDayServerTime(ny_now);
+   if(!HistorySelect(since, TimeTradeServer())) return 0;
+   int losses = 0;
+   for(int i = 0; i < HistoryDealsTotal(); i++)
+     {
+      ulong tk = HistoryDealGetTicket(i);
+      if(tk == 0) continue;
+      if((ulong)HistoryDealGetInteger(tk, DEAL_MAGIC) != InpMagic) continue;
+      if(HistoryDealGetInteger(tk, DEAL_ENTRY) != DEAL_ENTRY_OUT) continue;
+      double net = HistoryDealGetDouble(tk, DEAL_PROFIT) + HistoryDealGetDouble(tk, DEAL_SWAP)
+                   + HistoryDealGetDouble(tk, DEAL_COMMISSION) + HistoryDealGetDouble(tk, DEAL_FEE);
+      if(net < 0.0)
+         losses++;
+     }
+   return losses;
+  }
+
+bool RiskGatesPass(const datetime ny_now, string &reason)
+  {
+   g_trades_today = MathMax(g_trades_today, CountTodayNasdaqTrades(ny_now));
    if(g_trades_today >= InpMaxTradesPerDay)
      { reason = StringFormat("daily trade cap (%d/%d)", g_trades_today, InpMaxTradesPerDay); return false; }
+   if(InpMaxLossesPerDay > 0 && CountTodayNasdaqLosses(ny_now) >= InpMaxLossesPerDay)
+     { reason = StringFormat("daily loss count lockout (%d losses)", InpMaxLossesPerDay); return false; }
    double bal = AccountInfoDouble(ACCOUNT_BALANCE);
    double eq  = AccountInfoDouble(ACCOUNT_EQUITY);
    if(bal <= 0.0 || eq <= 0.0) { reason = "invalid balance"; return false; }
-   if(ClosedTradingPnl(StartOfDay()) <= -bal * (InpMaxDailyLossPercent / 100.0))
+   if(ClosedTradingPnl(StartOfNyDayServerTime(ny_now)) <= -bal * (InpMaxDailyLossPercent / 100.0))
      { reason = "daily loss limit"; return false; }
    if(ClosedTradingPnl(StartOfWeek()) <= -bal * (InpMaxWeeklyLossPercent / 100.0))
      { reason = "weekly loss limit"; return false; }
@@ -1261,12 +1557,16 @@ double CalculateRiskVolume(const int dir, const double entry, const double sl)
 void RenderDashboard(const datetime ny_now)
   {
    string mode_str = ((ENUM_ACCOUNT_TRADE_MODE)AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO) ? "DEMO" : "LIVE";
-   string out = StringFormat("JERVIS NASDAQ-100 EA v2.00 | %s | %s | %s\n",
+   string out = StringFormat("JERVIS NASDAQ-100 EA v2.10 | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str,
                              InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY");
+   if(g_multi_chart_warn)
+      out += "WARNING: Duplicate NASDAQ EA chart detected! Keep on ONE chart only (mutex active).\n";
    out += StringFormat("Symbol: %s | NY Time: %s ET | Trades Today: %d/%d | Risk: %.2f%%\n",
                        g_symbol, TimeToString(ny_now, TIME_MINUTES),
                        g_trades_today, InpMaxTradesPerDay, InpRiskPercent);
+   out += StringFormat("Engines: PreMkt %s | %dm ORB (09:40-12:00) | VWAP PB (09:45-15:00)\n",
+                       InpEnablePreMarketNY ? "ON (08:30-09:20)" : "OFF", InpORMinutes);
    out += StringFormat("USD News Guard: %s | EOD Flatten: 15:50 ET\n", g_news_banner);
    out += "------------------------------------------------------------------\n";
    out += "Status: " + g_status + "\n";

@@ -156,17 +156,22 @@ def compute_opening_range(
 class NasdaqStrategyConfig:
     """Parameters calibrated specifically for NASDAQ-100 intraday volatility."""
 
-    or_minutes: int = 15
+    enable_premarket_ny: bool = True
+    premarket_start_hour_et: int = 8
+    premarket_start_minute_et: int = 30
+    premarket_end_hour_et: int = 9
+    premarket_end_minute_et: int = 20
+    or_minutes: int = 10
     orb_window_end_hour_et: int = 12
     orb_window_end_minute_et: int = 0
-    vwap_pullback_start_hour_et: int = 10
-    vwap_pullback_start_minute_et: int = 15
+    vwap_pullback_start_hour_et: int = 9
+    vwap_pullback_start_minute_et: int = 45
     session_entry_cutoff_hour_et: int = 15
     session_entry_cutoff_minute_et: int = 0
     enable_session_filter: bool = True
     # Opening range volatility sanity bounds relative to M15 ATR(14)
-    min_or_m15_atr_ratio: float = 0.35
-    max_or_m15_atr_ratio: float = 2.20
+    min_or_m15_atr_ratio: float = 0.30
+    max_or_m15_atr_ratio: float = 2.60
     # Breakout & retest geometry
     breakout_buffer_atr: float = 0.05
     retest_tolerance_atr: float = 0.35
@@ -176,7 +181,10 @@ class NasdaqStrategyConfig:
     h1_fast_ema: int = 50
     h1_slow_ema: int = 200
     h1_adx_period: int = 14
-    min_h1_adx: float = 20.0
+    h1_atr_period: int = 14
+    min_h1_adx: float = 22.0
+    min_h1_ema_sep_atr: float = 0.25
+    max_h1_extension_atr: float = 4.0
     m15_fast_ema: int = 20
     m15_slow_ema: int = 50
     m5_fast_ema: int = 20
@@ -185,16 +193,23 @@ class NasdaqStrategyConfig:
     m5_atr_period: int = 14
     long_rsi_pullback_max: float = 48.0
     short_rsi_pullback_min: float = 52.0
+    min_confirm_bar_atr: float = 0.50
+    min_confirm_body_atr: float = 0.30
+    min_pin_wick_atr: float = 0.35
     # Cost & spike protection
     max_spread_points: float = 4.0
     max_spread_atr_ratio: float = 0.20
     max_spike_bar_atr: float = 2.80
-    # ATR stop bounds & target RR
+    # ATR stop bounds, floor, key levels & target RR
     orb_min_sl_atr: float = 1.20
-    orb_max_sl_atr: float = 2.50
+    orb_max_sl_atr: float = 2.80
     pullback_min_sl_atr: float = 1.40
-    pullback_max_sl_atr: float = 2.80
+    pullback_max_sl_atr: float = 3.20
+    min_sl_points: float = 30.0
     sl_buffer_atr: float = 0.35
+    reject_overextended_sl: bool = True
+    min_key_level_room_r: float = 1.0
+    key_level_break_atr: float = 0.15
     target_rr: Decimal = Decimal("2.2")
     signal_ttl_seconds: int = 120
 
@@ -211,6 +226,8 @@ class NasdaqMarketSnapshot:
     m15_bars: tuple[MarketBar, ...]
     m5_bars: tuple[MarketBar, ...]
     digits: int = 2
+    prev_day_high: float | None = None
+    prev_day_low: float | None = None
 
     def __post_init__(self) -> None:
         if not self.symbol.strip():
@@ -227,10 +244,10 @@ class NasdaqMarketSnapshot:
 
 
 class NasdaqORBVWAPStrategy:
-    """NASDAQ-100 Dual-Engine NY Cash Session Strategy (ORB+VWAP Retest & VWAP Pullback)."""
+    """NASDAQ-100 Triple-Engine NY Session Strategy (Pre-Market, ORB+VWAP, VWAP Pullback)."""
 
     key = "nasdaq_orb_vwap"
-    version = "nasdaq_orb_vwap_v2.0.0"
+    version = "nasdaq_orb_vwap_v2.1.0"
 
     def __init__(self, config: NasdaqStrategyConfig | None = None) -> None:
         self.config = config or NasdaqStrategyConfig()
@@ -240,17 +257,31 @@ class NasdaqORBVWAPStrategy:
         cfg = self.config
         ny_now = to_new_york_time(snapshot.timestamp)
         ny_hm = (ny_now.hour, ny_now.minute)
+        in_premarket = False
 
-        # 1. NY Cash Session timing check
+        # 1. NY Session timing check (Pre-Market 08:30-09:20 ET, bell pause, Cash 09:30-15:00 ET)
         if cfg.enable_session_filter:
             if ny_now.weekday() >= 5:
                 return StrategyDecision("SESSION_BLOCKED", ("weekend_market_closed",))
-            if ny_hm < (9, 30):
+            earliest_hm = (
+                (cfg.premarket_start_hour_et, cfg.premarket_start_minute_et)
+                if cfg.enable_premarket_ny
+                else (9, 30)
+            )
+            if ny_hm < earliest_hm:
                 return StrategyDecision(
                     "WAIT_NY_OPEN",
-                    (f"waiting for 09:30 ET cash open (now {ny_now.strftime('%H:%M %Z')})",),
+                    (
+                        f"waiting for {earliest_hm[0]:02d}:{earliest_hm[1]:02d} ET open "
+                        f"(now {ny_now.strftime('%H:%M %Z')})",
+                    ),
                 )
-            if ny_hm < (9, 30 + cfg.or_minutes):
+            if (cfg.premarket_end_hour_et, cfg.premarket_end_minute_et) <= ny_hm < (9, 30):
+                return StrategyDecision(
+                    "WAIT_NY_OPEN",
+                    ("paused 09:20-09:30 ET before cash open bell",),
+                )
+            if (9, 30) <= ny_hm < (9, 30 + cfg.or_minutes):
                 or_msg = (
                     f"building {cfg.or_minutes}m NY Opening Range "
                     f"({ny_now.strftime('%H:%M %Z')})"
@@ -262,6 +293,7 @@ class NasdaqORBVWAPStrategy:
                     f"{cfg.session_entry_cutoff_minute_et:02d} ET entry cutoff"
                 )
                 return StrategyDecision("SESSION_BLOCKED", (cut_msg,))
+            in_premarket = ny_hm < (cfg.premarket_end_hour_et, cfg.premarket_end_minute_et)
 
         # 2. History readiness check
         min_h1 = max(cfg.h1_slow_ema + 4, cfg.h1_adx_period * 2 + 5)
@@ -291,13 +323,31 @@ class NasdaqORBVWAPStrategy:
         h1_ema50 = ema_series(h1_closes, cfg.h1_fast_ema)
         h1_ema200 = ema_series(h1_closes, cfg.h1_slow_ema)
         h1_adx_list = wilder_adx_series(h1_candles, cfg.h1_adx_period)
+        h1_atr_list = wilder_atr_series(h1_candles, cfg.h1_atr_period)
         h1_adx = h1_adx_list[-1] if h1_adx_list else None
+        h1_atr = h1_atr_list[-1] if h1_atr_list else 0.0
 
         h1_bias: Direction | None = None
-        if h1_closes[-1] > h1_ema50[-1] and h1_ema50[-1] > h1_ema50[-4]:
+        if (
+            h1_closes[-1] > h1_ema50[-1] > h1_ema200[-1]
+            and h1_ema50[-1] > h1_ema50[-4]
+            and (h1_adx is None or h1_adx.plus_di > h1_adx.minus_di)
+        ):
             h1_bias = Direction.BULLISH
-        elif h1_closes[-1] < h1_ema50[-1] and h1_ema50[-1] < h1_ema50[-4]:
+        elif (
+            h1_closes[-1] < h1_ema50[-1] < h1_ema200[-1]
+            and h1_ema50[-1] < h1_ema50[-4]
+            and (h1_adx is None or h1_adx.minus_di > h1_adx.plus_di)
+        ):
             h1_bias = Direction.BEARISH
+
+        h1_healthy = h1_bias is not None
+        if h1_healthy and h1_atr > 1e-9:
+            if (
+                abs(h1_ema50[-1] - h1_ema200[-1]) < cfg.min_h1_ema_sep_atr * h1_atr
+                or abs(h1_closes[-1] - h1_ema50[-1]) > cfg.max_h1_extension_atr * h1_atr
+            ):
+                h1_healthy = False
 
         m15_dir = check_m15_trend_direction(m15_candles, cfg.m15_fast_ema, cfg.m15_slow_ema)
         m15_atr_list = wilder_atr_series(m15_candles, 14)
@@ -327,7 +377,46 @@ class NasdaqORBVWAPStrategy:
                 },
             )
 
-        # 5. Session-Anchored VWAP & 15-Minute Opening Range
+        evidence: dict[str, object] = {
+            "ny_time": ny_now.strftime("%Y-%m-%d %H:%M %Z"),
+            "h1_bias": h1_bias.value if h1_bias else "neutral",
+            "h1_ema50": round(h1_ema50[-1], snapshot.digits),
+            "h1_ema200": round(h1_ema200[-1], snapshot.digits),
+            "h1_adx": round(h1_adx.adx, 2) if h1_adx else 0.0,
+            "m15_bias": m15_dir.value if m15_dir else "neutral",
+            "m5_atr": round(m5_atr, snapshot.digits),
+            "m15_atr": round(m15_atr, snapshot.digits),
+            "spread": round(spread, snapshot.digits),
+        }
+
+        # -------------------------------------------------------------------
+        # ENGINE 0: NY Pre-Market Futures Trend Pullback (08:30-09:20 ET)
+        # -------------------------------------------------------------------
+        if in_premarket:
+            if (
+                h1_healthy
+                and h1_bias is not None
+                and m15_dir == h1_bias
+                and h1_adx is not None
+                and h1_adx.adx >= cfg.min_h1_adx
+            ):
+                pre_decision = self._evaluate_premarket_engine(
+                    snapshot=snapshot,
+                    direction=h1_bias,
+                    m5_candles=m5_candles,
+                    m5_atr=m5_atr,
+                    h1_adx_val=h1_adx.adx,
+                    evidence=evidence,
+                )
+                if pre_decision is not None:
+                    return pre_decision
+            return StrategyDecision(
+                state="SCANNING",
+                reasons=("no confirmed NY pre-market NASDAQ trend pullback setup",),
+                evidence=evidence,
+            )
+
+        # 5. Session-Anchored VWAP & Cash Opening Range
         session_date = ny_now.date()
         vwap_points = compute_session_vwap(snapshot.m5_bars, session_date_et=session_date)
         if not vwap_points:
@@ -339,19 +428,7 @@ class NasdaqORBVWAPStrategy:
         opening_range = compute_opening_range(
             snapshot.m5_bars, session_date_et=session_date, or_minutes=cfg.or_minutes
         )
-
-        evidence: dict[str, object] = {
-            "ny_time": ny_now.strftime("%Y-%m-%d %H:%M %Z"),
-            "h1_bias": h1_bias.value if h1_bias else "neutral",
-            "h1_ema50": round(h1_ema50[-1], snapshot.digits),
-            "h1_ema200": round(h1_ema200[-1], snapshot.digits),
-            "h1_adx": round(h1_adx.adx, 2) if h1_adx else 0.0,
-            "m15_bias": m15_dir.value if m15_dir else "neutral",
-            "session_vwap": round(session_vwap, snapshot.digits),
-            "m5_atr": round(m5_atr, snapshot.digits),
-            "m15_atr": round(m15_atr, snapshot.digits),
-            "spread": round(spread, snapshot.digits),
-        }
+        evidence["session_vwap"] = round(session_vwap, snapshot.digits)
         if opening_range is not None:
             evidence["or_high"] = round(opening_range.high, snapshot.digits)
             evidence["or_low"] = round(opening_range.low, snapshot.digits)
@@ -359,7 +436,7 @@ class NasdaqORBVWAPStrategy:
             evidence["or_m15_atr_ratio"] = round(opening_range.height / m15_atr, 2)
 
         # -------------------------------------------------------------------
-        # ENGINE A: NY 15-Min ORB + VWAP Filter + Retest / Displacement
+        # ENGINE A: NY Cash ORB + VWAP Filter + Retest / Displacement
         # -------------------------------------------------------------------
         in_orb_window = (
             not cfg.enable_session_filter
@@ -368,61 +445,226 @@ class NasdaqORBVWAPStrategy:
         if in_orb_window and opening_range is not None:
             or_ratio = opening_range.height / m15_atr
             if cfg.min_or_m15_atr_ratio <= or_ratio <= cfg.max_or_m15_atr_ratio:
-                orb_proposal = self._evaluate_orb_engine(
+                orb_decision = self._evaluate_orb_engine(
                     snapshot=snapshot,
                     opening_range=opening_range,
                     session_vwap=session_vwap,
                     m5_atr=m5_atr,
                     h1_bias=h1_bias,
                     m15_dir=m15_dir,
+                    evidence=evidence,
                 )
-                if orb_proposal is not None:
-                    evidence["engine"] = orb_proposal.setup_id
-                    evidence["entry"] = str(orb_proposal.entry)
-                    evidence["stop_loss"] = str(orb_proposal.stop_loss)
-                    evidence["take_profit"] = str(orb_proposal.take_profit)
-                    evidence["reward_risk"] = str(round(orb_proposal.reward_risk, 2))
-                    return StrategyDecision(
-                        state="PROPOSED",
-                        reasons=orb_proposal.reasons,
-                        proposal=orb_proposal,
-                        evidence=evidence,
-                    )
+                if orb_decision is not None:
+                    return orb_decision
 
         # -------------------------------------------------------------------
-        # ENGINE B: NY Session VWAP + EMA(20) Trend Pullback Continuation
+        # ENGINE B: NY Cash VWAP + EMA(20) Trend Pullback Continuation (09:45-15:00 ET)
         # -------------------------------------------------------------------
         in_pullback_window = (
             not cfg.enable_session_filter
             or ny_hm >= (cfg.vwap_pullback_start_hour_et, cfg.vwap_pullback_start_minute_et)
         )
-        if in_pullback_window and h1_bias is not None and m15_dir == h1_bias and h1_adx is not None:
-            if h1_adx.adx >= cfg.min_h1_adx:
-                pb_proposal = self._evaluate_vwap_pullback_engine(
-                    snapshot=snapshot,
-                    direction=h1_bias,
-                    session_vwap=session_vwap,
-                    m5_candles=m5_candles,
-                    m5_atr=m5_atr,
-                    h1_adx_val=h1_adx.adx,
-                )
-                if pb_proposal is not None:
-                    evidence["engine"] = pb_proposal.setup_id
-                    evidence["entry"] = str(pb_proposal.entry)
-                    evidence["stop_loss"] = str(pb_proposal.stop_loss)
-                    evidence["take_profit"] = str(pb_proposal.take_profit)
-                    evidence["reward_risk"] = str(round(pb_proposal.reward_risk, 2))
-                    return StrategyDecision(
-                        state="PROPOSED",
-                        reasons=pb_proposal.reasons,
-                        proposal=pb_proposal,
-                        evidence=evidence,
-                    )
+        if (
+            in_pullback_window
+            and h1_healthy
+            and h1_bias is not None
+            and m15_dir == h1_bias
+            and h1_adx is not None
+            and h1_adx.adx >= cfg.min_h1_adx
+        ):
+            pb_decision = self._evaluate_vwap_pullback_engine(
+                snapshot=snapshot,
+                direction=h1_bias,
+                session_vwap=session_vwap,
+                m5_candles=m5_candles,
+                m5_atr=m5_atr,
+                h1_adx_val=h1_adx.adx,
+                evidence=evidence,
+            )
+            if pb_decision is not None:
+                return pb_decision
 
         return StrategyDecision(
             state="SCANNING",
             reasons=("no confirmed NASDAQ ORB+VWAP retest or VWAP trend pullback setup",),
             evidence=evidence,
+        )
+
+    def _check_key_level_clearance(
+        self,
+        snapshot: NasdaqMarketSnapshot,
+        direction: Direction,
+        entry_price: float,
+        sl_dist: float,
+        m5_atr: float,
+        evidence: dict[str, object],
+    ) -> StrategyDecision | None:
+        cfg = self.config
+        if cfg.min_key_level_room_r <= 0:
+            return None
+        break_buf = cfg.key_level_break_atr * m5_atr
+        if (
+            direction == Direction.BULLISH
+            and snapshot.prev_day_high is not None
+            and entry_price < snapshot.prev_day_high + break_buf
+            and (snapshot.prev_day_high - entry_price) < sl_dist * cfg.min_key_level_room_r
+        ):
+            evidence["blocked_key_level"] = round(snapshot.prev_day_high, snapshot.digits)
+            return StrategyDecision(
+                state="KEY_LEVEL_BLOCKED",
+                reasons=("insufficient room below Prior Day High (PDH)",),
+                evidence=evidence,
+            )
+        if (
+            direction == Direction.BEARISH
+            and snapshot.prev_day_low is not None
+            and entry_price > snapshot.prev_day_low - break_buf
+            and (entry_price - snapshot.prev_day_low) < sl_dist * cfg.min_key_level_room_r
+        ):
+            evidence["blocked_key_level"] = round(snapshot.prev_day_low, snapshot.digits)
+            return StrategyDecision(
+                state="KEY_LEVEL_BLOCKED",
+                reasons=("insufficient room above Prior Day Low (PDL)",),
+                evidence=evidence,
+            )
+        return None
+
+    def _validate_sl_dist(
+        self,
+        raw_dist: float,
+        *,
+        min_mult: float,
+        max_mult: float,
+        m5_atr: float,
+    ) -> float | None:
+        cfg = self.config
+        max_dist = max_mult * m5_atr
+        if cfg.reject_overextended_sl and raw_dist > max_dist:
+            return None
+        sl_dist = max(min_mult * m5_atr, cfg.min_sl_points, raw_dist)
+        if sl_dist > max_dist:
+            return None if cfg.reject_overextended_sl else max_dist
+        return sl_dist
+
+    def _evaluate_premarket_engine(
+        self,
+        *,
+        snapshot: NasdaqMarketSnapshot,
+        direction: Direction,
+        m5_candles: list[Candle],
+        m5_atr: float,
+        h1_adx_val: float,
+        evidence: dict[str, object],
+    ) -> StrategyDecision | None:
+        cfg = self.config
+        closes = [c.close for c in m5_candles]
+        ema20 = ema_series(closes, cfg.m5_fast_ema)
+        ema50 = ema_series(closes, cfg.m5_slow_ema)
+        rsi = wilder_rsi_series(closes, cfg.m5_rsi_period)
+        if len(rsi) < 5:
+            return None
+
+        cur = m5_candles[-1]
+        prev = m5_candles[-2]
+        recent_bars = m5_candles[-4:]
+        recent_ema20 = ema20[-4:]
+        recent_rsi = rsi[-4:]
+        tol = 0.35 * m5_atr
+
+        if direction == Direction.BULLISH:
+            if not (ema20[-1] > ema50[-1] and ema20[-1] > ema20[-2]):
+                return None
+            if not (
+                cur.close > ema20[-1]
+                and cur.close > ema50[-1]
+                and (cur.close - ema20[-1]) <= cfg.max_chase_distance_atr * m5_atr
+            ):
+                return None
+            touched = any(
+                b.low <= e20 + tol for b, e20 in zip(recent_bars, recent_ema20, strict=True)
+            )
+            rsi_ok = (
+                min(recent_rsi) <= cfg.long_rsi_pullback_max
+                and rsi[-1] > rsi[-2]
+                and 42.0 <= rsi[-1] <= 68.0
+            )
+        else:
+            if not (ema20[-1] < ema50[-1] and ema20[-1] < ema20[-2]):
+                return None
+            if not (
+                cur.close < ema20[-1]
+                and cur.close < ema50[-1]
+                and (ema20[-1] - cur.close) <= cfg.max_chase_distance_atr * m5_atr
+            ):
+                return None
+            touched = any(
+                b.high >= e20 - tol for b, e20 in zip(recent_bars, recent_ema20, strict=True)
+            )
+            rsi_ok = (
+                max(recent_rsi) >= cfg.short_rsi_pullback_min
+                and rsi[-1] < rsi[-2]
+                and 32.0 <= rsi[-1] <= 58.0
+            )
+
+        if not (touched and rsi_ok):
+            return None
+
+        pattern = detect_entry_confirmation(
+            cur,
+            prev,
+            direction,
+            atr=m5_atr,
+            min_range_atr=cfg.min_confirm_bar_atr,
+            min_body_atr=cfg.min_confirm_body_atr,
+            min_wick_atr=cfg.min_pin_wick_atr,
+        )
+        if pattern is None:
+            return None
+
+        entry_price = snapshot.ask if direction == Direction.BULLISH else snapshot.bid
+        swing_bars = m5_candles[-8:]
+        if direction == Direction.BULLISH:
+            swing = min(b.low for b in swing_bars)
+            raw_dist = (entry_price - swing) + cfg.sl_buffer_atr * m5_atr
+        else:
+            swing = max(b.high for b in swing_bars)
+            raw_dist = (swing - entry_price) + cfg.sl_buffer_atr * m5_atr
+
+        sl_dist = self._validate_sl_dist(
+            raw_dist,
+            min_mult=cfg.pullback_min_sl_atr,
+            max_mult=cfg.pullback_max_sl_atr,
+            m5_atr=m5_atr,
+        )
+        if sl_dist is None:
+            return None
+
+        blocked = self._check_key_level_clearance(
+            snapshot, direction, entry_price, sl_dist, m5_atr, evidence
+        )
+        if blocked is not None:
+            return blocked
+
+        proposal = self._build_proposal(
+            snapshot=snapshot,
+            direction=direction,
+            setup_id=f"ny_premarket_pullback_{pattern}",
+            entry_price=entry_price,
+            sl_dist=sl_dist,
+            reasons=(
+                f"NY Pre-Market H1/M15 {direction.value} trend aligned (ADX={h1_adx_val:.1f})",
+                f"M5 EMA(20) pullback & RSI resumption ({rsi[-1]:.1f}): {pattern}",
+            ),
+        )
+        if proposal is None:
+            return None
+        evidence["engine"] = proposal.setup_id
+        evidence["entry"] = str(proposal.entry)
+        evidence["stop_loss"] = str(proposal.stop_loss)
+        evidence["take_profit"] = str(proposal.take_profit)
+        evidence["reward_risk"] = str(round(proposal.reward_risk, 2))
+        return StrategyDecision(
+            state="PROPOSED", reasons=proposal.reasons, proposal=proposal, evidence=evidence
         )
 
     def _evaluate_orb_engine(
@@ -434,7 +676,8 @@ class NasdaqORBVWAPStrategy:
         m5_atr: float,
         h1_bias: Direction | None,
         m15_dir: Direction | None,
-    ) -> TradeProposal | None:
+        evidence: dict[str, object],
+    ) -> StrategyDecision | None:
         cfg = self.config
         m5_bars = snapshot.m5_bars
         cur = m5_bars[-1].candle
@@ -442,7 +685,7 @@ class NasdaqORBVWAPStrategy:
         buf = cfg.breakout_buffer_atr * m5_atr
         tol = cfg.retest_tolerance_atr * m5_atr
 
-        # Gather post-OR session bars (09:45 ET onward)
+        # Gather post-OR session bars (09:30 + or_minutes ET onward)
         session_date = opening_range.session_date
         or_end_min = 9 * 60 + 30 + cfg.or_minutes
         post_or_bars = [
@@ -458,10 +701,9 @@ class NasdaqORBVWAPStrategy:
             return None
 
         for direction in (Direction.BULLISH, Direction.BEARISH):
-            # Never take an ORB directly against a strongly aligned H1 + M15 counter-trend
-            if h1_bias is not None and m15_dir is not None:
-                if h1_bias == m15_dir and h1_bias != direction:
-                    continue
+            # Never trade ORB against macro H1 trend unless M15 has already reversed with ORB
+            if h1_bias is not None and h1_bias != direction and m15_dir != direction:
+                continue
             # Also require M15 alignment when M15 is trending clearly
             if m15_dir is not None and m15_dir != direction:
                 continue
@@ -469,7 +711,6 @@ class NasdaqORBVWAPStrategy:
             if direction == Direction.BULLISH:
                 if not (cur.close > opening_range.high + buf and cur.close > session_vwap):
                     continue
-                # Avoid chasing overextended breakouts far above ORH
                 if (cur.close - opening_range.high) > cfg.max_chase_distance_atr * m5_atr:
                     continue
             else:
@@ -478,10 +719,18 @@ class NasdaqORBVWAPStrategy:
                 if (opening_range.low - cur.close) > cfg.max_chase_distance_atr * m5_atr:
                     continue
 
-            # Check Pattern 1: Post-breakout Retest of ORH/ORL or VWAP + Candle Confirmation
+            # Check Pattern 1: Post-breakout Retest of ORH/ORL or VWAP + Quality Candle Confirmation
             prior_post = post_or_bars[:-1][-cfg.retest_max_bars_after_break :]
             setup_kind: str | None = None
-            pattern = detect_entry_confirmation(cur, prev, direction)
+            pattern = detect_entry_confirmation(
+                cur,
+                prev,
+                direction,
+                atr=m5_atr,
+                min_range_atr=cfg.min_confirm_bar_atr,
+                min_body_atr=cfg.min_confirm_body_atr,
+                min_wick_atr=cfg.min_pin_wick_atr,
+            )
 
             if prior_post and pattern is not None:
                 if direction == Direction.BULLISH:
@@ -509,7 +758,7 @@ class NasdaqORBVWAPStrategy:
             if setup_kind is None:
                 bar_range = cur.high - cur.low
                 body = abs(cur.close - cur.open)
-                if bar_range > 1e-9 and (body / bar_range) >= 0.62:
+                if bar_range >= cfg.min_confirm_bar_atr * m5_atr and (body / bar_range) >= 0.62:
                     close_loc = (cur.close - cur.low) / bar_range
                     if direction == Direction.BULLISH:
                         fresh_break = prev.close <= opening_range.high + buf
@@ -531,21 +780,42 @@ class NasdaqORBVWAPStrategy:
                 struct_level = max(opening_range.midpoint, cur.high, prev.high)
                 raw_sl_dist = (struct_level - entry_price) + cfg.sl_buffer_atr * m5_atr
 
-            sl_dist = max(
-                cfg.orb_min_sl_atr * m5_atr,
-                min(raw_sl_dist, cfg.orb_max_sl_atr * m5_atr),
+            sl_dist = self._validate_sl_dist(
+                raw_sl_dist,
+                min_mult=cfg.orb_min_sl_atr,
+                max_mult=cfg.orb_max_sl_atr,
+                m5_atr=m5_atr,
             )
-            return self._build_proposal(
+            if sl_dist is None:
+                continue
+
+            blocked = self._check_key_level_clearance(
+                snapshot, direction, entry_price, sl_dist, m5_atr, evidence
+            )
+            if blocked is not None:
+                return blocked
+
+            proposal = self._build_proposal(
                 snapshot=snapshot,
                 direction=direction,
                 setup_id=setup_kind,
                 entry_price=entry_price,
                 sl_dist=sl_dist,
                 reasons=(
-                    f"NY 15m ORB ({opening_range.low:.1f}-{opening_range.high:.1f})",
+                    f"NY {cfg.or_minutes}m ORB ({opening_range.low:.1f}-{opening_range.high:.1f})",
                     f"Session VWAP aligned ({session_vwap:.1f})",
                     f"Trigger: {setup_kind}",
                 ),
+            )
+            if proposal is None:
+                continue
+            evidence["engine"] = proposal.setup_id
+            evidence["entry"] = str(proposal.entry)
+            evidence["stop_loss"] = str(proposal.stop_loss)
+            evidence["take_profit"] = str(proposal.take_profit)
+            evidence["reward_risk"] = str(round(proposal.reward_risk, 2))
+            return StrategyDecision(
+                state="PROPOSED", reasons=proposal.reasons, proposal=proposal, evidence=evidence
             )
         return None
 
@@ -558,7 +828,8 @@ class NasdaqORBVWAPStrategy:
         m5_candles: list[Candle],
         m5_atr: float,
         h1_adx_val: float,
-    ) -> TradeProposal | None:
+        evidence: dict[str, object],
+    ) -> StrategyDecision | None:
         cfg = self.config
         closes = [c.close for c in m5_candles]
         ema20 = ema_series(closes, cfg.m5_fast_ema)
@@ -577,7 +848,13 @@ class NasdaqORBVWAPStrategy:
         if direction == Direction.BULLISH:
             if not (ema20[-1] > ema50[-1] and ema20[-1] > ema20[-2]):
                 return None
-            if cur.close <= session_vwap or cur.close < ema50[-1] - 0.50 * m5_atr:
+            value_anchor = max(session_vwap, ema20[-1])
+            if not (
+                cur.close > session_vwap
+                and cur.close > ema20[-1]
+                and cur.close > ema50[-1]
+                and (cur.close - value_anchor) <= cfg.max_chase_distance_atr * m5_atr
+            ):
                 return None
             touched = any(
                 b.low <= max(session_vwap, e20) + tol
@@ -591,7 +868,13 @@ class NasdaqORBVWAPStrategy:
         else:
             if not (ema20[-1] < ema50[-1] and ema20[-1] < ema20[-2]):
                 return None
-            if cur.close >= session_vwap or cur.close > ema50[-1] + 0.50 * m5_atr:
+            value_anchor = min(session_vwap, ema20[-1])
+            if not (
+                cur.close < session_vwap
+                and cur.close < ema20[-1]
+                and cur.close < ema50[-1]
+                and (value_anchor - cur.close) <= cfg.max_chase_distance_atr * m5_atr
+            ):
                 return None
             touched = any(
                 b.high >= min(session_vwap, e20) - tol
@@ -606,7 +889,15 @@ class NasdaqORBVWAPStrategy:
         if not (touched and rsi_ok):
             return None
 
-        pattern = detect_entry_confirmation(cur, prev, direction)
+        pattern = detect_entry_confirmation(
+            cur,
+            prev,
+            direction,
+            atr=m5_atr,
+            min_range_atr=cfg.min_confirm_bar_atr,
+            min_body_atr=cfg.min_confirm_body_atr,
+            min_wick_atr=cfg.min_pin_wick_atr,
+        )
         if pattern is None:
             return None
 
@@ -619,11 +910,22 @@ class NasdaqORBVWAPStrategy:
             swing = max(b.high for b in swing_bars)
             raw_dist = (swing - entry_price) + cfg.sl_buffer_atr * m5_atr
 
-        sl_dist = max(
-            cfg.pullback_min_sl_atr * m5_atr,
-            min(raw_dist, cfg.pullback_max_sl_atr * m5_atr),
+        sl_dist = self._validate_sl_dist(
+            raw_dist,
+            min_mult=cfg.pullback_min_sl_atr,
+            max_mult=cfg.pullback_max_sl_atr,
+            m5_atr=m5_atr,
         )
-        return self._build_proposal(
+        if sl_dist is None:
+            return None
+
+        blocked = self._check_key_level_clearance(
+            snapshot, direction, entry_price, sl_dist, m5_atr, evidence
+        )
+        if blocked is not None:
+            return blocked
+
+        proposal = self._build_proposal(
             snapshot=snapshot,
             direction=direction,
             setup_id=f"ny_vwap_pullback_{pattern}",
@@ -634,6 +936,16 @@ class NasdaqORBVWAPStrategy:
                 f"NY Session VWAP confluence ({session_vwap:.1f})",
                 f"M5 pullback & RSI resumption ({rsi[-1]:.1f}): {pattern}",
             ),
+        )
+        if proposal is None:
+            return None
+        evidence["engine"] = proposal.setup_id
+        evidence["entry"] = str(proposal.entry)
+        evidence["stop_loss"] = str(proposal.stop_loss)
+        evidence["take_profit"] = str(proposal.take_profit)
+        evidence["reward_risk"] = str(round(proposal.reward_risk, 2))
+        return StrategyDecision(
+            state="PROPOSED", reasons=proposal.reasons, proposal=proposal, evidence=evidence
         )
 
     def _build_proposal(
