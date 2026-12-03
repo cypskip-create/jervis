@@ -19,6 +19,8 @@ const state = {
   currency: 'USD',
   baseBalance: 100000,
   pendingClosePos: null,
+  closePercent: 100,
+  closeCustomLots: null,
   isChartDragging: false,
 };
 
@@ -1444,24 +1446,135 @@ async function saveControl(patch, toastMsg) {
 }
 
 // =========================================================================
-// DIRECT MT5 CLOSE POSITION MODAL
+// DIRECT MT5 CLOSE / PARTIAL CLOSE POSITION MODAL
 // =========================================================================
+
+function stepPrecision(step) {
+  const s = Number(step || 0.01);
+  if (s <= 0 || s >= 1) return 0;
+  return Math.max(0, Math.round(-Math.log10(s)));
+}
+
+function normalizePartialLots(pos, rawLots) {
+  const vStep = Number(pos.volume_step || 0.01);
+  const vMin = Number(pos.volume_min || 0.01);
+  const total = Number(pos.volume || 0);
+  const prec = stepPrecision(vStep);
+  if (rawLots >= total - vStep * 0.5) {
+    return { lots: Number(total.toFixed(prec)), remaining: 0, pct: 100, valid: true, err: '' };
+  }
+  let lots = Number((Math.round(rawLots / vStep) * vStep).toFixed(prec));
+  if (lots < vMin) {
+    return { lots, remaining: total, pct: 0, valid: false, err: `Minimum lot size is ${vMin}.` };
+  }
+  let rem = Number((total - lots).toFixed(prec));
+  if (rem > 0 && rem < vMin) {
+    const adj = Number((lots - vStep).toFixed(prec));
+    const adjRem = Number((total - adj).toFixed(prec));
+    if (adj >= vMin && adjRem >= vMin) {
+      lots = adj;
+      rem = adjRem;
+    } else {
+      return {
+        lots,
+        remaining: rem,
+        pct: Math.round((lots / total) * 100),
+        valid: false,
+        err: `Remaining ${rem} lots is below min lot (${vMin}). Use 100%.`,
+      };
+    }
+  }
+  return { lots, remaining: Math.max(0, rem), pct: Math.round((lots / total) * 100), valid: true, err: '' };
+}
+
+function updateClosePreview(fromInput = false) {
+  const pos = state.pendingClosePos;
+  if (!pos) return;
+  const total = Number(pos.volume || 0);
+  const vStep = Number(pos.volume_step || 0.01);
+  const prec = stepPrecision(vStep);
+  const lotsInput = $('#close-pos-lots');
+
+  let targetLots;
+  if (fromInput) {
+    targetLots = Number(lotsInput.value || 0);
+  } else {
+    targetLots = state.closePercent >= 100 ? total : total * (state.closePercent / 100);
+  }
+
+  const calc = normalizePartialLots(pos, targetLots);
+  state.closeCustomLots = calc.lots;
+  if (!fromInput) {
+    lotsInput.value = calc.lots.toFixed(prec);
+  }
+
+  const netFloat = Number(pos.profit || 0) + Number(pos.swap || 0);
+  const estPnl = total > 0 ? netFloat * (calc.lots / total) : 0;
+
+  $('#close-pos-summary').innerHTML = `
+    <span>Closing <strong>${calc.lots.toFixed(prec)}</strong> lots (<strong class="${pnlClass(estPnl)}">${fmtMoney(estPnl, true)}</strong>)</span>
+    <span>Remaining <strong>${calc.remaining.toFixed(prec)}</strong> lots</span>
+  `;
+
+  const errEl = $('#close-pos-error');
+  const btn = $('#close-pos-confirm');
+  if (!calc.valid) {
+    errEl.textContent = calc.err;
+    errEl.classList.remove('hidden');
+    btn.disabled = true;
+    btn.textContent = 'Invalid Volume';
+  } else {
+    errEl.classList.add('hidden');
+    btn.disabled = false;
+    btn.textContent =
+      calc.remaining <= 0
+        ? `Close 100% (${calc.lots.toFixed(prec)} lots)`
+        : `Close ${calc.pct}% (${calc.lots.toFixed(prec)} lots)`;
+  }
+}
 
 function openCloseDialog(pos) {
   state.pendingClosePos = pos;
+  state.closePercent = 100;
   const d = pos.digits || 5;
+  const vStep = Number(pos.volume_step || 0.01);
+  const vMin = Number(pos.volume_min || 0.01);
   const netFloat = Number(pos.profit || 0) + Number(pos.swap || 0);
+
   $('#close-pos-title').textContent = `Close #${pos.ticket} · ${pos.symbol} ${pos.direction}`;
   $('#close-pos-sub').textContent = `${botLabel(pos.bot)} · Opened ${fmtTime(pos.open_time)} UTC`;
   $('#close-pos-details').innerHTML = `
-    <div class="kv-item"><div class="kv-k">Volume</div><div class="kv-v">${Number(pos.volume).toFixed(2)} lots</div></div>
+    <div class="kv-item"><div class="kv-k">Open Volume</div><div class="kv-v">${Number(pos.volume).toFixed(2)} lots</div></div>
     <div class="kv-item"><div class="kv-k">Entry</div><div class="kv-v">${Number(pos.open_price).toFixed(d)}</div></div>
     <div class="kv-item"><div class="kv-k">Live Price</div><div class="kv-v">${Number(pos.current_price).toFixed(d)}</div></div>
     <div class="kv-item"><div class="kv-k">Floating P&amp;L</div><div class="kv-v ${pnlClass(netFloat)}">${fmtMoney(netFloat, true)}</div></div>
   `;
-  const btn = $('#close-pos-confirm');
-  btn.disabled = false;
-  btn.textContent = 'Close Position';
+
+  const lotsInput = $('#close-pos-lots');
+  lotsInput.step = String(vStep);
+  lotsInput.min = String(vMin);
+  lotsInput.max = String(pos.volume);
+
+  $$('[data-close-pct]').forEach((b) => b.classList.toggle('active', Number(b.dataset.closePct) === 100));
+
+  // Only show the MT5 API notice when MT5 explicitly reports it is disabled
+  const acct = state.overview?.account;
+  const warnEl = $('#close-pos-api-warn');
+  if (acct && acct.connected && acct.tradeapi_disabled === true) {
+    warnEl.innerHTML =
+      '<strong>MT5 Python API trading is currently blocked:</strong> In MT5 press <code>Ctrl + O</code> → <strong>Expert Advisors</strong> → uncheck <strong>"Disable algorithmic trading via external Python API"</strong> → click <strong>OK</strong>.';
+    warnEl.classList.remove('hidden');
+  } else if (acct && acct.connected && acct.trade_allowed === false) {
+    warnEl.innerHTML =
+      '<strong>MT5 Algo Trading is OFF:</strong> Press <code>Ctrl + E</code> (or click the Algo Trading button green) in MetaTrader 5 to enable closing.';
+    warnEl.classList.remove('hidden');
+  } else {
+    warnEl.innerHTML = '';
+    warnEl.classList.add('hidden');
+  }
+
+  $('#close-pos-error').classList.add('hidden');
+  updateClosePreview(false);
   $('#close-pos-dialog').showModal();
 }
 
@@ -1469,24 +1582,50 @@ async function confirmClosePosition() {
   const pos = state.pendingClosePos;
   if (!pos) return;
   const btn = $('#close-pos-confirm');
+  const errEl = $('#close-pos-error');
+
+  const targetLots = Number(state.closeCustomLots || pos.volume);
+  const vStep = Number(pos.volume_step || 0.01);
+  const isFull = targetLots >= Number(pos.volume) - vStep * 0.5;
+
+  // Guard against talking to an outdated server process that only knows 100% close
+  if (!isFull && !state.overview?.capabilities?.partial_close) {
+    errEl.textContent =
+      'Restart your local server (close the terminal and run start_dashboard.bat) once so partial closing is active.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+
   btn.disabled = true;
-  btn.textContent = 'Closing…';
+  btn.textContent = 'Executing…';
+  errEl.classList.add('hidden');
+
+  const payload = isFull
+    ? { percent: 100 }
+    : state.closePercent > 0 && state.closePercent < 100
+      ? { percent: state.closePercent, volume: targetLots }
+      : { volume: targetLots };
+
   try {
-    const res = await apiPost(`/api/positions/${pos.ticket}/close`);
+    const res = await apiPost(`/api/positions/${pos.ticket}/close`, payload);
     if (res.ok) {
       $('#close-pos-dialog').close();
       state.pendingClosePos = null;
-      showToast(`Closed #${pos.ticket} (${pos.symbol}) at ${res.close_price}`);
+      const msg = res.is_partial
+        ? `Partially closed ${res.closed_volume} lots of ${pos.symbol} (${res.remaining_volume} lots left) @ ${res.close_price}`
+        : `Closed #${pos.ticket} (${pos.symbol} ${res.closed_volume} lots) @ ${res.close_price}`;
+      showToast(msg);
       await refreshAll();
     } else {
+      errEl.textContent = res.error || 'Failed to close position';
+      errEl.classList.remove('hidden');
       showToast(res.error || 'Failed to close position');
-      btn.disabled = false;
-      btn.textContent = 'Close Position';
+      updateClosePreview(true);
     }
   } catch (err) {
-    showToast(`Close request failed: ${err.message}`);
-    btn.disabled = false;
-    btn.textContent = 'Close Position';
+    errEl.textContent = `Close request failed: ${err.message}`;
+    errEl.classList.remove('hidden');
+    updateClosePreview(true);
   }
 }
 
@@ -1718,9 +1857,21 @@ function initEvents() {
     await saveControl({ forex_pairs: allOff }, 'All Forex & Gold pairs paused');
   });
 
-  // Close Position Dialog
+  // Close / Partial Close Position Dialog
   $('#close-pos-cancel').addEventListener('click', () => $('#close-pos-dialog').close());
   $('#close-pos-confirm').addEventListener('click', confirmClosePosition);
+  $$('[data-close-pct]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.closePercent = Number(btn.dataset.closePct);
+      $$('[data-close-pct]').forEach((b) => b.classList.toggle('active', b === btn));
+      updateClosePreview(false);
+    });
+  });
+  $('#close-pos-lots').addEventListener('input', () => {
+    $$('[data-close-pct]').forEach((b) => b.classList.remove('active'));
+    state.closePercent = 0;
+    updateClosePreview(true);
+  });
 
   // Trade Journal Form
   $('#tj-cancel').addEventListener('click', () => $('#trade-dialog').close());

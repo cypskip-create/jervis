@@ -460,24 +460,47 @@
     </div>
   </div>
 
-  <!-- Native Modal Dialog: Close Position Confirmation -->
+  <!-- Native Modal Dialog: Close / Partial Close Position -->
   <dialog id="close-pos-dialog" closedby="any" aria-labelledby="close-pos-title">
     <div class="dialog-head">
       <div>
         <h1 id="close-pos-title" class="dialog-title">Close Live Position</h1>
-        <p class="hint" id="close-pos-sub">This sends an immediate market close order to MT5.</p>
+        <p class="hint" id="close-pos-sub">Sends an immediate full or partial market close order to MT5.</p>
       </div>
       <form method="dialog">
         <button type="submit" class="icon-close" aria-label="Cancel">✕</button>
       </form>
     </div>
     <div class="dialog-body">
+      <div class="api-warn hidden" id="close-pos-api-warn"></div>
       <div class="kv-strip" id="close-pos-details"></div>
+
+      <div class="partial-box">
+        <div class="partial-head">
+          <span class="partial-label">Close Amount</span>
+          <div class="partial-presets" role="group" aria-label="Partial close presets">
+            <button type="button" class="preset-btn" data-close-pct="25">25%</button>
+            <button type="button" class="preset-btn" data-close-pct="50">50%</button>
+            <button type="button" class="preset-btn" data-close-pct="75">75%</button>
+            <button type="button" class="preset-btn active" data-close-pct="100">100%</button>
+          </div>
+        </div>
+        <div class="partial-row">
+          <label class="partial-lot-field">
+            <span>Custom Lots</span>
+            <input type="number" id="close-pos-lots" class="ctrl-input mono" step="0.01" min="0.01" />
+          </label>
+          <div class="partial-summary" id="close-pos-summary"></div>
+        </div>
+      </div>
+
+      <div class="api-warn hidden" id="close-pos-error"></div>
+
       <div class="dialog-footer">
-        <span class="hint" id="close-pos-warn">Closing cannot be undone.</span>
+        <span class="hint" id="close-pos-warn">Executes immediately at current market price.</span>
         <div class="dialog-actions">
           <button type="button" class="btn-flat" id="close-pos-cancel">Cancel</button>
-          <button type="button" class="btn-danger" id="close-pos-confirm" autofocus>Close Position</button>
+          <button type="button" class="btn-danger" id="close-pos-confirm" autofocus>Close 100%</button>
         </div>
       </div>
     </div>

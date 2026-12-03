@@ -43,10 +43,15 @@ def main() -> None:
         action="store_true",
         help="Automatically open the dashboard in your default browser",
     )
+    parser.add_argument(
+        "--reload",
+        action="store_true",
+        help="Auto-reload server when dashboard Python files change",
+    )
     args = parser.parse_args()
 
     url = f"http://{args.host}:{args.port}"
-    print(f"Jervis Control Center starting at {url} (read-only MT5 sync, bots untouched)")
+    print(f"Jervis Control Center starting at {url} (bots untouched)")
 
     if args.open_browser:
         def _open() -> None:
@@ -55,9 +60,20 @@ def main() -> None:
 
         threading.Thread(target=_open, daemon=True).start()
 
-    reader = ReadOnlyMT5Reader(terminal_path=args.terminal_path)
-    app = create_app(data_dir=Path(args.data_dir), reader=reader)
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    if args.reload and args.data_dir == "data" and args.terminal_path is None:
+        uvicorn.run(
+            "trading_platform.dashboard.server:create_app",
+            factory=True,
+            host=args.host,
+            port=args.port,
+            reload=True,
+            reload_dirs=[str(Path(__file__).resolve().parent)],
+            log_level="warning",
+        )
+    else:
+        reader = ReadOnlyMT5Reader(terminal_path=args.terminal_path)
+        app = create_app(data_dir=Path(args.data_dir), reader=reader)
+        uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

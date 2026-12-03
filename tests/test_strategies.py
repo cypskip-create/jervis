@@ -403,7 +403,7 @@ class MTFStrategyTests(unittest.TestCase):
         h1 = tuple(_trend_candles(240, start=1.0500, step=0.0003, spread_bar=0.0008))
         m15 = tuple(_trend_candles(100, start=1.1000, step=0.0002, spread_bar=0.0006))
         m5 = list(_bullish_pullback_m5(base=1.1050))
-        # Valid proposal must respect 8-pip EURUSD SL floor
+        # Valid proposal must respect 6-pip EURUSD SL floor
         snap = MTFMarketSnapshot(
             symbol="EURUSD",
             asset_class="forex",
@@ -418,7 +418,7 @@ class MTFStrategyTests(unittest.TestCase):
         dec = MTFTrendPullbackStrategy().analyze(snap)
         self.assertEqual(dec.state, "PROPOSED", f"unexpected: {dec}")
         assert dec.proposal is not None
-        self.assertGreaterEqual(float(dec.proposal.entry - dec.proposal.stop_loss), 0.00079)
+        self.assertGreaterEqual(float(dec.proposal.entry - dec.proposal.stop_loss), 0.00059)
         self.assertIn("quality_score", dec.evidence)
 
         # Inject a deep swing wick 30 pips below entry so raw_sl_dist > 2.5 * ATR -> rejected!

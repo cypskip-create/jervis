@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import math
 import threading
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
@@ -142,6 +143,13 @@ class ReadOnlyMT5Reader:
                         initial_deposit += profit_val
 
             demo_mode = int(getattr(mt5, "ACCOUNT_TRADE_MODE_DEMO", 0))
+            term_raw = mt5.terminal_info()
+            term_trade_allowed = (
+                bool(getattr(term_raw, "trade_allowed", False)) if term_raw else False
+            )
+            term_api_disabled = (
+                bool(getattr(term_raw, "tradeapi_disabled", False)) if term_raw else False
+            )
             account = AccountSnapshot(
                 connected=True,
                 source="live_mt5",
@@ -156,6 +164,8 @@ class ReadOnlyMT5Reader:
                 margin_level=float(getattr(acct_raw, "margin_level", 0.0)),
                 floating_profit=float(getattr(acct_raw, "profit", 0.0)),
                 initial_deposit=initial_deposit,
+                trade_allowed=term_trade_allowed,
+                tradeapi_disabled=term_api_disabled,
                 updated_at=now_utc.isoformat(),
             )
 
@@ -169,6 +179,9 @@ class ReadOnlyMT5Reader:
                 open_ts = float(getattr(p, "time", 0)) - srv_offset
                 open_dt = datetime.fromtimestamp(open_ts, tz=UTC)
                 dur_min = max(0.0, (now_utc - open_dt).total_seconds() / 60.0)
+                sinfo = mt5.symbol_info(sym)
+                v_min = float(getattr(sinfo, "volume_min", 0.01) or 0.01) if sinfo else 0.01
+                v_step = float(getattr(sinfo, "volume_step", 0.01) or 0.01) if sinfo else 0.01
                 open_positions.append(
                     OpenPositionRecord(
                         ticket=int(getattr(p, "ticket", 0)),
@@ -188,6 +201,8 @@ class ReadOnlyMT5Reader:
                         duration_minutes=dur_min,
                         comment=comment,
                         digits=self._digits_for(mt5, sym, digits_cache),
+                        volume_min=v_min,
+                        volume_step=v_step,
                     )
                 )
             open_positions.sort(key=lambda item: item.open_time, reverse=True)
@@ -350,12 +365,40 @@ class ReadOnlyMT5Reader:
             closed_trades.sort(key=lambda t: t.close_time, reverse=True)
             return account, open_positions, closed_trades, ""
 
-    def close_position(self, ticket: int) -> dict[str, Any]:
-        """Explicitly close a single open MT5 position by ticket with filling-mode fallback."""
+    def close_position(
+        self,
+        ticket: int,
+        *,
+        percent: float = 100.0,
+        volume: float | None = None,
+    ) -> dict[str, Any]:
+        """Explicitly close a full or partial MT5 position by ticket with broker-safe lot math."""
         with self._lock:
             mt5 = self._ensure_connected()
             if mt5 is None:
                 return {"ok": False, "error": self._last_error or "MT5 terminal is not connected."}
+
+            term_info = mt5.terminal_info()
+            if term_info is not None:
+                if getattr(term_info, "tradeapi_disabled", False):
+                    return {
+                        "ok": False,
+                        "code": "PYTHON_API_DISABLED",
+                        "error": (
+                            'MT5 blocks external Python trades ("Disable algorithmic trading via '
+                            'external Python API" is checked). In MT5 press Ctrl+O -> Expert '
+                            "Advisors -> uncheck that box -> click OK."
+                        ),
+                    }
+                if not getattr(term_info, "trade_allowed", True):
+                    return {
+                        "ok": False,
+                        "code": "ALGO_TRADING_OFF",
+                        "error": (
+                            "MT5 Algo Trading is currently OFF in the terminal toolbar. "
+                            "Press Ctrl+E (or click Algo Trading green) in MT5 and retry."
+                        ),
+                    }
 
             positions = mt5.positions_get(ticket=ticket)
             if not positions:
@@ -363,7 +406,7 @@ class ReadOnlyMT5Reader:
 
             pos = positions[0]
             symbol = str(getattr(pos, "symbol", ""))
-            volume = float(getattr(pos, "volume", 0.0))
+            pos_volume = float(getattr(pos, "volume", 0.0))
             magic = int(getattr(pos, "magic", 0))
             pos_type = int(getattr(pos, "type", 0))
             pos_buy = int(getattr(mt5, "POSITION_TYPE_BUY", 0))
@@ -371,6 +414,16 @@ class ReadOnlyMT5Reader:
             tick = mt5.symbol_info_tick(symbol)
             if tick is None:
                 return {"ok": False, "error": f"No live market tick available for {symbol}."}
+
+            sym_info = mt5.symbol_info(symbol)
+            close_vol, remaining_vol, vol_err = self._compute_close_volume(
+                pos_volume=pos_volume,
+                percent=percent,
+                explicit_volume=volume,
+                sym_info=sym_info,
+            )
+            if vol_err:
+                return {"ok": False, "ticket": ticket, "symbol": symbol, "error": vol_err}
 
             is_buy = pos_type == pos_buy
             close_type = (
@@ -382,7 +435,6 @@ class ReadOnlyMT5Reader:
             if close_price <= 0.0:
                 return {"ok": False, "error": f"Invalid live quote for {symbol}."}
 
-            sym_info = mt5.symbol_info(symbol)
             filling_modes = self._filling_candidates(mt5, sym_info)
             action_deal = int(getattr(mt5, "TRADE_ACTION_DEAL", 1))
             order_time_gtc = int(getattr(mt5, "ORDER_TIME_GTC", 0))
@@ -390,6 +442,7 @@ class ReadOnlyMT5Reader:
                 int(getattr(mt5, "TRADE_RETCODE_DONE", 10009)),
                 int(getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)),
             }
+            is_partial = remaining_vol > 0.0
 
             last_retcode = 0
             last_comment = ""
@@ -397,13 +450,13 @@ class ReadOnlyMT5Reader:
                 req = {
                     "action": action_deal,
                     "symbol": symbol,
-                    "volume": volume,
+                    "volume": close_vol,
                     "type": close_type,
                     "position": ticket,
                     "price": close_price,
                     "deviation": 30,
                     "magic": magic,
-                    "comment": "Jervis Dashboard close",
+                    "comment": "Jervis partial close" if is_partial else "Jervis Dashboard close",
                     "type_time": order_time_gtc,
                     "type_filling": fill_mode,
                 }
@@ -418,23 +471,84 @@ class ReadOnlyMT5Reader:
                         "ok": True,
                         "ticket": ticket,
                         "symbol": symbol,
-                        "volume": volume,
+                        "volume": close_vol,
+                        "closed_volume": close_vol,
+                        "remaining_volume": remaining_vol,
+                        "is_partial": is_partial,
                         "direction": "BUY" if is_buy else "SELL",
                         "close_price": float(getattr(result, "price", close_price) or close_price),
                         "retcode": last_retcode,
                         "comment": last_comment,
                     }
 
+            extra_hint = (
+                'In MT5 press Ctrl+O -> Expert Advisors -> uncheck "Disable algorithmic '
+                'trading via external Python API" and keep Algo Trading green.'
+                if last_retcode == 10027
+                else "Ensure Algo Trading is enabled in MT5."
+            )
             return {
                 "ok": False,
                 "ticket": ticket,
                 "symbol": symbol,
                 "retcode": last_retcode,
-                "error": (
-                    f"MT5 rejected close ({last_retcode}: {last_comment}). "
-                    "Ensure Algo Trading is enabled in MT5."
-                ),
+                "error": f"MT5 rejected close ({last_retcode}: {last_comment}). {extra_hint}",
             }
+
+    @staticmethod
+    def _compute_close_volume(
+        *,
+        pos_volume: float,
+        percent: float,
+        explicit_volume: float | None,
+        sym_info: Any,
+    ) -> tuple[float, float, str]:
+        """Normalize partial or full close lot size against symbol volume_min/volume_step."""
+        v_min = float(getattr(sym_info, "volume_min", 0.01) or 0.01) if sym_info else 0.01
+        v_max = float(getattr(sym_info, "volume_max", 1000.0) or 1000.0) if sym_info else 1000.0
+        v_step = float(getattr(sym_info, "volume_step", 0.01) or 0.01) if sym_info else 0.01
+        precision = max(0, int(round(-math.log10(v_step)))) if 0 < v_step < 1 else 0
+
+        if explicit_volume is None and percent >= 99.99:
+            return round(pos_volume, precision), 0.0, ""
+
+        target = (
+            float(explicit_volume)
+            if explicit_volume is not None
+            else pos_volume * (max(0.0, min(100.0, float(percent))) / 100.0)
+        )
+        if target >= pos_volume - (v_step * 0.5):
+            return round(pos_volume, precision), 0.0, ""
+
+        norm = round(round(target / v_step) * v_step, precision)
+        if norm < v_min:
+            return (
+                0.0,
+                pos_volume,
+                f"Partial volume ({norm:.{precision}f}) is below minimum lot ({v_min}).",
+            )
+        if norm > v_max:
+            norm = round(math.floor(v_max / v_step) * v_step, precision)
+
+        remainder = round(pos_volume - norm, precision)
+        if 0.0 < remainder < v_min:
+            # Step down by one increment so remainder stays >= v_min if possible
+            adjusted = round(norm - v_step, precision)
+            adj_rem = round(pos_volume - adjusted, precision)
+            if adjusted >= v_min and adj_rem >= v_min:
+                norm = adjusted
+                remainder = adj_rem
+            else:
+                return (
+                    0.0,
+                    pos_volume,
+                    (
+                        f"Remaining volume ({remainder:.{precision}f}) would be below minimum "
+                        f"lot ({v_min}). Close 100% instead."
+                    ),
+                )
+
+        return norm, max(0.0, remainder), ""
 
     @staticmethod
     def _filling_candidates(mt5: Any, sym_info: Any) -> list[int]:

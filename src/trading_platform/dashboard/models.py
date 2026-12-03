@@ -69,6 +69,8 @@ class AccountSnapshot:
     margin_level: float = 0.0
     floating_profit: float = 0.0
     initial_deposit: float = 0.0
+    trade_allowed: bool = True
+    tradeapi_disabled: bool = False
     updated_at: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -86,6 +88,8 @@ class AccountSnapshot:
             "margin_level": round(self.margin_level, 2),
             "floating_profit": round(self.floating_profit, 2),
             "initial_deposit": round(self.initial_deposit, 2),
+            "trade_allowed": self.trade_allowed,
+            "tradeapi_disabled": self.tradeapi_disabled,
             "updated_at": self.updated_at,
         }
 
@@ -109,6 +113,8 @@ class OpenPositionRecord:
     duration_minutes: float
     comment: str = ""
     digits: int = 5
+    volume_min: float = 0.01
+    volume_step: float = 0.01
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -130,6 +136,8 @@ class OpenPositionRecord:
             "duration_minutes": round(self.duration_minutes, 1),
             "comment": self.comment,
             "digits": self.digits,
+            "volume_min": self.volume_min,
+            "volume_step": self.volume_step,
         }
 
 

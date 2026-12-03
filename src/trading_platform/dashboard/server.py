@@ -53,6 +53,11 @@ class ControlUpdatePayload(BaseModel):
     pair_notes: dict[str, str] | None = None
 
 
+class ClosePositionPayload(BaseModel):
+    percent: float | None = Field(default=None, gt=0.0, le=100.0)
+    volume: float | None = Field(default=None, gt=0.0)
+
+
 def create_app(
     *,
     data_dir: Path | None = None,
@@ -102,6 +107,7 @@ def create_app(
         control = store.load_control_state()
         return {
             "bot_filter": bot,
+            "capabilities": {"partial_close": True},
             "account": account.to_dict(),
             "connection_error": err,
             "open_positions": [p.to_dict() for p in open_pos],
@@ -262,8 +268,17 @@ def create_app(
         }
 
     @app.post("/api/positions/{ticket}/close")
-    def close_open_position(ticket: int) -> dict[str, Any]:
-        result = mt5_reader.close_position(ticket)
+    def close_open_position(
+        ticket: int,
+        body: ClosePositionPayload | None = None,
+    ) -> dict[str, Any]:
+        payload = body or ClosePositionPayload()
+        pct = 100.0 if payload.percent is None else payload.percent
+        result = mt5_reader.close_position(
+            ticket,
+            percent=pct,
+            volume=payload.volume,
+        )
         if result.get("ok"):
             _sync_live(bot="all", days=180)
         return result

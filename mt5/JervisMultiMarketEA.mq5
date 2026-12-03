@@ -44,8 +44,8 @@ input double InpMinM15AtrRatio        = 0.55;    // Min M15 ATR / SMA(ATR,20) vo
 input double InpMaxForexSpreadPips    = 2.5;     // Max spread for FX majors (pips)
 input double InpMaxJpyCrossSpreadPips = 3.5;     // Max spread for volatile JPY crosses (pips)
 input double InpMaxGoldSpread         = 0.65;    // Max spread for Gold XAUUSD (price units)
-input double InpMinForexSLPips        = 8.0;     // Min SL floor for FX majors (pips - avoids tiny-stop fee drag)
-input double InpMinJpyCrossSLPips     = 12.0;    // Min SL floor for JPY crosses (pips)
+input double InpMinForexSLPips        = 6.0;     // Min SL floor for FX majors (pips - avoids tiny-stop fee drag)
+input double InpMinJpyCrossSLPips     = 10.0;    // Min SL floor for JPY crosses (pips)
 input double InpMinGoldSLPrice        = 2.00;    // Min SL floor for Gold XAUUSD (price units)
 input double InpForexTargetRR         = 2.0;     // Hard Take Profit R:R for Forex
 input double InpGoldTargetRR          = 2.2;     // Hard Take Profit R:R for Gold
@@ -1168,7 +1168,6 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
    datetime closed_bar = m5[1].time;
    if(closed_bar == g_markets[i].last_m5_bar)
       return false;
-   g_markets[i].last_m5_bar = closed_bar;
 
    // Fresh-bar guard: never chase a stale M5 close after restart/reconnect/cooldown
    if(InpMaxBarAgeSeconds > 0 && !MQLInfoInteger(MQL_TESTER))
@@ -1176,12 +1175,13 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
       long bar_age_sec = (long)(TimeTradeServer() - m5[0].time);
       if(bar_age_sec > InpMaxBarAgeSeconds)
         {
+         g_markets[i].last_m5_bar = closed_bar;
          g_markets[i].status = StringFormat("stale M5 bar skipped (%ds old)", (int)bar_age_sec);
          return false;
         }
      }
 
-   // Quote & spread check
+   // Quote & indicator load (do NOT stamp last_m5_bar until tick & all indicator buffers are ready!)
    MqlTick tick;
    if(!SymbolInfoTick(sym, tick) || tick.bid <= 0.0 || tick.ask <= 0.0)
      {
@@ -1200,17 +1200,34 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
    MqlRates h1[];
    ArraySetAsSeries(h1, true);
 
+   double m15_atr[];
+   ArraySetAsSeries(m15_atr, true);
+
+   double m5_e20[], m5_e50[], m5_rsi[], m5_atr[];
+   ArraySetAsSeries(m5_e20, true);
+   ArraySetAsSeries(m5_e50, true);
+   ArraySetAsSeries(m5_rsi, true);
+   ArraySetAsSeries(m5_atr, true);
+
    if(CopyBuffer(g_markets[i].h1_ema50, 0, 1, 5, h1_e50) < 5 ||
       CopyBuffer(g_markets[i].h1_ema200, 0, 1, 2, h1_e200) < 2 ||
       CopyBuffer(g_markets[i].h1_adx, 0, 1, 2, h1_adx) < 2 ||
       CopyBuffer(g_markets[i].h1_adx, 1, 1, 2, h1_pdi) < 2 ||
       CopyBuffer(g_markets[i].h1_adx, 2, 1, 2, h1_mdi) < 2 ||
       CopyBuffer(g_markets[i].h1_atr, 0, 1, 2, h1_atr) < 2 ||
-      CopyRates(sym, PERIOD_H1, 1, 2, h1) < 2)
+      CopyRates(sym, PERIOD_H1, 1, 2, h1) < 2 ||
+      CopyBuffer(g_markets[i].m15_atr, 0, 1, 21, m15_atr) < 20 ||
+      CopyBuffer(g_markets[i].m5_ema20, 0, 1, 5, m5_e20) < 5 ||
+      CopyBuffer(g_markets[i].m5_ema50, 0, 1, 2, m5_e50) < 2 ||
+      CopyBuffer(g_markets[i].m5_rsi, 0, 1, 5, m5_rsi) < 5 ||
+      CopyBuffer(g_markets[i].m5_atr, 0, 1, 2, m5_atr) < 2)
      {
-      g_markets[i].status = "loading H1 history";
+      g_markets[i].status = "syncing indicator buffers";
       return false;
      }
+
+   // All data & indicators for this closed M5 bar are ready — now mark bar consumed
+   g_markets[i].last_m5_bar = closed_bar;
 
    int dir = 0;
    if(h1[0].close > h1_e50[0] && h1_e50[0] > h1_e200[0] &&
@@ -1248,13 +1265,6 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
       return false;
      }
 
-   double m15_atr[];
-   ArraySetAsSeries(m15_atr, true);
-   if(CopyBuffer(g_markets[i].m15_atr, 0, 1, 21, m15_atr) < 20)
-     {
-      g_markets[i].status = "loading M15 ATR";
-      return false;
-     }
    double atr_sum = 0.0;
    for(int k = 0; k < 20; k++) atr_sum += m15_atr[k];
    double atr_avg = atr_sum / 20.0;
@@ -1264,22 +1274,7 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
       return false;
      }
 
-   // 3. M5 Execution Indicators & Spread / Spike Filters
-   double m5_e20[], m5_e50[], m5_rsi[], m5_atr[];
-   ArraySetAsSeries(m5_e20, true);
-   ArraySetAsSeries(m5_e50, true);
-   ArraySetAsSeries(m5_rsi, true);
-   ArraySetAsSeries(m5_atr, true);
-
-   if(CopyBuffer(g_markets[i].m5_ema20, 0, 1, 5, m5_e20) < 5 ||
-      CopyBuffer(g_markets[i].m5_ema50, 0, 1, 2, m5_e50) < 2 ||
-      CopyBuffer(g_markets[i].m5_rsi, 0, 1, 5, m5_rsi) < 5 ||
-      CopyBuffer(g_markets[i].m5_atr, 0, 1, 2, m5_atr) < 2)
-     {
-      g_markets[i].status = "loading M5 indicators";
-      return false;
-     }
-
+   // 3. M5 Execution Spread & Spike Filters
    double atr = m5_atr[0];
    if(atr <= 0.0)
      {
@@ -1371,9 +1366,9 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
      }
    double sl_floor = MinSLFloorPrice(g_markets[i]);
    double sl_dist  = MathMax(MathMax(min_sl_mult * atr, sl_floor), raw_dist);
-   if(sl_dist > max_sl_mult * atr)
+   if(sl_dist > 5.5 * atr)
      {
-      g_markets[i].status = "blocked: M5 ATR too low for SL floor";
+      g_markets[i].status = "blocked: dead-market M5 ATR too low for SL floor";
       return false;
      }
 
@@ -1596,13 +1591,15 @@ bool PortfolioRiskGatesPass(const string canonical, const string broker_sym, str
      {
       ulong ticket = PositionGetTicket(p);
       if(ticket == 0) continue;
-      open_total++;
       string psym = PositionGetString(POSITION_SYMBOL);
       if(psym == broker_sym)
         {
          reason = "position already open on symbol";
          return false;
         }
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
+         continue;
+      open_total++;
       int midx = FindMarketIndexByBroker(psym);
       string pcanon = (midx >= 0) ? g_markets[midx].canonical : psym;
       string pc1 = "", pc2 = "";
@@ -1667,7 +1664,7 @@ datetime StartOfWeek()
 
 double ClosedTradingPnl(const datetime since)
   {
-   if(!HistorySelect(since, TimeTradeServer()))
+   if(!HistorySelect(since, TimeTradeServer() + 60))
       return 0.0;
    double result = 0.0;
    for(int i = 0; i < HistoryDealsTotal(); i++)
@@ -1689,19 +1686,21 @@ bool HasRecentSymbolLoss(const string sym, const int cooldown_minutes)
    if(cooldown_minutes <= 0)
       return false;
    datetime now_srv = TimeTradeServer();
-   if(!HistorySelect(now_srv - cooldown_minutes * 60, now_srv))
+   if(!HistorySelect(now_srv - cooldown_minutes * 60, now_srv + 60))
       return false;
+   double scratch_floor = MathMax(5.0, AccountInfoDouble(ACCOUNT_BALANCE) * 0.0005);
    for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
      {
       ulong tk = HistoryDealGetTicket(i);
       if(tk == 0) continue;
+      if((ulong)HistoryDealGetInteger(tk, DEAL_MAGIC) != InpMagic) continue;
       if(HistoryDealGetString(tk, DEAL_SYMBOL) != sym) continue;
       if(HistoryDealGetInteger(tk, DEAL_ENTRY) != DEAL_ENTRY_OUT) continue;
       double net = HistoryDealGetDouble(tk, DEAL_PROFIT)
                    + HistoryDealGetDouble(tk, DEAL_SWAP)
                    + HistoryDealGetDouble(tk, DEAL_COMMISSION)
                    + HistoryDealGetDouble(tk, DEAL_FEE);
-      if(net < 0.0)
+      if(net < -scratch_floor)
          return true;
      }
    return false;
@@ -1709,20 +1708,22 @@ bool HasRecentSymbolLoss(const string sym, const int cooldown_minutes)
 
 int CountTodaySymbolLosses(const string sym)
   {
-   if(!HistorySelect(StartOfDay(), TimeTradeServer()))
+   if(!HistorySelect(StartOfDay(), TimeTradeServer() + 60))
       return 0;
+   double scratch_floor = MathMax(5.0, AccountInfoDouble(ACCOUNT_BALANCE) * 0.0005);
    int losses = 0;
    for(int i = 0; i < HistoryDealsTotal(); i++)
      {
       ulong tk = HistoryDealGetTicket(i);
       if(tk == 0) continue;
+      if((ulong)HistoryDealGetInteger(tk, DEAL_MAGIC) != InpMagic) continue;
       if(HistoryDealGetString(tk, DEAL_SYMBOL) != sym) continue;
       if(HistoryDealGetInteger(tk, DEAL_ENTRY) != DEAL_ENTRY_OUT) continue;
       double net = HistoryDealGetDouble(tk, DEAL_PROFIT)
                    + HistoryDealGetDouble(tk, DEAL_SWAP)
                    + HistoryDealGetDouble(tk, DEAL_COMMISSION)
                    + HistoryDealGetDouble(tk, DEAL_FEE);
-      if(net < 0.0)
+      if(net < -scratch_floor)
          losses++;
      }
    return losses;
@@ -1800,8 +1801,15 @@ void RenderDashboard()
                              InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY");
    if(g_multi_chart_warn)
       out += "WARNING: Duplicate EA chart detected! Keep EA on ONE chart only (mutex active).\n";
+   int own_open = 0;
+   for(int p = 0; p < PositionsTotal(); p++)
+     {
+      ulong tk = PositionGetTicket(p);
+      if(tk != 0 && (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagic)
+         own_open++;
+     }
    out += StringFormat("Strategy: H1/M15 -> M5 Ranked Pullback | Risk: %.2f%% | Open: %d/%d | Max/Ccy: %d\n",
-                       InpRiskPercent, PositionsTotal(), InpMaxOpenPositions, InpMaxPerCurrency);
+                       InpRiskPercent, own_open, InpMaxOpenPositions, InpMaxPerCurrency);
    out += StringFormat("Session: %s | News Guard: %s | UTC: %s\n",
                        sess, g_news_banner, TimeToString(CurrentUTC(), TIME_MINUTES));
    out += "------------------------------------------------------------------\n";

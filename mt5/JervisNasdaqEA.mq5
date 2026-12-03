@@ -45,7 +45,7 @@ input double InpMinORM15AtrRatio      = 0.30;     // Min OR height / M15 ATR(14)
 input double InpMaxORM15AtrRatio      = 2.60;     // Max OR height / M15 ATR(14) (avoids wild whipsaw opens)
 input double InpMinH1ADX              = 22.0;     // Min H1 ADX(14) for trend pullback engines
 input double InpMaxSpreadIndexPts     = 4.0;      // Max spread in index points (e.g. 4.00 on NAS100)
-input double InpMinSLIndexPts         = 30.0;     // Min SL floor in index points (avoids tight-stop noise & fee drag)
+input double InpMinSLIndexPts         = 25.0;     // Min SL floor in index points (avoids tight-stop noise & fee drag)
 input double InpTargetRR              = 2.2;      // Hard Take Profit R:R target
 input bool   InpEnableKeyLevelGuard   = true;     // Require >= 1.0R room before Prior Day High/Low (PDH/PDL)
 input bool   InpEnableSessionFilter   = true;     // Trade NY Session only (08:30-15:00 ET with 09:20-09:30 bell pause)
@@ -1012,7 +1012,6 @@ void ScanNasdaqEntry(const datetime ny_now)
    datetime closed_bar = m5[1].time;
    if(closed_bar == g_last_m5_bar)
       return;
-   g_last_m5_bar = closed_bar;
 
    // Fresh-bar guard: never enter stale mid-bar signals after restart/reconnect
    if(InpMaxBarAgeSeconds > 0 && !MQLInfoInteger(MQL_TESTER))
@@ -1020,6 +1019,7 @@ void ScanNasdaqEntry(const datetime ny_now)
       long bar_age_sec = (long)(TimeTradeServer() - m5[0].time);
       if(bar_age_sec > InpMaxBarAgeSeconds)
         {
+         g_last_m5_bar = closed_bar;
          g_status = StringFormat("stale M5 bar skipped (%ds old)", (int)bar_age_sec);
          return;
         }
@@ -1057,6 +1057,9 @@ void ScanNasdaqEntry(const datetime ny_now)
       g_status = "loading HTF history";
       return;
      }
+
+   // All data & indicators for this closed M5 bar are ready — now mark bar consumed
+   g_last_m5_bar = closed_bar;
 
    double atr = m5_atr[0];
    double m15_atr_val = m15_atr[0];
@@ -1130,7 +1133,7 @@ void ScanNasdaqEntry(const datetime ny_now)
                swing = (h1_bias == 1) ? MathMin(swing, m5[b].low) : MathMax(swing, m5[b].high);
             double raw = MathAbs(entry_p - swing) + 0.35 * atr;
             double cand_sl = MathMax(MathMax(1.40 * atr, InpMinSLIndexPts), raw);
-            if(raw <= 3.20 * atr && cand_sl <= 3.20 * atr)
+            if(raw <= 3.20 * atr && cand_sl <= 5.50 * atr)
               {
                side = h1_bias;
                setup_name = "PRE_" + pat;
@@ -1218,7 +1221,7 @@ void ScanNasdaqEntry(const datetime ny_now)
                                                 : MathMax(or_mid, MathMax(m5[1].high, m5[2].high));
                   double raw = MathAbs(entry_p - struct_p) + 0.35 * atr;
                   double cand_sl = MathMax(MathMax(1.20 * atr, InpMinSLIndexPts), raw);
-                  if(raw > 2.80 * atr || cand_sl > 2.80 * atr)
+                  if(raw > 2.80 * atr || cand_sl > 5.50 * atr)
                     {
                      // Reject overextended stop instead of silently truncating inside OR/swing
                      side = 0;
@@ -1265,7 +1268,7 @@ void ScanNasdaqEntry(const datetime ny_now)
                swing = (h1_bias == 1) ? MathMin(swing, m5[b].low) : MathMax(swing, m5[b].high);
             double raw = MathAbs(entry_p - swing) + 0.35 * atr;
             double cand_sl = MathMax(MathMax(1.40 * atr, InpMinSLIndexPts), raw);
-            if(raw <= 3.20 * atr && cand_sl <= 3.20 * atr)
+            if(raw <= 3.20 * atr && cand_sl <= 5.50 * atr)
               {
                side = h1_bias;
                setup_name = "VWAP_" + pat;
@@ -1444,7 +1447,7 @@ bool HasOwnOpenPosition()
 int CountTodayNasdaqTrades(const datetime ny_now)
   {
    datetime since = StartOfNyDayServerTime(ny_now);
-   if(!HistorySelect(since, TimeTradeServer())) return 0;
+   if(!HistorySelect(since, TimeTradeServer() + 60)) return 0;
    int count = 0;
    for(int i = 0; i < HistoryDealsTotal(); i++)
      {
@@ -1460,7 +1463,8 @@ int CountTodayNasdaqTrades(const datetime ny_now)
 int CountTodayNasdaqLosses(const datetime ny_now)
   {
    datetime since = StartOfNyDayServerTime(ny_now);
-   if(!HistorySelect(since, TimeTradeServer())) return 0;
+   if(!HistorySelect(since, TimeTradeServer() + 60)) return 0;
+   double scratch_floor = MathMax(5.0, AccountInfoDouble(ACCOUNT_BALANCE) * 0.0005);
    int losses = 0;
    for(int i = 0; i < HistoryDealsTotal(); i++)
      {
@@ -1470,7 +1474,7 @@ int CountTodayNasdaqLosses(const datetime ny_now)
       if(HistoryDealGetInteger(tk, DEAL_ENTRY) != DEAL_ENTRY_OUT) continue;
       double net = HistoryDealGetDouble(tk, DEAL_PROFIT) + HistoryDealGetDouble(tk, DEAL_SWAP)
                    + HistoryDealGetDouble(tk, DEAL_COMMISSION) + HistoryDealGetDouble(tk, DEAL_FEE);
-      if(net < 0.0)
+      if(net < -scratch_floor)
          losses++;
      }
    return losses;
@@ -1514,7 +1518,7 @@ datetime StartOfWeek()
 
 double ClosedTradingPnl(const datetime since)
   {
-   if(!HistorySelect(since, TimeTradeServer())) return 0.0;
+   if(!HistorySelect(since, TimeTradeServer() + 60)) return 0.0;
    double total = 0.0;
    for(int i = 0; i < HistoryDealsTotal(); i++)
      {
@@ -1533,19 +1537,21 @@ bool HasRecentNasdaqLoss(const int cooldown_minutes)
    if(cooldown_minutes <= 0)
       return false;
    datetime now_srv = TimeTradeServer();
-   if(!HistorySelect(now_srv - cooldown_minutes * 60, now_srv))
+   if(!HistorySelect(now_srv - cooldown_minutes * 60, now_srv + 60))
       return false;
+   double scratch_floor = MathMax(5.0, AccountInfoDouble(ACCOUNT_BALANCE) * 0.0005);
    for(int i = HistoryDealsTotal() - 1; i >= 0; i--)
      {
       ulong tk = HistoryDealGetTicket(i);
       if(tk == 0) continue;
+      if((ulong)HistoryDealGetInteger(tk, DEAL_MAGIC) != InpMagic) continue;
       if(HistoryDealGetString(tk, DEAL_SYMBOL) != g_symbol) continue;
       if(HistoryDealGetInteger(tk, DEAL_ENTRY) != DEAL_ENTRY_OUT) continue;
       double net = HistoryDealGetDouble(tk, DEAL_PROFIT)
                    + HistoryDealGetDouble(tk, DEAL_SWAP)
                    + HistoryDealGetDouble(tk, DEAL_COMMISSION)
                    + HistoryDealGetDouble(tk, DEAL_FEE);
-      if(net < 0.0)
+      if(net < -scratch_floor)
          return true;
      }
    return false;

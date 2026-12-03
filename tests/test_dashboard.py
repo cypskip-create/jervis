@@ -47,15 +47,35 @@ class _FakeMT5Reader(ReadOnlyMT5Reader):
         )
         return acct, list(self._opens), list(self._trades), ""
 
-    def close_position(self, ticket: int) -> dict[str, object]:
+    def close_position(
+        self,
+        ticket: int,
+        *,
+        percent: float = 100.0,
+        volume: float | None = None,
+    ) -> dict[str, object]:
         for idx, pos in enumerate(self._opens):
             if pos.ticket == ticket:
-                self._opens.pop(idx)
+                close_vol, rem_vol, err = self._compute_close_volume(
+                    pos_volume=pos.volume,
+                    percent=percent,
+                    explicit_volume=volume,
+                    sym_info=None,
+                )
+                if err:
+                    return {"ok": False, "error": err}
+                if rem_vol <= 0.0:
+                    self._opens.pop(idx)
+                else:
+                    pos.volume = rem_vol
                 return {
                     "ok": True,
                     "ticket": ticket,
                     "symbol": pos.symbol,
-                    "volume": pos.volume,
+                    "volume": close_vol,
+                    "closed_volume": close_vol,
+                    "remaining_volume": rem_vol,
+                    "is_partial": rem_vol > 0.0,
                     "direction": pos.direction,
                     "close_price": pos.current_price,
                     "retcode": 10009,
@@ -257,6 +277,7 @@ class DashboardTests(unittest.TestCase):
             ov_all = client.get("/api/overview?bot=all").json()
             self.assertEqual(ov_all["report"]["summary"]["total_trades"], 4)
             self.assertEqual(len(ov_all["open_positions"]), 1)
+            self.assertTrue(ov_all["capabilities"]["partial_close"])
             self.assertGreater(ov_all["report"]["zella_score"]["score"], 0.0)
             self.assertGreaterEqual(len(ov_all["report"]["daily_pnl_series"]), 2)
             self.assertGreaterEqual(len(ov_all["report"]["setup_stats"]), 1)
@@ -265,9 +286,31 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(ov_nq["report"]["summary"]["total_trades"], 1)
             self.assertEqual(len(ov_nq["open_positions"]), 0)
 
-            # Direct close open position works and removes it from live list
-            close_ok = client.post("/api/positions/625922729/close").json()
+            # Partial close (50%), custom lots (0.74), then full close removes position
+            partial_res = client.post(
+                "/api/positions/625922729/close",
+                json={"percent": 50},
+            ).json()
+            self.assertTrue(partial_res["ok"])
+            self.assertTrue(partial_res["is_partial"])
+            self.assertAlmostEqual(partial_res["closed_volume"], 1.74, places=2)
+            self.assertAlmostEqual(partial_res["remaining_volume"], 1.74, places=2)
+
+            custom_res = client.post(
+                "/api/positions/625922729/close",
+                json={"volume": 0.74},
+            ).json()
+            self.assertTrue(custom_res["ok"])
+            self.assertTrue(custom_res["is_partial"])
+            self.assertAlmostEqual(custom_res["closed_volume"], 0.74, places=2)
+            self.assertAlmostEqual(custom_res["remaining_volume"], 1.00, places=2)
+
+            close_ok = client.post(
+                "/api/positions/625922729/close",
+                json={"percent": 100},
+            ).json()
             self.assertTrue(close_ok["ok"])
+            self.assertFalse(close_ok["is_partial"])
             self.assertEqual(close_ok["symbol"], "USDCHFz")
             close_missing = client.post("/api/positions/999999/close").json()
             self.assertFalse(close_missing["ok"])

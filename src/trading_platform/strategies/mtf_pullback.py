@@ -203,7 +203,7 @@ FOREX_MAJOR_PROFILE = AssetStrategyProfile(
     min_adx=22.0,
     min_sl_atr=1.3,
     max_sl_atr=3.0,
-    min_sl_pips=8.0,
+    min_sl_pips=6.0,
     swing_sl_buffer_atr=0.40,
     target_rr=Decimal("2.0"),
     max_spread_pips=2.5,
@@ -216,7 +216,7 @@ FOREX_JPY_CROSS_PROFILE = AssetStrategyProfile(
     min_adx=22.0,
     min_sl_atr=1.6,
     max_sl_atr=3.4,
-    min_sl_pips=12.0,
+    min_sl_pips=10.0,
     swing_sl_buffer_atr=0.50,
     target_rr=Decimal("2.0"),
     max_spread_pips=3.5,
@@ -803,7 +803,7 @@ class MTFTrendPullbackStrategy:
                 evidence=evidence,
             )
         sl_dist = max(min_dist, sl_floor, raw_sl_dist)
-        if sl_dist > max_dist:
+        if sl_dist > 5.5 * m5_atr:
             if cfg.reject_overextended_sl:
                 return StrategyDecision(
                     state="LOW_VOLATILITY",

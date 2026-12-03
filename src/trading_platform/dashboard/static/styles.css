@@ -1421,6 +1421,114 @@ dialog::backdrop {
   cursor: pointer;
 }
 
+.api-warn {
+  margin-bottom: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--neg-border);
+  border-radius: 5px;
+  background: var(--neg-soft);
+  color: var(--text);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.api-warn strong {
+  color: var(--neg);
+  font-weight: 500;
+}
+
+.partial-box {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: var(--bg-subtle);
+}
+
+.partial-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.partial-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.partial-presets {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.preset-btn {
+  border: 0;
+  border-right: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 4px 11px;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.preset-btn:last-child {
+  border-right: 0;
+}
+
+.preset-btn:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+
+.preset-btn.active {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.partial-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.partial-lot-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.partial-lot-field input {
+  width: 92px;
+}
+
+.partial-summary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.partial-summary strong {
+  color: var(--text);
+  font-weight: 500;
+}
+
 /* ==================== TOAST ==================== */
 .toast {
   position: fixed;
