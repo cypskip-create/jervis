@@ -317,14 +317,24 @@ class DashboardTests(unittest.TestCase):
             ov_after = client.get("/api/overview?bot=all").json()
             self.assertEqual(len(ov_after["open_positions"]), 0)
 
-            # Pair switch toggle persists
+            # Pair switch toggle persists (including Jarvis Scalper live bridge switches)
             ctrl_res = client.put(
                 "/api/control",
-                json={"forex_pairs": {"GBPJPY": False}, "nasdaq_engines": {"premarket": False}},
+                json={
+                    "forex_pairs": {"GBPJPY": False},
+                    "nasdaq_engines": {"premarket": False},
+                    "scalper_enabled": True,
+                    "scalper_pairs": {"EURGBP": False},
+                    "scalper_engines": {"sweep": False},
+                },
             ).json()
             self.assertTrue(ctrl_res["ok"])
             self.assertFalse(ctrl_res["control"]["forex_pairs"]["GBPJPY"])
             self.assertFalse(ctrl_res["control"]["nasdaq_engines"]["premarket"])
+            self.assertFalse(ctrl_res["control"]["scalper_pairs"]["EURGBP"])
+            self.assertFalse(ctrl_res["control"]["scalper_engines"]["sweep"])
+            ov_sc = client.get("/api/overview?bot=scalper").json()
+            self.assertEqual(ov_sc["bot_filter"], "scalper")
 
             # Trade & Period journal endpoints persist
             tj = client.put(

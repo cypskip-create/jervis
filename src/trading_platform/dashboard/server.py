@@ -47,9 +47,12 @@ class PeriodJournalPayload(BaseModel):
 class ControlUpdatePayload(BaseModel):
     forex_enabled: bool | None = None
     nasdaq_enabled: bool | None = None
+    scalper_enabled: bool | None = None
     forex_pairs: dict[str, bool] | None = None
     nasdaq_pairs: dict[str, bool] | None = None
     nasdaq_engines: dict[str, bool] | None = None
+    scalper_pairs: dict[str, bool] | None = None
+    scalper_engines: dict[str, bool] | None = None
     pair_notes: dict[str, str] | None = None
 
 
@@ -99,7 +102,7 @@ def create_app(
 
     @app.get("/api/overview")
     def get_overview(
-        bot: str = Query(default="all", pattern="^(all|forex|nasdaq|manual)$"),
+        bot: str = Query(default="all", pattern="^(all|forex|nasdaq|scalper|manual)$"),
         days: int = Query(default=180, ge=1, le=3650),
     ) -> dict[str, Any]:
         account, open_pos, trades, err = _sync_live(bot=bot, days=days)
@@ -118,7 +121,7 @@ def create_app(
 
     @app.get("/api/trades")
     def get_trades(
-        bot: str = Query(default="all", pattern="^(all|forex|nasdaq|manual)$"),
+        bot: str = Query(default="all", pattern="^(all|forex|nasdaq|scalper|manual)$"),
         symbol: str = Query(default="all"),
         outcome: str = Query(default="all", pattern="^(all|WIN|LOSS|BREAKEVEN)$"),
         direction: str = Query(default="all", pattern="^(all|BUY|SELL)$"),
@@ -162,7 +165,7 @@ def create_app(
 
     @app.get("/api/journal")
     def get_journal(
-        bot: str = Query(default="all", pattern="^(all|forex|nasdaq|manual)$"),
+        bot: str = Query(default="all", pattern="^(all|forex|nasdaq|scalper|manual)$"),
         year: int | None = Query(default=None, ge=2020, le=2050),
         month: int | None = Query(default=None, ge=1, le=12),
         days: int = Query(default=365, ge=1, le=3650),
@@ -241,6 +244,18 @@ def create_app(
             for k, v in body.nasdaq_engines.items():
                 nq_engines[k.strip()] = bool(v)
 
+        sc_pairs = dict(current.scalper_pairs)
+        if body.scalper_pairs is not None:
+            for k, v in body.scalper_pairs.items():
+                key = k.strip().upper()
+                if key in DEFAULT_FOREX_PAIRS or key:
+                    sc_pairs[key] = bool(v)
+
+        sc_engines = dict(current.scalper_engines)
+        if body.scalper_engines is not None:
+            for k, v in body.scalper_engines.items():
+                sc_engines[k.strip()] = bool(v)
+
         pair_notes = dict(current.pair_notes)
         if body.pair_notes is not None:
             for k, note_val in body.pair_notes.items():
@@ -253,9 +268,14 @@ def create_app(
             nasdaq_enabled=(
                 current.nasdaq_enabled if body.nasdaq_enabled is None else body.nasdaq_enabled
             ),
+            scalper_enabled=(
+                current.scalper_enabled if body.scalper_enabled is None else body.scalper_enabled
+            ),
             forex_pairs=fx_pairs,
             nasdaq_pairs=nq_pairs,
             nasdaq_engines=nq_engines,
+            scalper_pairs=sc_pairs,
+            scalper_engines=sc_engines,
             pair_notes=pair_notes,
             ea_bridge_connected=current.ea_bridge_connected,
         )
@@ -296,7 +316,7 @@ def create_app(
 
     @app.get("/api/export/csv")
     def export_csv(
-        bot: str = Query(default="all", pattern="^(all|forex|nasdaq|manual)$"),
+        bot: str = Query(default="all", pattern="^(all|forex|nasdaq|scalper|manual)$"),
     ) -> Response:
         trades = store.list_closed_trades(bot=bot)
         buf = io.StringIO()

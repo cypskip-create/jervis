@@ -55,9 +55,9 @@ input group "=== 4. Active Trade Lifecycle Manager ==="
 input double InpBreakevenTriggerR     = 1.0;      // Move SL to Breakeven+ at +R profit
 input double InpBreakevenLockR        = 0.10;     // Lock +0.10R above entry on Breakeven
 input bool   InpEnablePartialClose    = true;     // Take 50% partial profit at Breakeven trigger
-input double InpTrailStartR           = 1.30;     // Start ATR trailing stop at +R profit
-input double InpTrailAtrMult          = 1.25;     // Dynamic ATR trailing multiplier
-input bool   InpEnableEMA9RunnerTrail = true;     // Tighten runner behind M5 EMA(9) at +1.5R+
+input double InpTrailStartR           = 1.50;     // Start closed-bar runner trail only after +1.50R (lets +1R BE breathe)
+input double InpTrailAtrMult          = 2.20;     // Closed-bar Chandelier ATR multiplier
+input bool   InpEnableEMA9RunnerTrail = true;     // Tighten runner behind M5 EMA(9) only at +1.85R+
 input bool   InpEnableFailedOrbStop   = true;     // Exit failed breakouts after 20m back across VWAP/OR
 input bool   InpExitOnM15Flip         = true;     // Exit early (< +0.8R) if M15 trend reverses cleanly
 input int    InpPostLossCooldownMin   = 30;       // Cooldown minutes after a losing NASDAQ close
@@ -903,40 +903,53 @@ void ManageOpenNasdaqPositions(const datetime ny_now)
            }
         }
 
-      // 7. Stage 2: Adaptive 5-Bar Chandelier Trail (+1.3R+) & Fast M5 EMA(9) Runner Trail (+1.5R+)
+      // 7. Stage 2: Closed-Bar Chandelier + M5 EMA(20) Shield (+1.50R+) & EMA(9) Runner (+1.85R+)
       if(init_r > 0.0 && m5_atr > 0.0 && r_mult >= InpTrailStartR)
         {
-         double anchor = mark;
-         MqlRates recent5[];
-         ArraySetAsSeries(recent5, true);
-         if(CopyRates(g_symbol, PERIOD_M5, 1, 5, recent5) == 5)
+         MqlRates recent8[];
+         ArraySetAsSeries(recent8, true);
+         if(CopyRates(g_symbol, PERIOD_M5, 1, 8, recent8) == 8)
            {
-            for(int k = 0; k < 5; k++)
+            // Anchor on CLOSED M5 bars only (never chases intrabar spike ticks!)
+            double anchor = is_buy ? recent8[0].high : recent8[0].low;
+            for(int k = 1; k < 8; k++)
               {
-               if(is_buy) anchor = MathMax(anchor, recent5[k].high);
-               else       anchor = MathMin(anchor, recent5[k].low);
+               if(is_buy) anchor = MathMax(anchor, recent8[k].high);
+               else       anchor = MathMin(anchor, recent8[k].low);
               }
-           }
-         double cand_sl = NormalizeDouble(
-            is_buy ? (anchor - m5_atr * InpTrailAtrMult) : (anchor + m5_atr * InpTrailAtrMult), digits
-         );
-         if(InpEnableEMA9RunnerTrail && r_mult >= 1.50 && m5_ema9 > 0.0)
-           {
-            double ema_sl = NormalizeDouble(
-               is_buy ? (m5_ema9 - 0.30 * m5_atr) : (m5_ema9 + 0.30 * m5_atr), digits
-            );
-            if(is_buy && ema_sl > cand_sl) cand_sl = ema_sl;
-            if(!is_buy && ema_sl < cand_sl) cand_sl = ema_sl;
-           }
-         double min_step = MathMax(0.15 * m5_atr, point * 2.0);
-         bool improves = is_buy ? (cur_sl <= 0.0 || cand_sl >= cur_sl + min_step)
-                                : (cur_sl <= 0.0 || cand_sl <= cur_sl - min_step);
-         bool valid    = is_buy ? (cand_sl < tick.bid - min_stop_dist)
-                                : (cand_sl > tick.ask + min_stop_dist);
-         if(improves && valid && InpAutoTrade)
-           {
-            if(g_trade.PositionModify(ticket, cand_sl, cur_tp))
-               PrintFormat("Jervis NASDAQ TRAIL #%I64u SL -> %.*f (+%.2fR)", ticket, digits, cand_sl, r_mult);
+            double cand_sl = is_buy ? (anchor - m5_atr * InpTrailAtrMult)
+                                    : (anchor + m5_atr * InpTrailAtrMult);
+
+            // Shield runner behind M5 EMA(20) +/- 0.50 ATR so normal NY pullbacks don't wick SL out
+            double e20_buf[1];
+            if(CopyBuffer(g_m5_ema20, 0, 1, 1, e20_buf) == 1 && e20_buf[0] > 0.0)
+              {
+               double ema_shield = is_buy ? (e20_buf[0] - 0.50 * m5_atr)
+                                          : (e20_buf[0] + 0.50 * m5_atr);
+               if(is_buy) cand_sl = MathMin(cand_sl, ema_shield);
+               else       cand_sl = MathMax(cand_sl, ema_shield);
+              }
+
+            // Only tighten onto fast EMA(9) deep in profit (+1.85R+)
+            if(InpEnableEMA9RunnerTrail && r_mult >= 1.85 && m5_ema9 > 0.0)
+              {
+               double ema_sl = is_buy ? (m5_ema9 - 0.50 * m5_atr) : (m5_ema9 + 0.50 * m5_atr);
+               if(is_buy && ema_sl > cand_sl) cand_sl = ema_sl;
+               if(!is_buy && ema_sl < cand_sl) cand_sl = ema_sl;
+              }
+
+            double min_breath = MathMax(min_stop_dist, 1.50 * m5_atr);
+            cand_sl = NormalizeDouble(cand_sl, digits);
+            double min_step = MathMax(0.25 * m5_atr, point * 3.0);
+            bool improves = is_buy ? (cur_sl <= 0.0 || cand_sl >= cur_sl + min_step)
+                                   : (cur_sl <= 0.0 || cand_sl <= cur_sl - min_step);
+            bool valid    = is_buy ? (cand_sl < tick.bid - min_breath)
+                                   : (cand_sl > tick.ask + min_breath);
+            if(improves && valid && InpAutoTrade)
+              {
+               if(g_trade.PositionModify(ticket, cand_sl, cur_tp))
+                  PrintFormat("Jervis NASDAQ TRAIL #%I64u SL -> %.*f (+%.2fR)", ticket, digits, cand_sl, r_mult);
+              }
            }
         }
      }

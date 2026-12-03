@@ -113,6 +113,7 @@ function pnlClass(val) {
 function botLabel(bot) {
   if (bot === 'forex') return 'Forex/Gold';
   if (bot === 'nasdaq') return 'NASDAQ';
+  if (bot === 'scalper') return 'Jarvis Scalper';
   return 'Manual';
 }
 
@@ -996,6 +997,7 @@ function renderBotSplit(bd) {
   const entries = [
     { key: 'forex', name: 'Forex & Gold' },
     { key: 'nasdaq', name: 'NASDAQ-100' },
+    { key: 'scalper', name: 'Jarvis Scalper' },
     { key: 'manual', name: 'Manual' },
   ].filter((e) => bd[e.key] || e.key !== 'manual');
 
@@ -1327,6 +1329,86 @@ function renderControlCenter(ov) {
   const symPerf = {};
   for (const r of ov.report.symbol_stats || []) {
     symPerf[r.symbol] = r;
+  }
+
+  const scMaster = $('#switch-scalper-master');
+  if (scMaster) {
+    scMaster.checked = !!c.scalper_enabled;
+    $('#sc-master-label').textContent = c.scalper_enabled ? 'ON' : 'PAUSED';
+  }
+
+  const scEntries = Object.entries(c.scalper_pairs || {});
+  const scActive = scEntries.filter(([, on]) => on).length;
+  const scCountEl = $('#sc-active-count');
+  if (scCountEl) scCountEl.textContent = `${scActive} / ${scEntries.length} active`;
+
+  const scPairsBox = $('#scalper-pair-switches');
+  if (scPairsBox) {
+    scPairsBox.innerHTML = scEntries
+      .map(([sym, enabled]) => {
+        const p = symPerf[sym];
+        const meta = p
+          ? `${p.trades}t · ${p.win_rate}% WR · <span class="${pnlClass(p.net_profit)}">${fmtMoney(p.net_profit, true)}</span>`
+          : 'M1 scalping pair';
+        return `
+          <div class="pair-row ${enabled ? '' : 'is-off'}">
+            <div class="pair-info">
+              <span class="pair-sym">${esc(sym)}</span>
+              <span class="pair-sub">${meta}</span>
+            </div>
+            <label class="switch-inline">
+              <span class="switch-state">${enabled ? 'ON' : 'OFF'}</span>
+              <input type="checkbox" class="toggle-input" role="switch" data-sc-pair="${esc(sym)}" ${enabled ? 'checked' : ''} />
+            </label>
+          </div>`;
+      })
+      .join('');
+
+    scPairsBox.querySelectorAll('[data-sc-pair]').forEach((inp) => {
+      inp.addEventListener('change', async () => {
+        const pair = inp.dataset.scPair;
+        const enabled = inp.checked;
+        await saveControl(
+          { scalper_pairs: { [pair]: enabled } },
+          `Jarvis Scalper ${pair} ${enabled ? 'enabled LIVE' : 'paused LIVE'}`
+        );
+      });
+    });
+  }
+
+  const scEngineLabels = {
+    sweep: ['Liquidity Sweep + Full-Body Engulf', 'M1 stop-hunt sweep + directional engulf'],
+    pullback: ['3-Bar BOS Displacement Pullback', 'H1/M15/M5 anti-reversal + M1 BOS thrust'],
+  };
+  const scEngBox = $('#scalper-engine-switches');
+  if (scEngBox) {
+    scEngBox.innerHTML = Object.entries(c.scalper_engines || {})
+      .map(([key, enabled]) => {
+        const [title, desc] = scEngineLabels[key] || [key, ''];
+        return `
+          <div class="pair-row ${enabled ? '' : 'is-off'}">
+            <div class="pair-info">
+              <span class="pair-sym">${esc(title)}</span>
+              <span class="pair-sub">${esc(desc)}</span>
+            </div>
+            <label class="switch-inline">
+              <span class="switch-state">${enabled ? 'ON' : 'OFF'}</span>
+              <input type="checkbox" class="toggle-input" role="switch" data-sc-engine="${esc(key)}" ${enabled ? 'checked' : ''} />
+            </label>
+          </div>`;
+      })
+      .join('');
+
+    scEngBox.querySelectorAll('[data-sc-engine]').forEach((inp) => {
+      inp.addEventListener('change', async () => {
+        const eng = inp.dataset.scEngine;
+        const enabled = inp.checked;
+        await saveControl(
+          { scalper_engines: { [eng]: enabled } },
+          `Jarvis Scalper engine "${eng}" ${enabled ? 'ON' : 'OFF'}`
+        );
+      });
+    });
   }
 
   const fxMaster = $('#switch-forex-master');
@@ -1840,6 +1922,25 @@ function initEvents() {
   });
 
   // Bot Control Master Switches
+  $('#switch-scalper-master').addEventListener('change', async (e) => {
+    const on = e.target.checked;
+    await saveControl(
+      { scalper_enabled: on },
+      `Jarvis Scalper ${on ? 'ENABLED LIVE' : 'PAUSED LIVE'}`
+    );
+  });
+  $('#btn-sc-enable-all').addEventListener('click', async () => {
+    const allOn = Object.fromEntries(
+      Object.keys(state.control?.scalper_pairs || {}).map((k) => [k, true])
+    );
+    await saveControl({ scalper_pairs: allOn }, 'All Jarvis Scalper pairs enabled LIVE');
+  });
+  $('#btn-sc-disable-all').addEventListener('click', async () => {
+    const allOff = Object.fromEntries(
+      Object.keys(state.control?.scalper_pairs || {}).map((k) => [k, false])
+    );
+    await saveControl({ scalper_pairs: allOff }, 'All Jarvis Scalper pairs paused LIVE');
+  });
   $('#switch-forex-master').addEventListener('change', async (e) => {
     const on = e.target.checked;
     await saveControl({ forex_enabled: on }, `Forex & Gold Bot ${on ? 'ENABLED' : 'PAUSED'}`);

@@ -7,6 +7,7 @@ from typing import Any
 
 FOREX_MAGIC = 26092902
 NASDAQ_MAGIC = 26092903
+SCALPER_MAGIC = 26092904
 
 DEFAULT_FOREX_PAIRS: tuple[str, ...] = (
     "EURUSD",
@@ -25,13 +26,17 @@ DEFAULT_NASDAQ_PAIRS: tuple[str, ...] = ("NAS100",)
 
 
 def classify_bot(magic: int, symbol: str = "", comment: str = "") -> str:
-    """Classify an MT5 position/deal into 'forex', 'nasdaq', or 'manual'."""
+    """Classify an MT5 position/deal into 'forex', 'nasdaq', 'scalper', or 'manual'."""
+    if magic == SCALPER_MAGIC:
+        return "scalper"
     if magic == FOREX_MAGIC:
         return "forex"
     if magic == NASDAQ_MAGIC:
         return "nasdaq"
     upper_comment = comment.upper()
     upper_sym = symbol.upper()
+    if "SCALP" in upper_comment or "JARVIS SCALPER" in upper_comment:
+        return "scalper"
     if "JERVIS NQ" in upper_comment:
         return "nasdaq"
     if "JERVIS" in upper_comment:
@@ -216,6 +221,7 @@ class ClosedTradeRecord:
 class ControlState:
     forex_enabled: bool = True
     nasdaq_enabled: bool = True
+    scalper_enabled: bool = True
     forex_pairs: dict[str, bool] = field(
         default_factory=lambda: {p: True for p in DEFAULT_FOREX_PAIRS}
     )
@@ -229,6 +235,15 @@ class ControlState:
             "vwap_pullback": True,
         }
     )
+    scalper_pairs: dict[str, bool] = field(
+        default_factory=lambda: {p: True for p in DEFAULT_FOREX_PAIRS}
+    )
+    scalper_engines: dict[str, bool] = field(
+        default_factory=lambda: {
+            "sweep": True,
+            "pullback": True,
+        }
+    )
     pair_notes: dict[str, str] = field(default_factory=dict)
     ea_bridge_connected: bool = False
     updated_at: str = ""
@@ -237,9 +252,12 @@ class ControlState:
         return {
             "forex_enabled": self.forex_enabled,
             "nasdaq_enabled": self.nasdaq_enabled,
+            "scalper_enabled": self.scalper_enabled,
             "forex_pairs": dict(self.forex_pairs),
             "nasdaq_pairs": dict(self.nasdaq_pairs),
             "nasdaq_engines": dict(self.nasdaq_engines),
+            "scalper_pairs": dict(self.scalper_pairs),
+            "scalper_engines": dict(self.scalper_engines),
             "pair_notes": dict(self.pair_notes),
             "ea_bridge_connected": self.ea_bridge_connected,
             "updated_at": self.updated_at,

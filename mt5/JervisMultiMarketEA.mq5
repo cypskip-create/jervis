@@ -60,9 +60,9 @@ input group "=== 4. Active Trade Management ==="
 input double InpBreakevenTriggerR     = 1.0;     // Move SL to Breakeven+ at +R profit
 input double InpBreakevenLockR        = 0.10;    // Lock +0.10R above entry on Breakeven
 input bool   InpEnablePartialClose    = true;    // Take 50% partial profit at Breakeven trigger
-input double InpTrailStartR           = 1.30;    // Start dynamic ATR trailing at +R profit
-input double InpForexTrailAtrMult     = 1.20;    // ATR trailing multiplier (FX Majors)
-input double InpVolatileTrailAtrMult  = 1.50;    // ATR trailing multiplier (Gold / JPY crosses)
+input double InpTrailStartR           = 1.50;    // Start closed-bar runner trail only after +1.50R (lets +1R BE breathe)
+input double InpForexTrailAtrMult     = 2.20;    // Closed-bar Chandelier ATR multiplier (FX Majors)
+input double InpVolatileTrailAtrMult  = 2.60;    // Closed-bar Chandelier ATR multiplier (Gold / JPY crosses)
 input bool   InpExitOnM15Flip         = true;    // Close early (< +0.8R) if M15 trend reverses cleanly
 input bool   InpEnableKeyLevelGuard   = true;    // Require >= 1.0R room before Prior Day High/Low
 input int    InpPostLossCooldownMin   = 30;      // Cooldown minutes per symbol after a losing close
@@ -1067,36 +1067,51 @@ void ManageOpenPositions()
            }
         }
 
-      // 7. Stage 2: Adaptive 5-Bar Chandelier / ATR Trailing Stop after +1.3R
+      // 7. Stage 2: Closed-Bar Chandelier + M5 EMA(20) Pullback-Shielded Runner Trail (+1.50R+)
       if(init_r > 0.0 && m5_atr_val > 0.0 && r_mult >= InpTrailStartR)
         {
          double trail_mult = (idx >= 0 && (g_markets[idx].is_gold || g_markets[idx].is_jpy_cross))
                              ? InpVolatileTrailAtrMult : InpForexTrailAtrMult;
          double trail_dist = m5_atr_val * trail_mult;
-         double anchor = mark;
-         MqlRates recent5[];
-         ArraySetAsSeries(recent5, true);
-         if(CopyRates(sym, PERIOD_M5, 1, 5, recent5) == 5)
+         MqlRates recent8[];
+         ArraySetAsSeries(recent8, true);
+         if(CopyRates(sym, PERIOD_M5, 1, 8, recent8) == 8)
            {
-            for(int k = 0; k < 5; k++)
+            // Anchor on CLOSED M5 bars only (never chases intrabar spike ticks!)
+            double anchor = is_buy ? recent8[0].high : recent8[0].low;
+            for(int k = 1; k < 8; k++)
               {
-               if(is_buy) anchor = MathMax(anchor, recent5[k].high);
-               else       anchor = MathMin(anchor, recent5[k].low);
+               if(is_buy) anchor = MathMax(anchor, recent8[k].high);
+               else       anchor = MathMin(anchor, recent8[k].low);
               }
-           }
-         double cand_sl = NormalizeDouble(
-            is_buy ? (anchor - trail_dist) : (anchor + trail_dist), digits
-         );
-         double min_step = MathMax(0.15 * m5_atr_val, point * 2.0);
-         bool improves = is_buy ? (cur_sl <= 0.0 || cand_sl >= cur_sl + min_step)
-                                : (cur_sl <= 0.0 || cand_sl <= cur_sl - min_step);
-         bool valid = is_buy ? (cand_sl < tick.bid - min_stop_dist)
-                             : (cand_sl > tick.ask + min_stop_dist);
-         if(improves && valid && InpAutoTrade)
-           {
-            if(g_trade.PositionModify(ticket, cand_sl, cur_tp))
-               PrintFormat("Jervis TRAIL %s #%I64u SL -> %.*f (+%.2fR)",
-                           sym, ticket, digits, cand_sl, r_mult);
+            double cand_sl = is_buy ? (anchor - trail_dist) : (anchor + trail_dist);
+
+            // Shield runner behind M5 EMA(20) +/- 0.50 ATR so normal pullbacks don't wick SL out
+            if(idx >= 0 && g_markets[idx].ready)
+              {
+               double e20_buf[1];
+               if(CopyBuffer(g_markets[idx].m5_ema20, 0, 1, 1, e20_buf) == 1 && e20_buf[0] > 0.0)
+                 {
+                  double ema_shield = is_buy ? (e20_buf[0] - 0.50 * m5_atr_val)
+                                             : (e20_buf[0] + 0.50 * m5_atr_val);
+                  if(is_buy) cand_sl = MathMin(cand_sl, ema_shield);
+                  else       cand_sl = MathMax(cand_sl, ema_shield);
+                 }
+              }
+
+            double min_breath = MathMax(min_stop_dist, 1.50 * m5_atr_val);
+            cand_sl = NormalizeDouble(cand_sl, digits);
+            double min_step = MathMax(0.25 * m5_atr_val, point * 3.0);
+            bool improves = is_buy ? (cur_sl <= 0.0 || cand_sl >= cur_sl + min_step)
+                                   : (cur_sl <= 0.0 || cand_sl <= cur_sl - min_step);
+            bool valid = is_buy ? (cand_sl < tick.bid - min_breath)
+                                : (cand_sl > tick.ask + min_breath);
+            if(improves && valid && InpAutoTrade)
+              {
+               if(g_trade.PositionModify(ticket, cand_sl, cur_tp))
+                  PrintFormat("Jervis TRAIL %s #%I64u SL -> %.*f (+%.2fR)",
+                              sym, ticket, digits, cand_sl, r_mult);
+              }
            }
         }
      }

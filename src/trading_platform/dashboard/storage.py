@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -19,15 +20,38 @@ from .models import (
 )
 
 
+def _default_mt5_common_files_dir() -> Path | None:
+    """Locate MT5 Common\\Files directory on Windows for live EA control bridge."""
+    appdata = os.environ.get("APPDATA", "").strip()
+    if not appdata:
+        return None
+    candidate = Path(appdata) / "MetaQuotes" / "Terminal" / "Common" / "Files"
+    if candidate.parent.exists():
+        return candidate
+    return None
+
+
 class DashboardStore:
     """Stores synced closed trades, trader journal notes, and bot switchboard settings locally."""
 
-    def __init__(self, data_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: Path | None = None,
+        *,
+        mt5_common_dir: Path | None = None,
+    ) -> None:
         self.data_dir = (data_dir or Path("data")).resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.data_dir / "jervis_dashboard.db"
         self.control_json_path = self.data_dir / "bot_control.json"
         self.control_cfg_path = self.data_dir / "jervis_control.cfg"
+        # Only auto-mirror to live MT5 Common\Files when running against real workspace data dir
+        if mt5_common_dir is not None:
+            self.mt5_common_dir: Path | None = mt5_common_dir
+        elif data_dir is None or data_dir == Path("data"):
+            self.mt5_common_dir = _default_mt5_common_files_dir()
+        else:
+            self.mt5_common_dir = None
         self._init_db()
 
     @contextmanager
@@ -394,29 +418,38 @@ class DashboardStore:
         nq_pairs.update({str(k).upper(): bool(v) for k, v in raw.get("nasdaq_pairs", {}).items()})
         nq_engines = {"premarket": True, "orb": True, "vwap_pullback": True}
         nq_engines.update({str(k): bool(v) for k, v in raw.get("nasdaq_engines", {}).items()})
+        sc_pairs = {p: True for p in DEFAULT_FOREX_PAIRS}
+        sc_pairs.update({str(k).upper(): bool(v) for k, v in raw.get("scalper_pairs", {}).items()})
+        sc_engines = {"sweep": True, "pullback": True}
+        sc_engines.update({str(k): bool(v) for k, v in raw.get("scalper_engines", {}).items()})
         notes = {str(k).upper(): str(v) for k, v in raw.get("pair_notes", {}).items()}
 
         return ControlState(
             forex_enabled=bool(raw.get("forex_enabled", True)),
             nasdaq_enabled=bool(raw.get("nasdaq_enabled", True)),
+            scalper_enabled=bool(raw.get("scalper_enabled", True)),
             forex_pairs=fx_pairs,
             nasdaq_pairs=nq_pairs,
             nasdaq_engines=nq_engines,
+            scalper_pairs=sc_pairs,
+            scalper_engines=sc_engines,
             pair_notes=notes,
-            ea_bridge_connected=bool(raw.get("ea_bridge_connected", False)),
+            ea_bridge_connected=self.mt5_common_dir is not None,
             updated_at=str(raw.get("updated_at", "")),
         )
 
     def save_control_state(self, state: ControlState) -> ControlState:
         state.updated_at = datetime.now(UTC).isoformat()
+        state.ea_bridge_connected = self.mt5_common_dir is not None
         payload = state.to_dict()
         self.control_json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
-        # Also write an easy-to-parse key=value mirror ready for MQL5 FileOpen tomorrow
+        # Flat key=value config read live by JarvisScalperEA (and ready for other EAs)
         lines = [
             f"updated_at={state.updated_at}",
             f"forex_enabled={1 if state.forex_enabled else 0}",
             f"nasdaq_enabled={1 if state.nasdaq_enabled else 0}",
+            f"scalper_enabled={1 if state.scalper_enabled else 0}",
         ]
         for pair, enabled in sorted(state.forex_pairs.items()):
             lines.append(f"pair_{pair}={1 if enabled else 0}")
@@ -424,5 +457,20 @@ class DashboardStore:
             lines.append(f"pair_{pair}={1 if enabled else 0}")
         for eng, enabled in sorted(state.nasdaq_engines.items()):
             lines.append(f"nasdaq_engine_{eng}={1 if enabled else 0}")
-        self.control_cfg_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        for pair, enabled in sorted(state.scalper_pairs.items()):
+            lines.append(f"scalper_pair_{pair}={1 if enabled else 0}")
+        for eng, enabled in sorted(state.scalper_engines.items()):
+            lines.append(f"scalper_engine_{eng}={1 if enabled else 0}")
+        cfg_content = "\n".join(lines) + "\n"
+        self.control_cfg_path.write_text(cfg_content, encoding="utf-8")
+
+        # Mirror directly into MT5 Common\Files\jervis_control.cfg for live EA switching
+        if self.mt5_common_dir is not None:
+            try:
+                self.mt5_common_dir.mkdir(parents=True, exist_ok=True)
+                (self.mt5_common_dir / "jervis_control.cfg").write_text(
+                    cfg_content, encoding="utf-8"
+                )
+            except OSError:
+                pass
         return state

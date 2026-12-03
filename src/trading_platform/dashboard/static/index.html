@@ -59,6 +59,7 @@
             <button type="button" class="scope-btn active" data-bot="all">All Bots</button>
             <button type="button" class="scope-btn" data-bot="forex">Forex &amp; Gold</button>
             <button type="button" class="scope-btn" data-bot="nasdaq">NASDAQ-100</button>
+            <button type="button" class="scope-btn" data-bot="scalper">Jarvis Scalper</button>
             <button type="button" class="scope-btn" data-bot="manual">Manual</button>
           </nav>
         </div>
@@ -413,12 +414,37 @@
           <div class="notice-strip" id="control-bridge-banner">
             <span class="notice-dot"></span>
             <span>
-              Switches save immediately to <code id="control-path-display">data/bot_control.json</code> and
-              <code>data/jervis_control.cfg</code>. Running MT5 EA code is untouched — ready to connect tomorrow.
+              <strong>Jarvis Scalper</strong> reads switches live from MT5 <code>Common\Files\jervis_control.cfg</code> (instant pause/resume per pair &amp; engine).
+              All switches also save to <code id="control-path-display">data/bot_control.json</code>.
             </span>
           </div>
 
           <section class="split-row equal-row">
+            <!-- Jarvis Scalper (Live Bridge!) -->
+            <div class="pane">
+              <div class="section-bar">
+                <div class="section-title-group">
+                  <h2>Jarvis Scalper (M1)</h2>
+                  <span class="tag-subtle pos">LIVE BRIDGE</span>
+                  <span class="hint">Magic 26092904 · <span id="sc-active-count">10 / 10 active</span></span>
+                </div>
+                <label class="switch-inline">
+                  <span class="switch-state" id="sc-master-label">ON</span>
+                  <input type="checkbox" class="toggle-input" id="switch-scalper-master" role="switch" checked />
+                </label>
+              </div>
+              <div class="ctrl-actions">
+                <button type="button" class="link-btn" id="btn-sc-enable-all">Enable all</button>
+                <span class="sep">·</span>
+                <button type="button" class="link-btn" id="btn-sc-disable-all">Pause all</button>
+              </div>
+              <div class="switch-list" id="scalper-pair-switches"></div>
+
+              <div class="sub-divider">M1 Scalper Engines</div>
+              <div class="switch-list" id="scalper-engine-switches"></div>
+            </div>
+
+            <!-- Forex & Gold + NASDAQ-100 Controls -->
             <div class="pane">
               <div class="section-bar">
                 <div class="section-title-group">
@@ -436,22 +462,16 @@
                 <button type="button" class="link-btn" id="btn-fx-disable-all">Pause all</button>
               </div>
               <div class="switch-list" id="forex-pair-switches"></div>
-            </div>
 
-            <div class="pane">
-              <div class="section-bar">
-                <div class="section-title-group">
-                  <h2>NASDAQ-100 Bot</h2>
-                  <span class="hint">Magic 26092903</span>
-                </div>
+              <div class="sub-divider">NASDAQ-100 Bot · Magic 26092903</div>
+              <div class="section-bar" style="margin-bottom:6px">
+                <span class="hint">Master switch &amp; NY session engines</span>
                 <label class="switch-inline">
                   <span class="switch-state" id="nq-master-label">ON</span>
                   <input type="checkbox" class="toggle-input" id="switch-nasdaq-master" role="switch" checked />
                 </label>
               </div>
               <div class="switch-list" id="nasdaq-pair-switches"></div>
-
-              <div class="sub-divider">Session Engines</div>
               <div class="switch-list" id="nasdaq-engine-switches"></div>
             </div>
           </section>
