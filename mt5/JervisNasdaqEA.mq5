@@ -1,18 +1,19 @@
 //+------------------------------------------------------------------+
-//| Jervis Dedicated NASDAQ-100 EA (Broker-Agnostic v2.10)           |
+//| Jervis Dedicated NASDAQ-100 EA (Broker-Agnostic v2.20)           |
 //| Works with ANY MT5 broker (auto-discovers NAS100/USTEC/US100/etc)|
 //| Strategy: DST-Aware NY Session Triple-Engine (H1/M15 -> M5)      |
 //|   Engine 0 (08:30-09:20 ET): NY Pre-Market Futures Trend Pullback|
 //|   Engine A (09:40-12:00 ET): 10m ORB + Session VWAP + Retest     |
 //|   Engine B (09:45-15:00 ET): H1/M15 Trend + VWAP/EMA20 Pullback  |
-//|   + PDH/PDL Guard + Cross-Chart Mutex + Fresh-Bar Guard          |
-//| Lifecycle: Hard SL/TP + Failed-ORB Time Stop + +1R Partial/BE +  |
-//|   ATR/EMA9 Runner Trail + USD High-Impact News Exit + 15:50 EOD  |
+//|   + PDH/PDL Guard + Friday 12:30 ET Cutoff + Cross-Chart Mutex   |
+//| Lifecycle: Failed-ORB 20m Cut + 4-Stage Profit Ladder (+0.8R BE/ |
+//|   30%, +1.25R Lock, +1.5R 50% Rem/Lock, +1.75R Runner Trail) +   |
+//|   USD High-Impact News Exit + 15:50 ET EOD Flatten               |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "2.10"
+#property version   "2.20"
 #property strict
-#property description "Dedicated broker-agnostic MT5 NASDAQ-100 (NAS100/US100/USTEC) EA with NY Pre-Market + ORB + VWAP, PDH/PDL guard, cross-chart mutex, news exit & EOD flatten."
+#property description "Dedicated broker-agnostic MT5 NASDAQ-100 EA v2.20 with NY Pre-Market + ORB + VWAP, Friday early cutoff, 4-stage profit-locking ladder, news exit & EOD flatten."
 
 #include <Trade\Trade.mqh>
 
@@ -46,20 +47,29 @@ input double InpMaxORM15AtrRatio      = 2.60;     // Max OR height / M15 ATR(14)
 input double InpMinH1ADX              = 22.0;     // Min H1 ADX(14) for trend pullback engines
 input double InpMaxSpreadIndexPts     = 4.0;      // Max spread in index points (e.g. 4.00 on NAS100)
 input double InpMinSLIndexPts         = 25.0;     // Min SL floor in index points (avoids tight-stop noise & fee drag)
-input double InpTargetRR              = 2.2;      // Hard Take Profit R:R target
+input double InpTargetRR              = 2.5;      // Hard Take Profit R:R target (runner target)
 input bool   InpEnableKeyLevelGuard   = true;     // Require >= 1.0R room before Prior Day High/Low (PDH/PDL)
 input bool   InpEnableSessionFilter   = true;     // Trade NY Session only (08:30-15:00 ET with 09:20-09:30 bell pause)
+input bool   InpEnableFridayEarlyStop = true;     // Trim late-Friday pre-weekend chop (stop new entries early)
+input int    InpFridayCutoffHourET    = 12;       // Friday entry cutoff hour (ET)
+input int    InpFridayCutoffMinET     = 30;       // Friday entry cutoff minute (ET)
 
-//--- 4. Active Trade Management (Entry to Close)
-input group "=== 4. Active Trade Lifecycle Manager ==="
-input double InpBreakevenTriggerR     = 1.0;      // Move SL to Breakeven+ at +R profit
-input double InpBreakevenLockR        = 0.10;     // Lock +0.10R above entry on Breakeven
-input bool   InpEnablePartialClose    = true;     // Take 50% partial profit at Breakeven trigger
-input double InpTrailStartR           = 1.50;     // Start closed-bar runner trail only after +1.50R (lets +1R BE breathe)
+//--- 4. Active Trade Management (4-Stage Profit Ladder)
+input group "=== 4. Active Trade Lifecycle Manager (4-Stage Ladder) ==="
+input double InpBreakevenTriggerR     = 0.80;     // Stage 1: Move SL to BE+ & take Partial 1 at +R
+input double InpBreakevenLockR        = 0.08;     // Stage 1: Lock +R above entry (covers spread/commission)
+input bool   InpEnablePartialClose    = true;     // Enable 2-stage partial profit scaling
+input double InpPartial1Pct           = 30.0;     // Stage 1: Partial close % at BE trigger (30%)
+input double InpProfitLock1TriggerR   = 1.25;     // Stage 2: Move SL into positive profit at +R
+input double InpProfitLock1SlR        = 0.40;     // Stage 2: Positive SL floor (+0.40R leaves 0.85R room)
+input double InpPartial2TriggerR      = 1.50;     // Stage 3: Take Partial 2 & ratchet SL higher at +R
+input double InpPartial2PctOfRem      = 50.0;     // Stage 3: Close % of REMAINING open volume (50% rem = 35% orig)
+input double InpPartial2LockSlR       = 0.80;     // Stage 3: Lock SL at +0.80R (leaves 0.70R breathing room)
+input double InpTrailStartR           = 1.75;     // Stage 4: Closed-bar Chandelier + EMA20 runner trail start (+R)
 input double InpTrailAtrMult          = 2.20;     // Closed-bar Chandelier ATR multiplier
-input bool   InpEnableEMA9RunnerTrail = true;     // Tighten runner behind M5 EMA(9) only at +1.85R+
+input bool   InpEnableEMA9RunnerTrail = true;     // Tighten runner behind M5 EMA(9) only deep in profit (+2.00R+)
 input bool   InpEnableFailedOrbStop   = true;     // Exit failed breakouts after 20m back across VWAP/OR
-input bool   InpExitOnM15Flip         = true;     // Exit early (< +0.8R) if M15 trend reverses cleanly
+input bool   InpExitOnM15Flip         = true;     // Exit early (< Stage 1 BE) if M15 trend reverses cleanly
 input int    InpPostLossCooldownMin   = 30;       // Cooldown minutes after a losing NASDAQ close
 input bool   InpEnableEODFlatten      = true;     // Mandatory flatten at 15:50 ET (no overnight gap risk)
 
@@ -491,7 +501,7 @@ int OnInit()
    EventSetTimer(InpScanSeconds);
 
    g_status = "ready (" + g_symbol + ")";
-   PrintFormat("Jervis NASDAQ EA v2.10 initialized on %s | Symbol: %s | Magic: %I64u",
+   PrintFormat("Jervis NASDAQ EA v2.20 initialized on %s | Symbol: %s | Magic: %I64u",
                AccountInfoString(ACCOUNT_SERVER), g_symbol, InpMagic);
    return INIT_SUCCEEDED;
   }
@@ -530,7 +540,7 @@ void OnTimer()
    string auth_reason = "";
    if(!AccountAndTerminalAllowed(auth_reason))
      {
-      Comment("JERVIS NASDAQ-100 EA v2.10\nBLOCKED: " + auth_reason);
+      Comment("JERVIS NASDAQ-100 EA v2.20\nBLOCKED: " + auth_reason);
       return;
      }
 
@@ -713,6 +723,25 @@ bool ClosePositionWithFallback(const ulong ticket, const double volume)
    return false;
   }
 
+double NormalizePartialVolume(const double open_vol, const double pct)
+  {
+   if(open_vol <= 0.0 || pct <= 0.0 || pct >= 100.0)
+      return 0.0;
+   double step = SymbolInfoDouble(g_symbol, SYMBOL_VOLUME_STEP);
+   double vmin = SymbolInfoDouble(g_symbol, SYMBOL_VOLUME_MIN);
+   if(step <= 0.0 || vmin <= 0.0)
+      return 0.0;
+   double raw_close = open_vol * (pct / 100.0);
+   double close_vol = MathFloor((raw_close + 1e-12) / step) * step;
+   double rem_vol   = open_vol - close_vol;
+   if(close_vol < vmin || rem_vol < vmin)
+      return 0.0;
+   int dec = 0;
+   double sc = step;
+   while(dec < 8 && MathAbs(sc - MathRound(sc)) > 1e-8) { sc *= 10.0; dec++; }
+   return NormalizeDouble(close_vol, dec);
+  }
+
 //+------------------------------------------------------------------+
 //| Active Trade Lifecycle Manager for NASDAQ                        |
 //+------------------------------------------------------------------+
@@ -848,8 +877,9 @@ void ManageOpenNasdaqPositions(const datetime ny_now)
            }
         }
 
-      // 5. Confirmed M15 Trend Reversal Early Exit (only below +0.8R; let runners trail!)
-      if(InpExitOnM15Flip && r_mult < 0.80 && ((is_buy && m15_dir == -1) || (!is_buy && m15_dir == 1)))
+      // 5. Confirmed M15 Trend Reversal Early Exit (only before Stage 1 BE; let runners trail!)
+      if(InpExitOnM15Flip && r_mult < InpBreakevenTriggerR && peak_r < InpBreakevenTriggerR &&
+         ((is_buy && m15_dir == -1) || (!is_buy && m15_dir == 1)))
         {
          PrintFormat("Jervis NASDAQ M15 REVERSAL EXIT #%I64u (%.2fR)", ticket, r_mult);
          if(InpAutoTrade && ClosePositionWithFallback(ticket, 0.0))
@@ -864,24 +894,24 @@ void ManageOpenNasdaqPositions(const datetime ny_now)
       if(freeze_dist > 0.0 && cur_sl > 0.0 && MathAbs(mark - cur_sl) <= freeze_dist)
          continue;
       double min_stop_dist = MathMax(MathMax(stops_lvl, freeze_lvl), 2) * point;
+      int pt_stage = GlobalVariableCheck(pt_key) ? (int)MathRound(GlobalVariableGet(pt_key)) : 0;
+      bool partial_sent_this_cycle = false;
 
-      // 6. Stage 1: Partial 50% Scale-Out + Breakeven+ at +1.0R
+      // 6. STAGE 1 (+0.80R): Take 30% Partial 1 + Move SL to Breakeven+ (+0.08R)
       if(init_r > 0.0 && r_mult >= InpBreakevenTriggerR)
         {
-         if(InpEnablePartialClose && !GlobalVariableCheck(pt_key) && InpAutoTrade)
+         if(InpEnablePartialClose && pt_stage < 1 && InpAutoTrade)
            {
-            double step = SymbolInfoDouble(g_symbol, SYMBOL_VOLUME_STEP);
-            double vmin = SymbolInfoDouble(g_symbol, SYMBOL_VOLUME_MIN);
-            if(step > 0.0 && vmin > 0.0)
+            double cvol1 = NormalizePartialVolume(volume, InpPartial1Pct);
+            if(cvol1 > 0.0)
               {
-               double cvol = MathFloor((volume * 0.50) / step) * step;
-               if(cvol >= vmin && (volume - cvol) >= vmin)
+               if(ClosePositionWithFallback(ticket, cvol1))
                  {
-                  if(ClosePositionWithFallback(ticket, NormalizeDouble(cvol, 2)))
-                    {
-                     GlobalVariableSet(pt_key, 1.0);
-                     PrintFormat("Jervis NASDAQ PARTIAL TP #%I64u closed %.2f lots at +%.2fR", ticket, cvol, r_mult);
-                    }
+                  pt_stage = 1;
+                  GlobalVariableSet(pt_key, 1.0);
+                  partial_sent_this_cycle = true;
+                  PrintFormat("Jervis NASDAQ STAGE-1 PARTIAL (%.0f%%) #%I64u closed %.2f lots at +%.2fR",
+                              InpPartial1Pct, ticket, cvol1, r_mult);
                  }
               }
            }
@@ -898,12 +928,69 @@ void ManageOpenNasdaqPositions(const datetime ny_now)
             if(g_trade.PositionModify(ticket, be_sl, cur_tp))
               {
                cur_sl = be_sl;
-               PrintFormat("Jervis NASDAQ BREAKEVEN #%I64u SL -> %.*f", ticket, digits, be_sl);
+               PrintFormat("Jervis NASDAQ STAGE-1 BE+ #%I64u SL -> %.*f (+%.2fR)", ticket, digits, be_sl, r_mult);
               }
            }
         }
 
-      // 7. Stage 2: Closed-Bar Chandelier + M5 EMA(20) Shield (+1.50R+) & EMA(9) Runner (+1.85R+)
+      // 7. STAGE 2 (+1.25R): Ratchet SL into Positive Profit (+0.40R, preserving 0.85R room)
+      if(init_r > 0.0 && r_mult >= InpProfitLock1TriggerR)
+        {
+         double lock1_sl = NormalizeDouble(
+            is_buy ? (entry + init_r * InpProfitLock1SlR) : (entry - init_r * InpProfitLock1SlR), digits
+         );
+         bool l1_better = is_buy ? (cur_sl <= 0.0 || lock1_sl > cur_sl + point)
+                                 : (cur_sl <= 0.0 || lock1_sl < cur_sl - point);
+         bool l1_valid  = is_buy ? (lock1_sl < tick.bid - min_stop_dist)
+                                 : (lock1_sl > tick.ask + min_stop_dist);
+         if(l1_better && l1_valid && InpAutoTrade)
+           {
+            if(g_trade.PositionModify(ticket, lock1_sl, cur_tp))
+              {
+               cur_sl = lock1_sl;
+               PrintFormat("Jervis NASDAQ STAGE-2 LOCK (+%.2fR SL) #%I64u SL -> %.*f (at +%.2fR)",
+                           InpProfitLock1SlR, ticket, digits, lock1_sl, r_mult);
+              }
+           }
+        }
+
+      // 8. STAGE 3 (+1.50R): Take 50% of Remaining Volume + Ratchet SL to +0.80R
+      if(init_r > 0.0 && r_mult >= InpPartial2TriggerR)
+        {
+         if(InpEnablePartialClose && pt_stage < 2 && !partial_sent_this_cycle && InpAutoTrade)
+           {
+            double cvol2 = NormalizePartialVolume(volume, InpPartial2PctOfRem);
+            if(cvol2 > 0.0)
+              {
+               if(ClosePositionWithFallback(ticket, cvol2))
+                 {
+                  pt_stage = 2;
+                  GlobalVariableSet(pt_key, 2.0);
+                  PrintFormat("Jervis NASDAQ STAGE-3 PARTIAL (%.0f%% rem) #%I64u closed %.2f lots at +%.2fR",
+                              InpPartial2PctOfRem, ticket, cvol2, r_mult);
+                 }
+              }
+           }
+
+         double lock2_sl = NormalizeDouble(
+            is_buy ? (entry + init_r * InpPartial2LockSlR) : (entry - init_r * InpPartial2LockSlR), digits
+         );
+         bool l2_better = is_buy ? (cur_sl <= 0.0 || lock2_sl > cur_sl + point)
+                                 : (cur_sl <= 0.0 || lock2_sl < cur_sl - point);
+         bool l2_valid  = is_buy ? (lock2_sl < tick.bid - min_stop_dist)
+                                 : (lock2_sl > tick.ask + min_stop_dist);
+         if(l2_better && l2_valid && InpAutoTrade)
+           {
+            if(g_trade.PositionModify(ticket, lock2_sl, cur_tp))
+              {
+               cur_sl = lock2_sl;
+               PrintFormat("Jervis NASDAQ STAGE-3 LOCK (+%.2fR SL) #%I64u SL -> %.*f (at +%.2fR)",
+                           InpPartial2LockSlR, ticket, digits, lock2_sl, r_mult);
+              }
+           }
+        }
+
+      // 9. STAGE 4 (+1.75R+): Closed-Bar Chandelier + M5 EMA(20) Shield & EMA(9) Runner (+2.00R+)
       if(init_r > 0.0 && m5_atr > 0.0 && r_mult >= InpTrailStartR)
         {
          MqlRates recent8[];
@@ -930,8 +1017,8 @@ void ManageOpenNasdaqPositions(const datetime ny_now)
                else       cand_sl = MathMax(cand_sl, ema_shield);
               }
 
-            // Only tighten onto fast EMA(9) deep in profit (+1.85R+)
-            if(InpEnableEMA9RunnerTrail && r_mult >= 1.85 && m5_ema9 > 0.0)
+            // Only tighten onto fast EMA(9) deep in profit (+2.00R+)
+            if(InpEnableEMA9RunnerTrail && r_mult >= 2.00 && m5_ema9 > 0.0)
               {
                double ema_sl = is_buy ? (m5_ema9 - 0.50 * m5_atr) : (m5_ema9 + 0.50 * m5_atr);
                if(is_buy && ema_sl > cand_sl) cand_sl = ema_sl;
@@ -985,6 +1072,12 @@ void ScanNasdaqEntry(const datetime ny_now)
       if(ny_mins >= 9 * 60 + 30 && ny_mins < 9 * 60 + 30 + InpORMinutes)
         {
          g_status = StringFormat("building %dm NY Opening Range", InpORMinutes);
+         return;
+        }
+      if(InpEnableFridayEarlyStop && nytm.day_of_week == 5 &&
+         ny_mins >= InpFridayCutoffHourET * 60 + InpFridayCutoffMinET)
+        {
+         g_status = StringFormat("Friday early cutoff (%02d:%02d ET)", InpFridayCutoffHourET, InpFridayCutoffMinET);
          return;
         }
       if(ny_mins >= 15 * 60) { g_status = "past 15:00 ET entry cutoff"; return; }
@@ -1618,7 +1711,7 @@ double CalculateRiskVolume(const int dir, const double entry, const double sl)
 void RenderDashboard(const datetime ny_now)
   {
    string mode_str = ((ENUM_ACCOUNT_TRADE_MODE)AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO) ? "DEMO" : "LIVE";
-   string out = StringFormat("JERVIS NASDAQ-100 EA v2.10 | %s | %s | %s\n",
+   string out = StringFormat("JERVIS NASDAQ-100 EA v2.20 | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str,
                              InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY");
    if(g_multi_chart_warn)

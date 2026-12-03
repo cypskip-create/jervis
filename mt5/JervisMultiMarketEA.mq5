@@ -1,17 +1,18 @@
 //+------------------------------------------------------------------+
-//| Jervis Multi-Market Forex & Gold EA (Broker-Agnostic v2.10)      |
+//| Jervis Multi-Market Forex & Gold EA (Broker-Agnostic v2.20)      |
 //| Attach to ANY ONE chart on ANY MT5 broker.                       |
 //| Strategy: H1 Macro Trend + ADX / M15 Alignment + ATR Regime ->   |
 //|           M5 Value-Zone Pullback + RSI Resumption + Price Action |
-//|           + DST-Aware London/NY Session + Ranked Multi-Pair Scan |
-//|           + Cross-Chart Mutex & Fresh-Bar Guard                  |
-//| Lifecycle: Hard SL/TP + Breakeven + Partial TP + ATR Trail +     |
-//|            M15 Reversal Exit + Native MT5 News Exit + Shock Guard|
+//|           + DST London/NY Split Session (Skips London Lunch)     |
+//|           + Ranked Multi-Pair Scan + Daily Portfolio Loss Cap    |
+//| Lifecycle: Failed-Move Cut + 4-Stage Profit Ladder (+0.8R BE/30%,|
+//|            +1.25R Lock, +1.5R 50% Rem/Lock, +1.75R Runner Trail) |
+//|            + M15 Reversal Exit + Native MT5 News & Shock Guard   |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "2.10"
+#property version   "2.20"
 #property strict
-#property description "Broker-agnostic M5 Forex & Gold multi-timeframe EA with ranked pre-entry filters, DST session timing, cross-chart mutex & full trade lifecycle."
+#property description "Broker-agnostic M5 Forex & Gold EA v2.20 with split London/NY session, failed-move cut, daily portfolio loss cap & 4-stage profit-locking ladder."
 
 #include <Trade\Trade.mqh>
 
@@ -33,6 +34,7 @@ input double InpRiskPercent           = 0.50;    // Risk per trade (% of equity,
 input int    InpMaxOpenPositions      = 2;       // Maximum simultaneous open positions
 input int    InpMaxPerCurrency        = 1;       // Max open positions sharing one currency (1 = true diversification)
 input int    InpMaxLossesPerSymPerDay = 1;       // Max losing exits per symbol per day (0 = unlimited)
+input int    InpMaxPortfolioLossesDay = 2;       // Max total losing exits across ALL pairs per day (0 = unlimited)
 input double InpMaxDailyLossPercent   = 2.0;     // Daily realized loss stop (% of balance)
 input double InpMaxWeeklyLossPercent  = 4.0;     // Weekly realized loss stop (% of balance)
 input double InpMaxDrawdownPercent    = 8.0;     // Peak equity drawdown stop (%)
@@ -47,27 +49,36 @@ input double InpMaxGoldSpread         = 0.65;    // Max spread for Gold XAUUSD (
 input double InpMinForexSLPips        = 6.0;     // Min SL floor for FX majors (pips - avoids tiny-stop fee drag)
 input double InpMinJpyCrossSLPips     = 10.0;    // Min SL floor for JPY crosses (pips)
 input double InpMinGoldSLPrice        = 2.00;    // Min SL floor for Gold XAUUSD (price units)
-input double InpForexTargetRR         = 2.0;     // Hard Take Profit R:R for Forex
-input double InpGoldTargetRR          = 2.2;     // Hard Take Profit R:R for Gold
+input double InpForexTargetRR         = 2.4;     // Hard Take Profit R:R for Forex (runner target)
+input double InpGoldTargetRR          = 2.6;     // Hard Take Profit R:R for Gold (runner target)
 input bool   InpEnableSessionFilter   = true;    // Trade London/NY high-liquidity hours only
-input bool   InpUseAutoDSTSession     = true;    // Auto-DST: Frankfurt/London Open (07:00 UK) -> 13:00 NY (17:00/18:00 UTC)
+input bool   InpUseAutoDSTSession     = true;    // Auto-DST: London Open (07:00 UK) -> 13:00 NY
+input bool   InpSkipLondonLunch       = true;    // Skip dead 12:00-13:59 UK London lunch / pre-NY chop
 input int    InpSessionStartUTC       = 6;       // Manual UTC start hour (used only if InpUseAutoDSTSession=false)
 input int    InpSessionEndUTC         = 18;      // Manual UTC end hour (used only if InpUseAutoDSTSession=false)
 input int    InpFridayCutoffUTC       = 18;      // Stop opening new trades after Friday hour (UTC)
 
-//--- 4. Active Trade Management (Entry to Exit)
-input group "=== 4. Active Trade Management ==="
-input double InpBreakevenTriggerR     = 1.0;     // Move SL to Breakeven+ at +R profit
-input double InpBreakevenLockR        = 0.10;    // Lock +0.10R above entry on Breakeven
-input bool   InpEnablePartialClose    = true;    // Take 50% partial profit at Breakeven trigger
-input double InpTrailStartR           = 1.50;    // Start closed-bar runner trail only after +1.50R (lets +1R BE breathe)
+//--- 4. Active Trade Management (4-Stage Profit Ladder + Failed-Move Cut)
+input group "=== 4. Active Trade Management (4-Stage Ladder) ==="
+input double InpBreakevenTriggerR     = 0.80;    // Stage 1: Move SL to BE+ & take Partial 1 at +R
+input double InpBreakevenLockR        = 0.08;    // Stage 1: Lock +R above entry (covers spread/commission)
+input bool   InpEnablePartialClose    = true;    // Enable 2-stage partial profit scaling
+input double InpPartial1Pct           = 30.0;    // Stage 1: Partial close % at BE trigger (30%)
+input double InpProfitLock1TriggerR   = 1.25;    // Stage 2: Move SL into positive profit at +R
+input double InpProfitLock1SlR        = 0.40;    // Stage 2: Positive SL floor (+0.40R leaves 0.85R room)
+input double InpPartial2TriggerR      = 1.50;    // Stage 3: Take Partial 2 & ratchet SL higher at +R
+input double InpPartial2PctOfRem      = 50.0;    // Stage 3: Close % of REMAINING open volume (50% rem = 35% orig)
+input double InpPartial2LockSlR       = 0.80;    // Stage 3: Lock SL at +0.80R (leaves 0.70R breathing room)
+input double InpTrailStartR           = 1.75;    // Stage 4: Closed-bar Chandelier + EMA20 runner trail start (+R)
 input double InpForexTrailAtrMult     = 2.20;    // Closed-bar Chandelier ATR multiplier (FX Majors)
 input double InpVolatileTrailAtrMult  = 2.60;    // Closed-bar Chandelier ATR multiplier (Gold / JPY crosses)
-input bool   InpExitOnM15Flip         = true;    // Close early (< +0.8R) if M15 trend reverses cleanly
+input bool   InpEnableFailedMoveCut   = true;    // Cut stalled trades early (>=30m, <+0.45R peak, closed back past M5 EMA20)
+input int    InpFailedMoveMinMinutes  = 30;      // Minimum hold minutes before failed-move early cut can trigger
+input bool   InpExitOnM15Flip         = true;    // Close early (< Stage 1 BE) if M15 trend reverses cleanly
 input bool   InpEnableKeyLevelGuard   = true;    // Require >= 1.0R room before Prior Day High/Low
 input int    InpPostLossCooldownMin   = 30;      // Cooldown minutes per symbol after a losing close
 input bool   InpEnableFridayFlatten   = true;    // Close open trades Friday 20:30 UTC
-input int    InpMaxHoldMinutes        = 480;     // Close stagnant trades (<0.5R) after N minutes
+input int    InpMaxHoldMinutes        = 240;     // Close stagnant trades (<+0.50R, pre-BE) after N minutes (4h)
 
 //--- 5. Financial News & Flash-Shock Protection
 input group "=== 5. News & Flash-Shock Protection ==="
@@ -595,7 +606,7 @@ int OnInit()
 
    RefreshEconomicCalendar();
    EventSetTimer(InpScanSeconds);
-   PrintFormat("Jervis EA v2.10 initialized on %s | Account %I64d (%s) | %d markets configured.",
+   PrintFormat("Jervis EA v2.20 initialized on %s | Account %I64d (%s) | %d markets configured.",
                AccountInfoString(ACCOUNT_SERVER),
                login_id,
                ((ENUM_ACCOUNT_TRADE_MODE)AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO) ? "DEMO" : "LIVE",
@@ -642,7 +653,7 @@ void OnTimer()
    string auth_reason = "";
    if(!AccountAndTerminalAllowed(auth_reason))
      {
-      Comment("JERVIS FOREX & GOLD EA v2.10\nBLOCKED: " + auth_reason);
+      Comment("JERVIS FOREX & GOLD EA v2.20\nBLOCKED: " + auth_reason);
       return;
      }
 
@@ -754,7 +765,19 @@ bool IsInActiveSession(string &reason)
 
    if(gmt.hour >= start_utc && gmt.hour < end_utc)
      {
-      reason = StringFormat("London/NY (%02d:00-%02d:00 UTC)", start_utc, end_utc);
+      if(InpSkipLondonLunch)
+        {
+         // Dead London lunch / pre-NY fakeout window: 12:00-13:59 UK local (11:00-12:59 UTC summer / 12:00-13:59 winter)
+         int lunch_start = IsUKDST(now_utc) ? 11 : 12;
+         int lunch_end   = lunch_start + 2;
+         if(gmt.hour >= lunch_start && gmt.hour < lunch_end)
+           {
+            reason = StringFormat("London lunch pause (%02d:00-%02d:00 UTC)", lunch_start, lunch_end);
+            return false;
+           }
+        }
+      reason = StringFormat("London/NY (%02d:00-%02d:00 UTC%s)", start_utc, end_utc,
+                            InpSkipLondonLunch ? ", skip lunch" : "");
       return true;
      }
    reason = StringFormat("off-session (%02d:00 UTC; active %02d-%02d)", gmt.hour, start_utc, end_utc);
@@ -870,12 +893,41 @@ int GetM15Direction(const MarketSlot &m)
   }
 
 //+------------------------------------------------------------------+
+//| Helper: Normalize partial-close volume & enforce min remaining   |
+//+------------------------------------------------------------------+
+double NormalizePartialVolume(const string sym, const double open_vol, const double pct)
+  {
+   if(open_vol <= 0.0 || pct <= 0.0 || pct >= 100.0)
+      return 0.0;
+   double step = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
+   double vmin = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN);
+   if(step <= 0.0 || vmin <= 0.0)
+      return 0.0;
+   double raw_close = open_vol * (pct / 100.0);
+   double close_vol = MathFloor((raw_close + 1e-12) / step) * step;
+   double rem_vol   = open_vol - close_vol;
+   if(close_vol < vmin || rem_vol < vmin)
+      return 0.0;
+   int dec = 0;
+   double sc = step;
+   while(dec < 8 && MathAbs(sc - MathRound(sc)) > 1e-8) { sc *= 10.0; dec++; }
+   return NormalizeDouble(close_vol, dec);
+  }
+
+void CleanupPositionVars(const string r_key, const string pt_key, const string pk_key)
+  {
+   GlobalVariableDel(r_key);
+   GlobalVariableDel(pt_key);
+   GlobalVariableDel(pk_key);
+  }
+
+//+------------------------------------------------------------------+
 //| Active Trade Lifecycle Manager (runs every timer cycle)          |
 //+------------------------------------------------------------------+
 void ManageOpenPositions()
   {
    MqlDateTime gmt;
-   TimeToStruct(TimeGMT(), gmt);
+   TimeToStruct(CurrentUTC(), gmt);
    bool friday_flatten_now = (InpEnableFridayFlatten && gmt.day_of_week == 5 &&
                               (gmt.hour > 20 || (gmt.hour == 20 && gmt.min >= 30)));
 
@@ -907,9 +959,10 @@ void ManageOpenPositions()
       if(!SymbolInfoTick(sym, tick) || tick.bid <= 0.0 || tick.ask <= 0.0)
          continue;
 
-      // Retrieve or initialize 1R price risk for this ticket
+      // Retrieve or initialize 1R risk, partial stage (0/1/2), and peak R for this ticket
       string r_key  = StringFormat("JERVIS_R_%I64u", ticket);
       string pt_key = StringFormat("JERVIS_PT_%I64u", ticket);
+      string pk_key = StringFormat("JERVIS_PK_%I64u", ticket);
       double init_r = GlobalVariableCheck(r_key) ? GlobalVariableGet(r_key) : 0.0;
       if(init_r <= 0.0 && cur_sl > 0.0)
         {
@@ -936,10 +989,7 @@ void ManageOpenPositions()
         {
          PrintFormat("Jervis NEWS EXIT %s #%I64u: %s", sym, ticket, news_reason);
          if(InpAutoTrade && ClosePositionWithFallback(ticket, sym, 0.0))
-           {
-            GlobalVariableDel(r_key);
-            GlobalVariableDel(pt_key);
-           }
+            CleanupPositionVars(r_key, pt_key, pk_key);
          continue;
         }
 
@@ -962,10 +1012,7 @@ void ManageOpenPositions()
                PrintFormat("Jervis FLASH-SHOCK EXIT %s #%I64u (bar=%.1fx ATR, spread=%.5f)",
                            sym, ticket, bar_range / m5_atr_val, spread);
                if(InpAutoTrade && ClosePositionWithFallback(ticket, sym, 0.0))
-                 {
-                  GlobalVariableDel(r_key);
-                  GlobalVariableDel(pt_key);
-                 }
+                  CleanupPositionVars(r_key, pt_key, pk_key);
                continue;
               }
            }
@@ -976,42 +1023,66 @@ void ManageOpenPositions()
         {
          PrintFormat("Jervis FRIDAY FLATTEN %s #%I64u", sym, ticket);
          if(InpAutoTrade && ClosePositionWithFallback(ticket, sym, 0.0))
-           {
-            GlobalVariableDel(r_key);
-            GlobalVariableDel(pt_key);
-           }
+            CleanupPositionVars(r_key, pt_key, pk_key);
          continue;
         }
 
-      double mark = is_buy ? tick.bid : tick.ask;
-      double gain = is_buy ? (mark - entry) : (entry - mark);
+      double mark   = is_buy ? tick.bid : tick.ask;
+      double gain   = is_buy ? (mark - entry) : (entry - mark);
       double r_mult = (init_r > 0.0) ? (gain / init_r) : 0.0;
+      double peak_r = GlobalVariableCheck(pk_key) ? GlobalVariableGet(pk_key) : 0.0;
+      if(r_mult > peak_r)
+        {
+         peak_r = r_mult;
+         GlobalVariableSet(pk_key, peak_r);
+        }
 
-      // 4. Max Stagnant Hold Time Exit
       double held_min = (double)(TimeTradeServer() - op_tm) / 60.0;
-      if(InpMaxHoldMinutes > 0 && held_min >= InpMaxHoldMinutes && r_mult < 0.50)
+
+      // 4. Early Failed-Move Cut (ported from NASDAQ winner: cuts dead trades before full -1.0R!)
+      //    Triggers only if held >= 30m, never reached +0.45R, in drawdown <= -0.15R,
+      //    AND latest closed M5 candle breaks back across M5 EMA(20) by >= 0.10 ATR.
+      if(InpEnableFailedMoveCut && idx >= 0 && g_markets[idx].ready && m5_atr_val > 0.0 &&
+         held_min >= InpFailedMoveMinMinutes && peak_r < 0.45 && r_mult <= -0.15)
+        {
+         double e20_buf[1];
+         MqlRates closed_m5[1];
+         if(CopyBuffer(g_markets[idx].m5_ema20, 0, 1, 1, e20_buf) == 1 &&
+            CopyRates(sym, PERIOD_M5, 1, 1, closed_m5) == 1 && e20_buf[0] > 0.0)
+           {
+            bool ema_broken = is_buy ? (closed_m5[0].close < e20_buf[0] - 0.10 * m5_atr_val)
+                                     : (closed_m5[0].close > e20_buf[0] + 0.10 * m5_atr_val);
+            if(ema_broken)
+              {
+               PrintFormat("Jervis FAILED-MOVE CUT %s #%I64u (held=%.0fm, peak=%.2fR, now=%.2fR)",
+                           sym, ticket, held_min, peak_r, r_mult);
+               if(InpAutoTrade && ClosePositionWithFallback(ticket, sym, 0.0))
+                  CleanupPositionVars(r_key, pt_key, pk_key);
+               continue;
+              }
+           }
+        }
+
+      // 5. Max Stagnant Hold Time Exit (4h default; never kills a protected Stage 1+ runner)
+      if(InpMaxHoldMinutes > 0 && held_min >= InpMaxHoldMinutes &&
+         r_mult < 0.50 && peak_r < InpBreakevenTriggerR)
         {
          PrintFormat("Jervis MAX-HOLD EXIT %s #%I64u (held=%.0fm, R=%.2f)", sym, ticket, held_min, r_mult);
          if(InpAutoTrade && ClosePositionWithFallback(ticket, sym, 0.0))
-           {
-            GlobalVariableDel(r_key);
-            GlobalVariableDel(pt_key);
-           }
+            CleanupPositionVars(r_key, pt_key, pk_key);
          continue;
         }
 
-      // 5. Confirmed M15 Intermediate Trend Reversal Exit (only below +0.8R; let winners trail!)
-      if(InpExitOnM15Flip && r_mult < 0.80 && idx >= 0 && g_markets[idx].ready)
+      // 6. Confirmed M15 Intermediate Trend Reversal Exit (only before Stage 1 BE; let runners trail!)
+      if(InpExitOnM15Flip && r_mult < InpBreakevenTriggerR && peak_r < InpBreakevenTriggerR &&
+         idx >= 0 && g_markets[idx].ready)
         {
          int m15_dir = GetM15Direction(g_markets[idx]);
          if((is_buy && m15_dir == -1) || (!is_buy && m15_dir == 1))
            {
             PrintFormat("Jervis M15 REVERSAL EXIT %s #%I64u (R=%.2f)", sym, ticket, r_mult);
             if(InpAutoTrade && ClosePositionWithFallback(ticket, sym, 0.0))
-              {
-               GlobalVariableDel(r_key);
-               GlobalVariableDel(pt_key);
-              }
+               CleanupPositionVars(r_key, pt_key, pk_key);
             continue;
            }
         }
@@ -1022,27 +1093,24 @@ void ManageOpenPositions()
          continue;
 
       double min_stop_dist = MathMax(MathMax(stops_lvl, freeze_lvl), 2) * point;
+      int pt_stage = GlobalVariableCheck(pt_key) ? (int)MathRound(GlobalVariableGet(pt_key)) : 0;
+      bool partial_sent_this_cycle = false;
 
-      // 6. Stage 1: Breakeven + Optional 50% Partial Close at +1.0R
+      // 7. STAGE 1 (+0.80R): Take 30% Partial 1 + Move SL to Breakeven+ (+0.08R)
       if(init_r > 0.0 && r_mult >= InpBreakevenTriggerR)
         {
-         bool partial_done = GlobalVariableCheck(pt_key);
-         if(InpEnablePartialClose && !partial_done && InpAutoTrade)
+         if(InpEnablePartialClose && pt_stage < 1 && InpAutoTrade)
            {
-            double vol_step = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
-            double vol_min  = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN);
-            if(vol_step > 0.0 && vol_min > 0.0)
+            double cvol1 = NormalizePartialVolume(sym, volume, InpPartial1Pct);
+            if(cvol1 > 0.0)
               {
-               double close_vol = MathFloor((volume * 0.50) / vol_step) * vol_step;
-               double rem_vol   = volume - close_vol;
-               if(close_vol >= vol_min && rem_vol >= vol_min)
+               if(ClosePositionWithFallback(ticket, sym, cvol1))
                  {
-                  if(ClosePositionWithFallback(ticket, sym, NormalizeDouble(close_vol, 2)))
-                    {
-                     GlobalVariableSet(pt_key, 1.0);
-                     PrintFormat("Jervis PARTIAL TP %s #%I64u closed %.2f lots at +%.2fR",
-                                 sym, ticket, close_vol, r_mult);
-                    }
+                  pt_stage = 1;
+                  GlobalVariableSet(pt_key, 1.0);
+                  partial_sent_this_cycle = true;
+                  PrintFormat("Jervis STAGE-1 PARTIAL (%.0f%%) %s #%I64u closed %.2f lots at +%.2fR",
+                              InpPartial1Pct, sym, ticket, cvol1, r_mult);
                  }
               }
            }
@@ -1061,13 +1129,74 @@ void ManageOpenPositions()
             if(g_trade.PositionModify(ticket, be_sl, cur_tp))
               {
                cur_sl = be_sl;
-               PrintFormat("Jervis BREAKEVEN %s #%I64u SL -> %.*f (+%.2fR)",
+               PrintFormat("Jervis STAGE-1 BE+ %s #%I64u SL -> %.*f (+%.2fR)",
                            sym, ticket, digits, be_sl, r_mult);
               }
            }
         }
 
-      // 7. Stage 2: Closed-Bar Chandelier + M5 EMA(20) Pullback-Shielded Runner Trail (+1.50R+)
+      // 8. STAGE 2 (+1.25R): Ratchet SL into Positive Profit (+0.40R, preserving 0.85R room)
+      if(init_r > 0.0 && r_mult >= InpProfitLock1TriggerR)
+        {
+         double lock1_sl = NormalizeDouble(
+            is_buy ? (entry + init_r * InpProfitLock1SlR)
+                   : (entry - init_r * InpProfitLock1SlR),
+            digits
+         );
+         bool l1_better = is_buy ? (cur_sl <= 0.0 || lock1_sl > cur_sl + point)
+                                 : (cur_sl <= 0.0 || lock1_sl < cur_sl - point);
+         bool l1_valid  = is_buy ? (lock1_sl < tick.bid - min_stop_dist)
+                                 : (lock1_sl > tick.ask + min_stop_dist);
+         if(l1_better && l1_valid && InpAutoTrade)
+           {
+            if(g_trade.PositionModify(ticket, lock1_sl, cur_tp))
+              {
+               cur_sl = lock1_sl;
+               PrintFormat("Jervis STAGE-2 LOCK (+%.2fR SL) %s #%I64u SL -> %.*f (at +%.2fR)",
+                           InpProfitLock1SlR, sym, ticket, digits, lock1_sl, r_mult);
+              }
+           }
+        }
+
+      // 9. STAGE 3 (+1.50R): Take 50% of Remaining Volume + Ratchet SL to +0.80R
+      if(init_r > 0.0 && r_mult >= InpPartial2TriggerR)
+        {
+         if(InpEnablePartialClose && pt_stage < 2 && !partial_sent_this_cycle && InpAutoTrade)
+           {
+            double cvol2 = NormalizePartialVolume(sym, volume, InpPartial2PctOfRem);
+            if(cvol2 > 0.0)
+              {
+               if(ClosePositionWithFallback(ticket, sym, cvol2))
+                 {
+                  pt_stage = 2;
+                  GlobalVariableSet(pt_key, 2.0);
+                  PrintFormat("Jervis STAGE-3 PARTIAL (%.0f%% rem) %s #%I64u closed %.2f lots at +%.2fR",
+                              InpPartial2PctOfRem, sym, ticket, cvol2, r_mult);
+                 }
+              }
+           }
+
+         double lock2_sl = NormalizeDouble(
+            is_buy ? (entry + init_r * InpPartial2LockSlR)
+                   : (entry - init_r * InpPartial2LockSlR),
+            digits
+         );
+         bool l2_better = is_buy ? (cur_sl <= 0.0 || lock2_sl > cur_sl + point)
+                                 : (cur_sl <= 0.0 || lock2_sl < cur_sl - point);
+         bool l2_valid  = is_buy ? (lock2_sl < tick.bid - min_stop_dist)
+                                 : (lock2_sl > tick.ask + min_stop_dist);
+         if(l2_better && l2_valid && InpAutoTrade)
+           {
+            if(g_trade.PositionModify(ticket, lock2_sl, cur_tp))
+              {
+               cur_sl = lock2_sl;
+               PrintFormat("Jervis STAGE-3 LOCK (+%.2fR SL) %s #%I64u SL -> %.*f (at +%.2fR)",
+                           InpPartial2LockSlR, sym, ticket, digits, lock2_sl, r_mult);
+              }
+           }
+        }
+
+      // 10. STAGE 4 (+1.75R+): Closed-Bar Chandelier + M5 EMA(20) Shield for Final 35% Runner
       if(init_r > 0.0 && m5_atr_val > 0.0 && r_mult >= InpTrailStartR)
         {
          double trail_mult = (idx >= 0 && (g_markets[idx].is_gold || g_markets[idx].is_jpy_cross))
@@ -1523,7 +1652,10 @@ void ExecuteRankedCandidates(EntryCandidate &cands[])
       if(SendMarketOrderWithFallback(sym, dir == 1, vol, cands[idx].sl, cands[idx].tp, order_comment, ticket))
         {
          if(ticket > 0)
+           {
             GlobalVariableSet(StringFormat("JERVIS_R_%I64u", ticket), MathAbs(cands[idx].entry - cands[idx].sl));
+            GlobalVariableSet(StringFormat("JERVIS_PK_%I64u", ticket), 0.0);
+           }
          g_markets[i].status = StringFormat("OPENED %s %.2f lots (%s Q=%.0f)",
                                             dir == 1 ? "BUY" : "SELL", vol, cands[idx].pattern, cands[idx].score);
          PrintFormat("Jervis OPENED %s %s #%I64u vol=%.2f entry=%.*f SL=%.*f TP=%.*f (%s | score=%.1f ADX=%.1f)",
@@ -1631,6 +1763,11 @@ bool PortfolioRiskGatesPass(const string canonical, const string broker_sym, str
    if(ccy1_count >= InpMaxPerCurrency || ccy2_count >= InpMaxPerCurrency)
      {
       reason = "per-currency exposure cap reached";
+      return false;
+     }
+   if(InpMaxPortfolioLossesDay > 0 && CountTodayPortfolioLosses() >= InpMaxPortfolioLossesDay)
+     {
+      reason = StringFormat("daily portfolio loss lockout (%d losses)", InpMaxPortfolioLossesDay);
       return false;
      }
 
@@ -1744,6 +1881,42 @@ int CountTodaySymbolLosses(const string sym)
    return losses;
   }
 
+int CountTodayPortfolioLosses()
+  {
+   if(!HistorySelect(StartOfDay(), TimeTradeServer() + 60))
+      return 0;
+   double scratch_floor = MathMax(5.0, AccountInfoDouble(ACCOUNT_BALANCE) * 0.0005);
+   ulong seen_pos[];
+   ArrayResize(seen_pos, 0);
+   int losses = 0;
+   for(int i = 0; i < HistoryDealsTotal(); i++)
+     {
+      ulong tk = HistoryDealGetTicket(i);
+      if(tk == 0) continue;
+      if((ulong)HistoryDealGetInteger(tk, DEAL_MAGIC) != InpMagic) continue;
+      if(HistoryDealGetInteger(tk, DEAL_ENTRY) != DEAL_ENTRY_OUT) continue;
+      double net = HistoryDealGetDouble(tk, DEAL_PROFIT)
+                   + HistoryDealGetDouble(tk, DEAL_SWAP)
+                   + HistoryDealGetDouble(tk, DEAL_COMMISSION)
+                   + HistoryDealGetDouble(tk, DEAL_FEE);
+      if(net < -scratch_floor)
+        {
+         ulong pos_id = (ulong)HistoryDealGetInteger(tk, DEAL_POSITION_ID);
+         bool dup = false;
+         for(int k = 0; k < ArraySize(seen_pos); k++)
+            if(seen_pos[k] == pos_id) { dup = true; break; }
+         if(!dup)
+           {
+            int n = ArraySize(seen_pos);
+            ArrayResize(seen_pos, n + 1);
+            seen_pos[n] = pos_id;
+            losses++;
+           }
+        }
+     }
+   return losses;
+  }
+
 //+------------------------------------------------------------------+
 //| Broker-agnostic risk-based lot sizing (works on ANY currency)    |
 //+------------------------------------------------------------------+
@@ -1811,7 +1984,7 @@ void RenderDashboard()
    IsInActiveSession(sess);
    string mode_str = ((ENUM_ACCOUNT_TRADE_MODE)AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO) ? "DEMO" : "LIVE";
 
-   string out = StringFormat("JERVIS FOREX & GOLD EA v2.10 | %s | %s | %s\n",
+   string out = StringFormat("JERVIS FOREX & GOLD EA v2.20 | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str,
                              InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY");
    if(g_multi_chart_warn)
@@ -1823,8 +1996,9 @@ void RenderDashboard()
       if(tk != 0 && (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagic)
          own_open++;
      }
-   out += StringFormat("Strategy: H1/M15 -> M5 Ranked Pullback | Risk: %.2f%% | Open: %d/%d | Max/Ccy: %d\n",
-                       InpRiskPercent, own_open, InpMaxOpenPositions, InpMaxPerCurrency);
+   out += StringFormat("Strategy: H1/M15 -> M5 Ranked Pullback | Risk: %.2f%% | Open: %d/%d | Daily Losses: %d/%d\n",
+                       InpRiskPercent, own_open, InpMaxOpenPositions,
+                       CountTodayPortfolioLosses(), InpMaxPortfolioLossesDay);
    out += StringFormat("Session: %s | News Guard: %s | UTC: %s\n",
                        sess, g_news_banner, TimeToString(CurrentUTC(), TIME_MINUTES));
    out += "------------------------------------------------------------------\n";
