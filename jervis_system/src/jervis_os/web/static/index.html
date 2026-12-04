@@ -1,0 +1,823 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
+  <script>
+    try {
+      const saved = localStorage.getItem("color-scheme") || "dark";
+      if (saved === "light" || saved === "dark") {
+        document.documentElement.setAttribute("data-theme", saved);
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch (_) {}
+  </script>
+  <title>Jervis Autonomous Trading OS v2</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Navigation Rail -->
+    <aside class="sidebar" aria-label="Primary Navigation">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">J</span>
+        <div class="brand-text">
+          <div class="brand-name">Jervis</div>
+          <div class="brand-sub" id="sidebar-broker-meta">Connecting…</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Workspace views">
+        <button type="button" class="nav-btn active" data-view="dashboard">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="3" rx="1"/><rect x="9" y="7" width="5" height="7" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/></svg>
+          <span>Dashboard</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="observatory">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5a8.5 8.5 0 0 1 0 11M8 2.5a8.5 8.5 0 0 0 0 11"/></svg>
+          <span>Observatory</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="journal">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="11" rx="1.5"/><path d="M5 1.8v2.4M11 1.8v2.4M2 6.5h12"/></svg>
+          <span>Daily Journal</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="tradelog">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 4h11M2.5 8h11M2.5 12h7"/></svg>
+          <span>Trade Log</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="reports">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2.5 13V9M6.2 13V6M9.8 13V7.5M13.5 13V3"/></svg>
+          <span>Reports</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="autopilot">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 2l1.6 4.2L14 8l-4.4 1.8L8 14l-1.6-4.2L2 8l4.4-1.8z"/></svg>
+          <span>Autopilot</span>
+          <span id="nav-exc-badge" class="badge hidden">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="fleet">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="5.5" cy="5" r="2"/><path d="M7.5 5H14M2 5h1.5"/><circle cx="10.5" cy="11" r="2"/><path d="M2 11h6.5M12.5 11H14"/></svg>
+          <span>Bot Controls</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="conn-row">
+          <span id="conn-dot" class="dot green"></span>
+          <span id="conn-label">Connecting…</span>
+        </div>
+        <div class="meta-line" id="sidebar-acct-summary">—</div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Column -->
+    <div class="workspace">
+      <!-- Slim Topbar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <nav class="scope-tabs" id="bot-scope-tabs" aria-label="Bot filter">
+            <button type="button" class="scope-btn active" data-bot="all">All Bots</button>
+            <button type="button" class="scope-btn" data-bot="forex_core">Forex &amp; Gold</button>
+            <button type="button" class="scope-btn" data-bot="nasdaq_core">NASDAQ-100</button>
+            <button type="button" class="scope-btn" data-bot="forex_scalper">Jarvis Scalper</button>
+            <button type="button" class="scope-btn" data-bot="manual">Manual</button>
+          </nav>
+        </div>
+
+        <div class="topbar-controls">
+          <button type="button" id="autopilot-pill" class="ap-pill ok" title="Autopilot status">
+            <span class="dot green" id="ap-pill-dot"></span>
+            <span id="ap-pill-text">Autopilot</span>
+          </button>
+
+          <div class="unit-switch" role="group" aria-label="Display Units">
+            <button type="button" class="unit-btn active" data-unit="$" title="Currency ($)">$</button>
+            <button type="button" class="unit-btn" data-unit="%" title="Account %">%</button>
+            <button type="button" class="unit-btn" data-unit="R" title="R-Multiples">R</button>
+          </div>
+
+          <button type="button" id="btn-privacy" class="icon-btn" title="Privacy mode" aria-pressed="false">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.5 8s2.3-4 6.5-4 6.5 4 6.5 4-2.3 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>
+          </button>
+
+          <button type="button" id="btn-theme" class="icon-btn" title="Toggle theme" aria-label="Toggle color theme">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>
+          </button>
+
+          <button type="button" id="btn-sync" class="btn-secondary">Sync</button>
+          <button type="button" id="btn-emergency-flatten" class="btn-danger">Flatten</button>
+        </div>
+      </header>
+
+      <!-- Critical Alert Banner (only shown when P0 action is required) -->
+      <div id="p0-banner" class="p0-banner hidden" role="alert">
+        <div id="p0-banner-text">Critical alert requires attention.</div>
+        <button type="button" id="btn-jump-inbox" class="btn-secondary">Open Inbox</button>
+      </div>
+
+      <main class="content">
+        <!-- ================= VIEW 1: DASHBOARD ================= -->
+        <section id="view-dashboard" class="view active">
+          <section class="kpi-ribbon" id="kpi-ribbon" aria-label="Key performance metrics"></section>
+
+          <section class="grid-main">
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Account Performance</h2>
+                </div>
+                <div class="seg-group" id="chart-mode-group" role="group" aria-label="Chart mode">
+                  <button type="button" class="seg-btn active" data-mode="cum_pnl">Cumulative P&amp;L</button>
+                  <button type="button" class="seg-btn" data-mode="balance">Balance</button>
+                  <button type="button" class="seg-btn" data-mode="daily">Daily Net P&amp;L</button>
+                  <button type="button" class="seg-btn" data-mode="drawdown">Drawdown</button>
+                </div>
+              </div>
+              <div class="scrub-hud" id="chart-scrub-hud"></div>
+              <div class="chart-wrap" id="perf-chart-wrap">
+                <svg id="perf-chart-svg" class="perf-svg" preserveAspectRatio="none"></svg>
+                <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Jervis Score</h2>
+                </div>
+                <span class="score-badge" id="jervis-score-val">—</span>
+              </div>
+              <div class="radar-wrap">
+                <svg id="radar-svg" viewBox="0 0 260 220" class="radar-svg"></svg>
+              </div>
+              <div class="bot-split-strip" id="bot-split-strip"></div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Open Positions</h2>
+                <span class="count-tag" id="open-pos-badge">0</span>
+              </div>
+              <div class="head-actions">
+                <span class="card-sub mono" id="open-equity-summary">Equity $0.00</span>
+                <span class="subtle-pill" id="open-risk-pill">Risk 0.00%</span>
+                <span class="subtle-pill" id="throttle-pill">1.00x</span>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="open-positions-table">
+                <thead>
+                  <tr>
+                    <th>Ticket</th><th>Bot</th><th>Symbol</th><th>Side</th><th class="num">Lots</th>
+                    <th class="num">Entry</th><th class="num">Price</th><th class="num">S/L</th><th class="num">T/P</th>
+                    <th>Target</th><th class="num">Hold</th><th class="num">Floating P&amp;L</th>
+                    <th>Grade</th><th>Reason</th><th class="num">Action</th>
+                  </tr>
+                </thead>
+                <tbody id="open-positions-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Recent Trades</h2>
+              </div>
+              <button type="button" id="btn-view-all-trades" class="link-btn">View full trade log →</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Close Time</th><th>Symbol</th><th>Bot</th><th>Side</th><th class="num">Lots</th>
+                    <th class="num">Hold</th><th class="num">Net P&amp;L</th><th class="num">R</th>
+                    <th>Status</th><th>Grade</th><th>Reason / Note</th>
+                  </tr>
+                </thead>
+                <tbody id="recent-trades-body"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <!-- ================= VIEW 2: OBSERVATORY ================= -->
+        <section id="view-observatory" class="view">
+          <!-- Command Bar -->
+          <section class="card">
+            <form id="terminal-cmd-form" class="filter-bar" style="margin-bottom:0">
+              <input type="text" id="terminal-cmd-input" class="ctrl-input" style="flex:1" placeholder="Command or ticker (e.g. EURUSD, BTCUSDT, SCOM, MACRO, VOL, HRP, NSE, PORT)…" />
+              <button type="submit" class="btn-primary">Run</button>
+              <button type="button" id="btn-refresh-markets" class="btn-secondary">Refresh</button>
+            </form>
+            <div class="cmd-chips" id="terminal-cmd-chips">
+              <button type="button" class="cmd-chip" data-cmd="MACRO">MACRO</button>
+              <button type="button" class="cmd-chip" data-cmd="VOL">VOLATILITY</button>
+              <button type="button" class="cmd-chip" data-cmd="HRP">RISK PARITY</button>
+              <button type="button" class="cmd-chip" data-cmd="ALPHA">SIGNALS</button>
+              <button type="button" class="cmd-chip" data-cmd="FXC">FOREX</button>
+              <button type="button" class="cmd-chip" data-cmd="CRYP">CRYPTO</button>
+              <button type="button" class="cmd-chip" data-cmd="NSE">NSE</button>
+              <button type="button" class="cmd-chip" data-cmd="PORT">PORTFOLIO</button>
+              <button type="button" class="cmd-chip" data-cmd="CORR">CORRELATION</button>
+              <button type="button" class="cmd-chip" data-cmd="TOP">NEWS</button>
+            </div>
+            <div id="terminal-cmd-output" class="hidden" style="margin-top:10px"></div>
+          </section>
+
+          <!-- Macro & Risk Posture Ribbon -->
+          <section class="kpi-ribbon-5" id="obs-macro-ribbon" aria-label="Macro Posture"></section>
+
+          <!-- 3-Market Charts & Quotes: Forex | Crypto | Stock Market (NSE Kenya & Global) -->
+          <section class="grid-3">
+            <!-- FOREX MARKET + CHART -->
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Forex Market</h2>
+                </div>
+                <span class="card-sub" id="obs-fx-sub"></span>
+              </div>
+              <div class="mkt-tabs" id="fx-chart-tabs">
+                <button type="button" class="mkt-tab active" data-sym="EURUSD">EURUSD</button>
+                <button type="button" class="mkt-tab" data-sym="GBPUSD">GBPUSD</button>
+                <button type="button" class="mkt-tab" data-sym="USDJPY">USDJPY</button>
+                <button type="button" class="mkt-tab" data-sym="XAUUSD">XAUUSD</button>
+                <button type="button" class="mkt-tab" data-sym="USDKES">USDKES</button>
+              </div>
+              <div class="mkt-chart-head" id="fx-chart-head"></div>
+              <div class="mkt-chart-wrap"><svg id="fx-chart-svg" class="mkt-chart-svg" preserveAspectRatio="none"></svg></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Pair</th><th class="num">Price</th><th class="num">24h %</th></tr></thead>
+                  <tbody id="obs-fx-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- CRYPTO MARKET + CHART -->
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Crypto Market</h2>
+                </div>
+                <span class="card-sub" id="obs-crypto-sub"></span>
+              </div>
+              <div class="mkt-tabs" id="crypto-chart-tabs">
+                <button type="button" class="mkt-tab active" data-sym="BTCUSDT">BTC</button>
+                <button type="button" class="mkt-tab" data-sym="ETHUSDT">ETH</button>
+                <button type="button" class="mkt-tab" data-sym="SOLUSDT">SOL</button>
+                <button type="button" class="mkt-tab" data-sym="BNBUSDT">BNB</button>
+                <button type="button" class="mkt-tab" data-sym="XRPUSDT">XRP</button>
+              </div>
+              <div class="mkt-chart-head" id="crypto-chart-head"></div>
+              <div class="mkt-chart-wrap"><svg id="crypto-chart-svg" class="mkt-chart-svg" preserveAspectRatio="none"></svg></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Asset</th><th class="num">Price</th><th class="num">24h %</th></tr></thead>
+                  <tbody id="obs-crypto-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- KENYAN STOCK MARKET (NSE) & STOCKS + CHART -->
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Kenyan Stock Market (NSE)</h2>
+                </div>
+                <span class="card-sub" id="obs-nse-sub"></span>
+              </div>
+              <div class="mkt-tabs" id="stock-chart-tabs">
+                <button type="button" class="mkt-tab active" data-sym="NAS100">NAS100</button>
+                <button type="button" class="mkt-tab" data-sym="SPX500">SPX500</button>
+                <button type="button" class="mkt-tab" data-sym="SCOM">SCOM</button>
+                <button type="button" class="mkt-tab" data-sym="EQTY">EQTY</button>
+                <button type="button" class="mkt-tab" data-sym="KCB">KCB</button>
+                <button type="button" class="mkt-tab" data-sym="NASI">NASI</button>
+              </div>
+              <div class="mkt-chart-head" id="stock-chart-head"></div>
+              <div class="mkt-chart-wrap"><svg id="stock-chart-svg" class="mkt-chart-svg" preserveAspectRatio="none"></svg></div>
+              <div id="obs-nse-macro" class="muted" style="font-size:11px;margin-bottom:6px"></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Counter</th><th class="num">KES</th><th class="num">Chg %</th><th class="num">Yield</th></tr></thead>
+                  <tbody id="obs-nse-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Bots Summary + Sparkline | Unified Portfolio & Carry -->
+          <section class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Bots Performance</h2>
+                  <span class="card-sub" id="obs-bots-sub"></span>
+                </div>
+                <button type="button" id="btn-open-bot-dashboard" class="link-btn">Open Dashboard →</button>
+              </div>
+              <div id="obs-bots-kpis" class="grid-3" style="border-top:1px solid var(--border);margin-bottom:10px"></div>
+              <svg id="obs-bots-spark-svg" class="bar-svg" style="height:86px" viewBox="0 0 420 86"></svg>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Portfolio &amp; FX Carry (USD / KES)</h2>
+                </div>
+              </div>
+              <div id="obs-port-summary" class="stack-list"></div>
+              <div class="sub-head">FX Carry Differentials</div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Pair</th><th class="num">Carry</th><th>Bias</th><th class="num">24h %</th></tr></thead>
+                  <tbody id="obs-carry-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Deep Market Intelligence: Signals & Volatility | Shock Simulator & Risk Parity -->
+          <section class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Signals &amp; Volatility</h2>
+                </div>
+              </div>
+              <div id="obs-alpha-signals" class="stack-list" style="margin-bottom:12px"></div>
+              <div class="sub-head">Volatility Percentiles</div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>Symbol</th><th class="num">10b Vol</th><th class="num">60b Vol</th><th class="num">Rank %</th><th class="num">Z-Score</th><th>State</th></tr>
+                  </thead>
+                  <tbody id="obs-vol-cones-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Shock Simulator &amp; Risk Parity</h2>
+                </div>
+              </div>
+              <form id="contagion-sim-form" class="filter-bar">
+                <select id="contagion-shock-select" class="ctrl-select" style="flex:1">
+                  <option value="US_CPI_HOT">US CPI Hot Surprise (+40bps Core)</option>
+                  <option value="CBK_RATE_HIKE">CBK Policy Hike (+100bps CBR)</option>
+                  <option value="RISK_OFF_LIQUIDITY_CRUNCH">Global Risk-Off Liquidity Crunch</option>
+                  <option value="OIL_SUPPLY_SHOCK">Crude Oil Supply Shock (+10%)</option>
+                </select>
+                <select id="contagion-mag-select" class="ctrl-select">
+                  <option value="0.5">0.5x</option>
+                  <option value="1.0" selected>1.0x</option>
+                  <option value="1.5">1.5x</option>
+                  <option value="2.0">2.0x</option>
+                </select>
+                <button type="submit" class="btn-primary">Run</button>
+              </form>
+              <div id="obs-contagion-result" class="stack-list" style="margin-bottom:12px"></div>
+              <div class="sub-head">Risk Parity Allocation (HRP / MCTR)</div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>Symbol</th><th class="num">Weight %</th><th class="num">Risk %</th><th class="num">MCTR bps</th><th class="num">Ann Vol %</th></tr>
+                  </thead>
+                  <tbody id="obs-hrp-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- News Wire & Global Benchmarks -->
+          <section class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Market News</h2>
+                </div>
+              </div>
+              <div id="obs-news-wire" class="stack-list scroll-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Global Indices &amp; Commodities</h2>
+                </div>
+              </div>
+              <div id="obs-indices-strip" class="stack-list scroll-list"></div>
+            </div>
+          </section>
+        </section>
+
+        <!-- ================= VIEW 3: DAILY JOURNAL ================= -->
+        <section id="view-journal" class="view">
+          <section class="card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Daily Journal</h2>
+              </div>
+              <div class="seg-group" id="journal-mode-group">
+                <button type="button" class="seg-btn active" data-jmode="calendar">Calendar</button>
+                <button type="button" class="seg-btn" data-jmode="daily">Daily</button>
+                <button type="button" class="seg-btn" data-jmode="weekly">Weekly</button>
+                <button type="button" class="seg-btn" data-jmode="monthly">Monthly</button>
+              </div>
+            </div>
+
+            <div id="journal-calendar-pane">
+              <div class="cal-toolbar">
+                <button type="button" id="cal-prev" class="btn-secondary">◀ Prev</button>
+                <div class="cal-title" id="cal-month-label">—</div>
+                <button type="button" id="cal-next" class="btn-secondary">Next ▶</button>
+                <div class="cal-summary" id="cal-month-summary"></div>
+              </div>
+              <div class="cal-grid-head">
+                <div>Mon</div><div>Tue</div><div>Wed</div><div>Thu</div><div>Fri</div><div>Sat</div><div>Sun</div><div class="wk-col">Weekly</div>
+              </div>
+              <div class="cal-grid" id="cal-grid"></div>
+            </div>
+
+            <div id="journal-ledger-pane" class="hidden">
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Period</th><th class="num">Trades</th><th>W / L / BE</th><th class="num">Win %</th>
+                      <th class="num">Gross</th><th class="num">Fees</th><th class="num">Net P&amp;L</th><th class="num">Total R</th>
+                      <th>Mindset</th><th>Plan</th><th>Reflection</th>
+                    </tr>
+                  </thead>
+                  <tbody id="period-ledger-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <!-- ================= VIEW 4: TRADE LOG ================= -->
+        <section id="view-tradelog" class="view">
+          <section class="card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Trade Log</h2>
+              </div>
+              <div class="head-actions">
+                <label class="inline-check"><input type="checkbox" id="tl-shadow" /> Include Shadow</label>
+                <button type="button" id="btn-export-csv" class="btn-secondary">Export CSV</button>
+              </div>
+            </div>
+            <div class="filter-bar">
+              <input type="search" id="tl-search" class="ctrl-input" style="min-width:220px" placeholder="Search ticket, symbol, note…" />
+              <select id="tl-symbol" class="ctrl-select"><option value="all">All Symbols</option></select>
+              <select id="tl-outcome" class="ctrl-select">
+                <option value="">All Outcomes</option>
+                <option value="WIN">WIN</option>
+                <option value="LOSS">LOSS</option>
+                <option value="BREAKEVEN">BREAKEVEN</option>
+              </select>
+              <select id="tl-direction" class="ctrl-select">
+                <option value="">Buy &amp; Sell</option>
+                <option value="BUY">BUY</option>
+                <option value="SELL">SELL</option>
+              </select>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Ticket</th><th>Bot</th><th>Symbol</th><th>Side</th><th class="num">Lots</th>
+                    <th>Open UTC</th><th>Close UTC</th><th class="num">Entry</th><th class="num">Exit</th>
+                    <th class="num">Net P&amp;L</th><th class="num">R</th><th class="num">MAE</th><th class="num">MFE</th>
+                    <th class="num">Slip</th><th>Regime</th><th>Grade</th><th>Setup</th><th>Tags</th>
+                  </tr>
+                </thead>
+                <tbody id="tradelog-body"></tbody>
+              </table>
+            </div>
+          </section>
+        </section>
+
+        <!-- ================= VIEW 5: REPORTS ================= -->
+        <section id="view-reports" class="view">
+          <section class="card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Statistical Report</h2>
+              </div>
+            </div>
+            <div class="mt5-matrix" id="mt5-report-matrix"></div>
+          </section>
+
+          <section class="grid-2">
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">Day of Week</h2></div>
+              <svg id="dow-svg" class="bar-svg" viewBox="0 0 460 180"></svg>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">Hourly (UTC)</h2></div>
+              <svg id="hour-svg" class="bar-svg" viewBox="0 0 460 180"></svg>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">MAE / MFE Excursion</h2>
+              </div>
+            </div>
+            <div class="grid-2" style="border-bottom:0">
+              <svg id="mae-mfe-svg" class="bar-svg" viewBox="0 0 460 220"></svg>
+              <div id="excursion-insights" class="stack-list"></div>
+            </div>
+          </section>
+
+          <section class="grid-2">
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">Setups</h2></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Setup</th><th class="num">Trades</th><th>W/L</th><th class="num">Win %</th><th class="num">Avg R</th><th class="num">PF</th><th class="num">Net P&amp;L</th></tr></thead>
+                  <tbody id="setup-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-head"><h2 class="card-title">Symbols</h2></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Symbol</th><th class="num">Trades</th><th>W/L</th><th class="num">Win %</th><th class="num">PF</th><th class="num">Avg</th><th class="num">Net P&amp;L</th></tr></thead>
+                  <tbody id="symbol-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <!-- ================= VIEW 6: AUTOPILOT ================= -->
+        <section id="view-autopilot" class="view">
+          <section class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Exception Inbox</h2>
+                </div>
+                <span class="subtle-pill" id="exc-summary-pill">0 Open</span>
+              </div>
+              <div id="exception-inbox-list" class="stack-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Autopilot Timeline</h2>
+                </div>
+                <button type="button" id="btn-run-rollover" class="btn-secondary">Rollover</button>
+              </div>
+              <div id="autopilot-timeline" class="stack-list scroll-list"></div>
+            </div>
+          </section>
+
+          <section class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Market Regimes</h2>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Symbol</th><th>Regime</th><th class="num">ER</th><th class="num">ADX</th><th class="num">ATR Ratio</th><th class="num">DI</th><th>Status</th></tr></thead>
+                  <tbody id="regime-di-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Capital Allocation</h2>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Bot</th><th class="num">Obs</th><th class="num">Edge (R)</th><th class="num">UCB (R)</th><th class="num">Mult</th><th>Drift</th></tr></thead>
+                  <tbody id="bandit-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Strategy Evolution</h2>
+              </div>
+              <button type="button" id="btn-run-evolution" class="btn-primary">Run Cycle</button>
+            </div>
+            <div id="tournament-grid" class="grid-3" style="border-top:1px solid var(--border)"></div>
+            <div class="sub-head">Recent Transitions</div>
+            <div id="tournament-events" class="stack-list"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Memory &amp; Consolidation</h2>
+                <span class="card-sub" id="memory-meta"></span>
+              </div>
+              <button type="button" id="btn-run-dream" class="btn-secondary">Consolidate</button>
+            </div>
+            <div id="dream-summary-card" class="dream-box"></div>
+            <div class="filter-bar">
+              <input type="search" id="memory-search-input" class="ctrl-input" style="flex:1" placeholder="Search memory…" />
+              <button type="button" id="btn-memory-search" class="btn-secondary">Search</button>
+            </div>
+            <div id="memory-results-list" class="stack-list scroll-list"></div>
+          </section>
+        </section>
+
+        <!-- ================= VIEW 7: BOT CONTROLS ================= -->
+        <section id="view-fleet" class="view">
+          <section class="card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Bot Controls</h2>
+              </div>
+              <div class="head-actions">
+                <span class="subtle-pill" id="system-mode-pill">RUNNING</span>
+                <span class="subtle-pill" id="regime-pill">REGIME: —</span>
+                <button type="button" id="btn-resume-sys" class="btn-secondary">Resume</button>
+                <button type="button" id="btn-pause-sys" class="btn-secondary">Pause All</button>
+              </div>
+            </div>
+            <div id="fleet-cards-grid" class="grid-3" style="border-top:1px solid var(--border)"></div>
+          </section>
+
+          <section class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Accounts &amp; Risk Limits</h2>
+                </div>
+              </div>
+              <div id="accounts-list" class="stack-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Autopilot Settings</h2>
+                </div>
+              </div>
+              <form id="autopilot-settings-form" class="settings-grid"></form>
+            </div>
+          </section>
+
+          <section class="grid-2">
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">System Health</h2>
+                  <span class="card-sub" id="watchdog-sub"></span>
+                </div>
+              </div>
+              <div id="watchdog-probes" class="stack-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Economic Calendar</h2>
+                </div>
+              </div>
+              <div id="news-events-list" class="stack-list scroll-list"></div>
+            </div>
+          </section>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- ================= NATIVE MODALS (<dialog>) ================= -->
+  <dialog id="close-pos-dialog" closedby="any" aria-labelledby="close-pos-title">
+    <h1 id="close-pos-title" class="dlg-title">Close Position</h1>
+    <div id="close-pos-meta" class="dlg-meta"></div>
+    <div class="preset-row">
+      <button type="button" class="preset-btn" data-pct="25">25%</button>
+      <button type="button" class="preset-btn" data-pct="50">50%</button>
+      <button type="button" class="preset-btn" data-pct="75">75%</button>
+      <button type="button" class="preset-btn active" data-pct="100">100%</button>
+    </div>
+    <div class="dlg-field">
+      <label for="close-pct-input">Close Percentage (%)</label>
+      <input type="number" id="close-pct-input" min="1" max="100" step="1" value="100" />
+    </div>
+    <div class="dlg-actions">
+      <form method="dialog"><button type="submit" value="cancel" class="btn-secondary" autofocus>Cancel</button></form>
+      <button type="button" id="btn-confirm-close-pos" class="btn-danger solid">Confirm Close</button>
+    </div>
+  </dialog>
+
+  <dialog id="trade-journal-dialog" closedby="any" aria-labelledby="tj-title">
+    <h1 id="tj-title" class="dlg-title">Trade Journal</h1>
+    <div id="tj-summary" class="dlg-meta"></div>
+    <form id="tj-form" class="dlg-form">
+      <input type="hidden" id="tj-pos-id" />
+      <div class="grid-2" style="border:0;gap:8px">
+        <div class="dlg-field">
+          <label for="tj-grade">Grade</label>
+          <select id="tj-grade">
+            <option value="A+">A+</option><option value="A">A</option><option value="B">B</option>
+            <option value="C">C</option><option value="F">F</option>
+          </select>
+        </div>
+        <div class="dlg-field">
+          <label for="tj-setup">Setup</label>
+          <input type="text" id="tj-setup" />
+        </div>
+        <div class="dlg-field">
+          <label for="tj-emotion">Mindset</label>
+          <select id="tj-emotion">
+            <option>Disciplined / Automated</option><option>Confident</option>
+            <option>Hesitant</option><option>FOMO</option><option>Revenge</option>
+          </select>
+        </div>
+        <div class="dlg-field">
+          <label for="tj-session">Session</label>
+          <select id="tj-session">
+            <option>London Open</option><option>London/NY Overlap</option>
+            <option>NY Cash Session</option><option>Asia Session</option><option>Off-Session</option>
+          </select>
+        </div>
+      </div>
+      <div class="dlg-field">
+        <label for="tj-notes">Notes</label>
+        <textarea id="tj-notes" rows="3"></textarea>
+      </div>
+      <div class="dlg-field">
+        <label for="tj-lessons">Lesson</label>
+        <textarea id="tj-lessons" rows="2"></textarea>
+      </div>
+      <label class="inline-check"><input type="checkbox" id="tj-reviewed" /> Reviewed</label>
+      <div class="dlg-actions">
+        <button type="button" id="btn-tj-close" class="btn-secondary">Cancel</button>
+        <button type="submit" class="btn-primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="period-journal-dialog" closedby="any" aria-labelledby="pj-title">
+    <h1 id="pj-title" class="dlg-title">Period Reflection</h1>
+    <div id="pj-stats" class="dlg-meta"></div>
+    <div class="sub-head">Trades</div>
+    <div id="pj-trades-list" class="stack-list scroll-list-sm"></div>
+    <form id="pj-form" class="dlg-form">
+      <input type="hidden" id="pj-type" />
+      <input type="hidden" id="pj-key" />
+      <div class="grid-2" style="border:0;gap:8px">
+        <div class="dlg-field">
+          <label for="pj-mood">Mindset</label>
+          <select id="pj-mood">
+            <option>Disciplined</option><option>Defensive</option><option>Confident</option><option>Stressed</option>
+          </select>
+        </div>
+        <div class="dlg-field">
+          <label class="inline-check" style="margin-top:18px"><input type="checkbox" id="pj-plan" checked /> Followed Plan</label>
+        </div>
+      </div>
+      <div class="dlg-field">
+        <label for="pj-notes">Reflection</label>
+        <textarea id="pj-notes" rows="3"></textarea>
+      </div>
+      <div class="dlg-actions">
+        <button type="button" id="btn-pj-close" class="btn-secondary">Cancel</button>
+        <button type="submit" class="btn-primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="flatten-dialog" aria-labelledby="flatten-title">
+    <h1 id="flatten-title" class="dlg-title danger-text">Confirm Emergency Flatten</h1>
+    <p class="dlg-meta">Type <strong>FLATTEN</strong> to pause all bots and close every open position.</p>
+    <div class="dlg-field">
+      <label for="flatten-confirm-input">Confirmation</label>
+      <input type="text" id="flatten-confirm-input" placeholder="FLATTEN" autocomplete="off" />
+    </div>
+    <div class="dlg-actions">
+      <form method="dialog"><button type="submit" value="cancel" class="btn-secondary" autofocus>Cancel</button></form>
+      <button type="button" id="btn-exec-flatten" class="btn-danger solid">Flatten All</button>
+    </div>
+  </dialog>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

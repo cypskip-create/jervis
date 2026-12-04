@@ -1,0 +1,310 @@
+"""Bloomberg TOP / CN Equivalent — Multi-Source Keyless Financial News Wire.
+
+Aggregates global macro, Forex, Crypto, and Kenyan Stock Market (NSE / CBK) headlines
+via keyless RSS/Atom feeds with automatic asset tagging, sentiment classification,
+deduplication, and zero-crash offline resilience.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import threading
+import time
+import xml.etree.ElementTree as ET
+from typing import Any
+
+import httpx
+
+from ..domain.models import utc_now_iso
+from .models import NewsHeadline
+
+_RSS_FEEDS: tuple[tuple[str, str, str], ...] = (
+    # (source_name, category, url)
+    ("Federal Reserve", "MACRO", "https://www.federalreserve.gov/feeds/press_all.xml"),
+    ("ECB Press", "FOREX", "https://www.ecb.europa.eu/rss/press.html"),
+    ("Yahoo Finance", "MACRO", "https://finance.yahoo.com/news/rssindex"),
+    ("CoinDesk", "CRYPTO", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
+    ("CoinTelegraph", "CRYPTO", "https://cointelegraph.com/rss"),
+    ("Kenyan Wall Street", "NSE_KENYA", "https://kenyanwallstreet.com/feed/"),
+)
+
+_BULLISH_WORDS = frozenset(
+    {
+        "surge",
+        "rally",
+        "beats",
+        "growth",
+        "gain",
+        "record",
+        "upgrade",
+        "dividend",
+        "profit",
+        "expansion",
+        "oversubscribed",
+        "rebound",
+        "bullish",
+        "strong",
+    }
+)
+_BEARISH_WORDS = frozenset(
+    {
+        "drop",
+        "fall",
+        "plunge",
+        "slump",
+        "cut",
+        "loss",
+        "risk",
+        "inflation",
+        "default",
+        "downgrade",
+        "selloff",
+        "crash",
+        "recession",
+        "bearish",
+        "warning",
+    }
+)
+_KNOWN_TICKERS: tuple[str, ...] = (
+    "EURUSD",
+    "GBPUSD",
+    "USDJPY",
+    "USDCAD",
+    "XAUUSD",
+    "NAS100",
+    "USDKES",
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "SCOM",
+    "EQTY",
+    "KCB",
+    "EABL",
+    "COOP",
+    "ABSA",
+    "SCBK",
+    "NCBA",
+    "BAT",
+    "KEGN",
+    "NASI",
+    "NSE20",
+    "CBK",
+    "FED",
+    "ECB",
+)
+_KEYWORD_TO_TICKER: dict[str, str] = {
+    "SAFARICOM": "SCOM",
+    "EQUITY GROUP": "EQTY",
+    "EQUITY BANK": "EQTY",
+    "KCB": "KCB",
+    "EABL": "EABL",
+    "CO-OP": "COOP",
+    "ABSA": "ABSA",
+    "KENGEN": "KEGN",
+    "SHILLING": "USDKES",
+    "KENYA": "NASI",
+    "CBK": "KE_CBR",
+    "T-BILL": "KE_TB91",
+    "BITCOIN": "BTCUSDT",
+    "ETHEREUM": "ETHUSDT",
+    "SOLANA": "SOLUSDT",
+    "GOLD": "XAUUSD",
+    "NASDAQ": "NAS100",
+    "EURO": "EURUSD",
+    "POUND": "GBPUSD",
+    "YEN": "USDJPY",
+}
+
+
+def _classify_headline(title: str, default_category: str) -> tuple[str, list[str], str, str]:
+    up = title.upper()
+    words = {w.strip(".,:;!?()[]'\"") for w in title.lower().split()}
+    bull = len(words & _BULLISH_WORDS)
+    bear = len(words & _BEARISH_WORDS)
+    sentiment = "BULLISH" if bull > bear else ("BEARISH" if bear > bull else "NEUTRAL")
+
+    tickers: list[str] = []
+    for tk in _KNOWN_TICKERS:
+        if tk in up and tk not in tickers:
+            tickers.append(tk)
+    for kw, tk in _KEYWORD_TO_TICKER.items():
+        if kw in up and tk not in tickers:
+            tickers.append(tk)
+
+    cat = default_category
+    if any(k in up for k in ("NSE", "NAIROBI", "CBK", "SHILLING", "SAFARICOM", "KENYA")):
+        cat = "NSE_KENYA"
+    elif any(k in up for k in ("BITCOIN", "CRYPTO", "ETHEREUM", "SOLANA", "BINANCE")):
+        cat = "CRYPTO"
+    elif any(k in up for k in ("EUR", "GBP", "JPY", "FOREX", "DOLLAR", "ECB")):
+        cat = "FOREX"
+
+    high_kw = ("RATE", "CPI", "NFP", "FOMC", "MPC", "CBR", "EARNINGS", "DIVIDEND", "SURGE", "CRASH")
+    impact = "HIGH" if any(k in up for k in high_kw) else "MEDIUM"
+    return cat, tickers, sentiment, impact
+
+
+def _baseline_headlines() -> list[NewsHeadline]:
+    now = utc_now_iso()
+    raw = [
+        (
+            "CBK Holds Central Bank Rate at 8.75% as 91-Day T-Bill Auctions Draw Strong Demand",
+            "CBK / Kenyan Wall Street",
+            "NSE_KENYA",
+            "Kenya Treasury bill auctions remain oversubscribed near 8.75% while USD/KES holds steady around 130.12.",
+        ),
+        (
+            "Safaricom (SCOM) and Kenyan Tier-1 Banks Lead NASI & NSE 20 Turnover in Nairobi",
+            "NSE Market Wire",
+            "NSE_KENYA",
+            "SCOM, EQTY, KCB, and SCBK anchor foreign & local institutional flows on strong dividend yields.",
+        ),
+        (
+            "Bitcoin Holds Above $94,000 as Institutional ETF Inflows Lift Crypto Market Cap",
+            "CoinDesk Wire",
+            "CRYPTO",
+            "BTC dominance holds near 58.6% with ETH and SOL tracking higher across 24/7 perpetual desks.",
+        ),
+        (
+            "EUR/USD & Gold Track US Treasury Yields Ahead of Upcoming Macro Data Prints",
+            "Global FX Desk",
+            "FOREX",
+            "G10 volatility remains disciplined ahead of central bank communications and US inflation releases.",
+        ),
+        (
+            "NASDAQ-100 Momentum Broadens as Tech Leaders Hold Above Institutional Weekly Anchor",
+            "Global Equities Wire",
+            "MACRO",
+            "Post-Initial-Balance breakout breadth stays constructive while cross-asset DI stays in-distribution.",
+        ),
+    ]
+    out: list[NewsHeadline] = []
+    for title, src, cat, summ in raw:
+        c, tks, sent, imp = _classify_headline(title, cat)
+        hid = f"nw_{hashlib.sha256(title.encode('utf-8')).hexdigest()[:10]}"
+        out.append(
+            NewsHeadline(
+                headline_id=hid,
+                title=title,
+                source=src,
+                url="",
+                published_at=now,
+                category=c,
+                tickers=tks,
+                sentiment=sent,
+                impact=imp,
+                summary=summ,
+            )
+        )
+    return out
+
+
+class TerminalNewsWire:
+    """Multi-source keyless financial news aggregator feeding TOP / CN & ALRT keyword rules."""
+
+    def __init__(self, *, allow_network: bool = False, cache_ttl_seconds: float = 300.0) -> None:
+        self.allow_network = allow_network
+        self.cache_ttl_seconds = cache_ttl_seconds
+        self._lock = threading.RLock()
+        self._headlines: list[NewsHeadline] = _baseline_headlines()
+        self._last_fetch_mono: float = 0.0
+
+    def refresh(self, *, force: bool = False) -> dict[str, Any]:
+        if not self.allow_network and not force:
+            return {"status": "cached", "count": len(self._headlines)}
+        now_mono = time.monotonic()
+        if not force and (now_mono - self._last_fetch_mono) < self.cache_ttl_seconds:
+            return {"status": "cached", "count": len(self._headlines)}
+
+        fetched: list[NewsHeadline] = []
+        sources_ok: list[str] = []
+        for src_name, default_cat, url in _RSS_FEEDS:
+            try:
+                resp = httpx.get(url, timeout=4.0, follow_redirects=True)
+                if resp.status_code != 200:
+                    continue
+                root = ET.fromstring(resp.text)
+                items = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
+                for item in items[:8]:
+                    title_el = item.find("title")
+                    if title_el is None:
+                        title_el = item.find("{http://www.w3.org/2005/Atom}title")
+                    title = (title_el.text or "").strip() if title_el is not None else ""
+                    if not title:
+                        continue
+                    link_el = item.find("link")
+                    if link_el is None:
+                        link_el = item.find("{http://www.w3.org/2005/Atom}link")
+                    link = ""
+                    if link_el is not None:
+                        link = (link_el.text or link_el.attrib.get("href", "")).strip()
+                    pub_el = item.find("pubDate")
+                    if pub_el is None:
+                        pub_el = item.find("{http://www.w3.org/2005/Atom}updated")
+                    pub = (pub_el.text or utc_now_iso()).strip() if pub_el is not None else utc_now_iso()
+
+                    cat, tks, sent, imp = _classify_headline(title, default_cat)
+                    hid = f"nw_{hashlib.sha256(f'{src_name}:{title}'.encode()).hexdigest()[:10]}"
+                    fetched.append(
+                        NewsHeadline(
+                            headline_id=hid,
+                            title=title,
+                            source=src_name,
+                            url=link,
+                            published_at=pub,
+                            category=cat,
+                            tickers=tks,
+                            sentiment=sent,
+                            impact=imp,
+                        )
+                    )
+                sources_ok.append(src_name)
+            except Exception:
+                continue
+
+        with self._lock:
+            self._last_fetch_mono = now_mono
+            if fetched:
+                seen: set[str] = set()
+                merged: list[NewsHeadline] = []
+                for h in fetched + self._headlines:
+                    if h.headline_id not in seen:
+                        seen.add(h.headline_id)
+                        merged.append(h)
+                self._headlines = merged[:100]
+        return {
+            "status": "live" if sources_ok else "fallback",
+            "sources_ok": sources_ok,
+            "count": len(self._headlines),
+        }
+
+    def add_headline(self, headline: NewsHeadline) -> NewsHeadline:
+        with self._lock:
+            self._headlines.insert(0, headline)
+            self._headlines = self._headlines[:100]
+            return headline
+
+    def query(
+        self,
+        *,
+        category: str | None = None,
+        ticker: str | None = None,
+        search: str | None = None,
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        cat_f = (category or "").strip().upper()
+        tk_f = (ticker or "").strip().upper()
+        q_f = (search or "").strip().lower()
+        with self._lock:
+            out: list[dict[str, Any]] = []
+            for h in self._headlines:
+                if cat_f and cat_f != "ALL" and h.category.upper() != cat_f:
+                    continue
+                if tk_f and tk_f not in h.tickers and tk_f not in h.title.upper():
+                    continue
+                if q_f and q_f not in h.title.lower() and q_f not in h.summary.lower():
+                    continue
+                out.append(h.to_dict())
+                if len(out) >= limit:
+                    break
+            return out

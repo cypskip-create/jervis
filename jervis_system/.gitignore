@@ -1,0 +1,5 @@
+# Runtime SQLite database, WAL files, and isolated two-way bridge files
+data/
+__pycache__/
+*.pyc
+.pytest_cache/
