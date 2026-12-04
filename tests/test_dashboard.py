@@ -15,6 +15,7 @@ from trading_platform.dashboard.models import (
     OpenPositionRecord,
     canonical_symbol_name,
     classify_bot,
+    infer_trade_grade_and_reason,
 )
 from trading_platform.dashboard.mt5_reader import ReadOnlyMT5Reader
 from trading_platform.dashboard.server import create_app
@@ -359,6 +360,53 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(csv_res.status_code, 200)
             self.assertIn("618226253", csv_res.text)
             self.assertIn("Great runner", csv_res.text)
+
+    def test_trade_grade_and_entry_reason_enrichment(self) -> None:
+        g1, r1 = infer_trade_grade_and_reason("forex", "Jervis A+ 5/5 H1_DON")
+        self.assertEqual(g1, "A+")
+        self.assertIn("Weekly S/R clear", r1)
+
+        g2, r2 = infer_trade_grade_and_reason("forex", "Jervis A 4/5 -ADR")
+        self.assertEqual(g2, "A")
+        self.assertIn("ADR stretched", r2)
+
+        g3, r3 = infer_trade_grade_and_reason("nasdaq", "Jervis NQ CONNORS")
+        self.assertEqual(g3, "A+")
+        self.assertIn("Connors", r3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            (tmp_dir / "jervis_trade_reasons.log").write_text(
+                "777001\tA+\t5/5\tH1 Donchian(20) BUY | Passed 5/5 checks\n",
+                encoding="utf-8",
+            )
+            opens = [
+                OpenPositionRecord(
+                    ticket=777001,
+                    bot="forex",
+                    magic=26092902,
+                    symbol="XAUUSDz",
+                    canonical_symbol="XAUUSD",
+                    direction="BUY",
+                    volume=0.05,
+                    open_price=2650.0,
+                    current_price=2665.0,
+                    sl=2635.0,
+                    tp=2690.5,
+                    profit=75.0,
+                    swap=0.0,
+                    open_time="2026-12-04T09:00:00+00:00",
+                    duration_minutes=45.0,
+                    comment="Jervis A+ 5/5 H1_DON",
+                    digits=2,
+                )
+            ]
+            app = create_app(data_dir=tmp_dir, reader=_FakeMT5Reader(_sample_trades(), opens))
+            client = TestClient(app)
+            ov = client.get("/api/overview?bot=all").json()
+            pos = ov["open_positions"][0]
+            self.assertEqual(pos["grade"], "A+")
+            self.assertEqual(pos["entry_reason"], "H1 Donchian(20) BUY | Passed 5/5 checks")
 
 
 if __name__ == "__main__":

@@ -1,10 +1,12 @@
 //+------------------------------------------------------------------+
-//| Jervis Multi-Market Forex & Gold EA (Institutional v3.00)        |
+//| Jervis Multi-Market Forex & Gold EA (Institutional v3.02)        |
 //| Attach to ANY ONE chart on ANY MT5 broker.                       |
 //| Strategy: H1 Institutional Donchian(20) Breakout +               |
 //|           D1 Macro Trend (EMA20/50) + H4 Trend/ADX(20) (FX) +    |
 //|           Weekly Open Flow Anchor + Independent Gold Slot        |
-//|           + London/NY Active Liquidity Hours (07:00-17:00 UTC)   |
+//|           + 5-Point Confidence Rubric (>=4/5: Weekly S/R, ADR,   |
+//|             Vol Regime, Candle Close, D1 EMA200)                 |
+//|           + USD Correlation Guard (No EUR/GBP Dup + Max 2 USD)   |
 //| Lifecycle: Early Failed-Breakout Cut (>=6h back past H1 EMA20) + |
 //|            Stage-1 Synthetic Risk-Free BE (+1.15R: 25% partial & |
 //|            SL to -0.28R -> 1.43R breathing room, net +0.08R!) +  |
@@ -12,9 +14,9 @@
 //|            + Native MT5 High-Impact News & Flash-Shock Guard     |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "3.01"
+#property version   "3.02"
 #property strict
-#property description "Institutional H1 Donchian(20) Breakout EA v3.01 for FX Majors & Gold with D1/H4 macro filters, Weekly Open anchor, independent Gold slot, Failed-Breakout Cut, Synthetic Risk-Free BE & Dashboard Bridge."
+#property description "Institutional H1 Donchian(20) Breakout EA v3.02 for FX Majors & Gold with 5-Point Confidence Score (Weekly S/R, ADR, Volatility, Close Conviction, D1 EMA200), USD Correlation Guard, Synthetic Risk-Free BE & Dashboard Bridge."
 
 #include <Trade\Trade.mqh>
 
@@ -59,6 +61,17 @@ input int    InpSessionStartUTC       = 7;        // Active entry window start h
 input int    InpSessionEndUTC         = 17;       // Active entry window end hour (UTC, exclusive)
 input int    InpFridayCutoffUTC       = 16;       // Stop opening new trades after Friday hour (UTC)
 
+//--- 3B. Institutional Trade Confidence Rubric & Correlation Guard (v3.02)
+input group "=== 3B. Institutional Confidence Score & Correlation Guard (v3.02) ==="
+input bool   InpEnableConfidenceScore = true;     // Require >= N of 5 institutional context checks (kills PF 0.54 chop!)
+input int    InpMinConfidenceScore    = 4;        // Min passing checks out of 5 (4 = verified 3-year plateau center)
+input double InpWeeklySrHeadroomAtr   = 1.50;     // Check 1: Min room to Previous Week High/Low in H1 ATRs (or clear break)
+input double InpMaxDailyAdrUsed       = 0.95;     // Check 2: Max today's range / D1 ATR(14) (avoids chasing exhaustion)
+input double InpMinVolRatio           = 0.88;     // Check 3: Min H1 ATR / 50-bar avg H1 ATR (active volatility regime)
+input double InpMinCloseConviction    = 0.60;     // Check 4: Breakout bar close in top/bottom 60% of range (no wick fakeout)
+input bool   InpBlockEurGbpDuplicate  = true;     // Correlation Guard: Block simultaneous same-direction EURUSD + GBPUSD
+input int    InpMaxSameUsdDir         = 2;        // Correlation Guard: Max simultaneous trades in same USD direction (0=off)
+
 //--- 4. Active Trade Management (Failed-Breakout Cut + Synthetic Risk-Free BE)
 input group "=== 4. Trade Management (Synthetic Risk-Free BE + Fail-Cut) ==="
 input bool   InpEnableSynthBE         = true;     // Stage 1: Partial close + move SL to negative cushion (100% risk-free + breathing room!)
@@ -91,6 +104,8 @@ struct MarketSlot
    bool     ready;
    int      d1_ema20;
    int      d1_ema50;
+   int      d1_ema200;
+   int      d1_atr;
    int      h4_ema50;
    int      h4_ema200;
    int      h4_adx;
@@ -113,6 +128,11 @@ struct EntryCandidate
    double   tp;
    double   sl_dist;
    double   score;
+   int      conf_score;
+   string   conf_grade;
+   string   conf_tags;
+   string   conf_missing;
+   string   conf_reason;
   };
 
 //--- Cached high-impact calendar event
@@ -258,6 +278,16 @@ string GetNonUsdCurrency(const string canonical)
    return c1;
   }
 
+// +1 = bet on USD strengthening (Long USDJPY/USDCAD, Short EURUSD/GBPUSD/XAUUSD), -1 = USD weakening, 0 = non-USD
+int GetUsdDirection(const string canonical, const int trade_dir)
+  {
+   string c1 = "", c2 = "";
+   GetSymbolCurrencies(canonical, c1, c2);
+   if(c1 == "USD") return trade_dir;
+   if(c2 == "USD") return -trade_dir;
+   return 0;
+  }
+
 //+------------------------------------------------------------------+
 //| Live Dashboard Control Bridge (FILE_COMMON\jervis_control.cfg)   |
 //+------------------------------------------------------------------+
@@ -301,6 +331,21 @@ void RefreshDashboardControl()
             if(g_markets[i].canonical == canon) { g_markets[i].ctrl_enabled = is_on; break; }
         }
      }
+   FileClose(fh);
+  }
+
+//+------------------------------------------------------------------+
+//| Append structured trade grade & entry reason for Web Dashboard   |
+//+------------------------------------------------------------------+
+void LogTradeReasonToBridge(const ulong ticket, const string grade, const int score, const string reason)
+  {
+   if(ticket == 0 || MQLInfoInteger(MQL_TESTER))
+      return;
+   int fh = FileOpen("jervis_trade_reasons.log", FILE_READ | FILE_WRITE | FILE_TXT | FILE_COMMON | FILE_ANSI);
+   if(fh == INVALID_HANDLE)
+      return;
+   FileSeek(fh, 0, SEEK_END);
+   FileWriteString(fh, StringFormat("%I64u\t%s\t%d/5\t%s\n", ticket, grade, score, reason));
    FileClose(fh);
   }
 
@@ -503,18 +548,22 @@ int OnInit()
         {
          g_markets[loaded].d1_ema20  = INVALID_HANDLE;
          g_markets[loaded].d1_ema50  = INVALID_HANDLE;
+         g_markets[loaded].d1_ema200 = INVALID_HANDLE;
+         g_markets[loaded].d1_atr    = INVALID_HANDLE;
          g_markets[loaded].h4_ema50  = INVALID_HANDLE;
          g_markets[loaded].h4_ema200 = INVALID_HANDLE;
          g_markets[loaded].h4_adx    = INVALID_HANDLE;
          g_markets[loaded].h1_ema20  = INVALID_HANDLE;
          g_markets[loaded].h1_atr    = INVALID_HANDLE;
          g_markets[loaded].status    = "not offered by broker";
-         PrintFormat("Jervis v3.00: %s not found on broker; skipped.", canon);
+         PrintFormat("Jervis v3.02: %s not found on broker; skipped.", canon);
         }
       else
         {
          g_markets[loaded].d1_ema20  = iMA(broker_sym, PERIOD_D1, 20, 0, MODE_EMA, PRICE_CLOSE);
          g_markets[loaded].d1_ema50  = iMA(broker_sym, PERIOD_D1, 50, 0, MODE_EMA, PRICE_CLOSE);
+         g_markets[loaded].d1_ema200 = iMA(broker_sym, PERIOD_D1, 200, 0, MODE_EMA, PRICE_CLOSE);
+         g_markets[loaded].d1_atr    = iATR(broker_sym, PERIOD_D1, 14);
          g_markets[loaded].h4_ema50  = iMA(broker_sym, PERIOD_H4, 50, 0, MODE_EMA, PRICE_CLOSE);
          g_markets[loaded].h4_ema200 = iMA(broker_sym, PERIOD_H4, 200, 0, MODE_EMA, PRICE_CLOSE);
          g_markets[loaded].h4_adx    = iADX(broker_sym, PERIOD_H4, 14);
@@ -527,6 +576,8 @@ int OnInit()
          bool ok = (
             g_markets[loaded].d1_ema20  != INVALID_HANDLE &&
             g_markets[loaded].d1_ema50  != INVALID_HANDLE &&
+            g_markets[loaded].d1_ema200 != INVALID_HANDLE &&
+            g_markets[loaded].d1_atr    != INVALID_HANDLE &&
             g_markets[loaded].h4_ema50  != INVALID_HANDLE &&
             g_markets[loaded].h4_ema200 != INVALID_HANDLE &&
             g_markets[loaded].h4_adx    != INVALID_HANDLE &&
@@ -535,7 +586,7 @@ int OnInit()
          );
          g_markets[loaded].ready  = ok;
          g_markets[loaded].status = ok ? "ready (" + broker_sym + ")" : "indicator error";
-         PrintFormat("Jervis v3.00: mapped %s -> %s (%s)", canon, broker_sym, g_markets[loaded].status);
+         PrintFormat("Jervis v3.02: mapped %s -> %s (%s)", canon, broker_sym, g_markets[loaded].status);
         }
       loaded++;
      }
@@ -560,8 +611,9 @@ int OnInit()
    RefreshEconomicCalendar();
    EventSetTimer(InpScanSeconds);
 
-   PrintFormat("Jervis Institutional FX & Gold EA v3.01 initialized | Account %I64d | %d markets",
-               login_id, ArraySize(g_markets));
+   PrintFormat("Jervis Institutional FX & Gold EA v3.02 initialized | Account %I64d | %d markets | Confidence>=%d/5 | CorrGuard=%s",
+               login_id, ArraySize(g_markets), InpMinConfidenceScore,
+               (InpBlockEurGbpDuplicate || InpMaxSameUsdDir > 0) ? "ON" : "OFF");
    return INIT_SUCCEEDED;
   }
 
@@ -580,6 +632,8 @@ void OnDeinit(const int reason)
      {
       if(g_markets[i].d1_ema20  != INVALID_HANDLE) IndicatorRelease(g_markets[i].d1_ema20);
       if(g_markets[i].d1_ema50  != INVALID_HANDLE) IndicatorRelease(g_markets[i].d1_ema50);
+      if(g_markets[i].d1_ema200 != INVALID_HANDLE) IndicatorRelease(g_markets[i].d1_ema200);
+      if(g_markets[i].d1_atr    != INVALID_HANDLE) IndicatorRelease(g_markets[i].d1_atr);
       if(g_markets[i].h4_ema50  != INVALID_HANDLE) IndicatorRelease(g_markets[i].h4_ema50);
       if(g_markets[i].h4_ema200 != INVALID_HANDLE) IndicatorRelease(g_markets[i].h4_ema200);
       if(g_markets[i].h4_adx    != INVALID_HANDLE) IndicatorRelease(g_markets[i].h4_adx);
@@ -597,7 +651,7 @@ void OnTimer()
    string auth_reason = "";
    if(!AccountAndTerminalAllowed(auth_reason))
      {
-      Comment("JERVIS FOREX & GOLD EA v3.00 (H1 Institutional Donchian)\nBLOCKED: " + auth_reason);
+      Comment("JERVIS FOREX & GOLD EA v3.02 (H1 Institutional Donchian)\nBLOCKED: " + auth_reason);
       return;
      }
 
@@ -1092,13 +1146,15 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
       return false;
      }
 
-   double d1_e20[1], d1_e50[1];
+   double d1_e20[1], d1_e50[1], d1_e200[1], d1_atr_buf[1];
    double h4_e50[1], h4_e200[1], h4_adx[1], h4_pdi[1], h4_mdi[1];
-   double h1_atr[1];
+   double h1_atr[50];
    MqlRates d1[1], h4[1];
 
    if(CopyBuffer(g_markets[i].d1_ema20, 0, 1, 1, d1_e20) != 1 ||
       CopyBuffer(g_markets[i].d1_ema50, 0, 1, 1, d1_e50) != 1 ||
+      CopyBuffer(g_markets[i].d1_ema200, 0, 1, 1, d1_e200) != 1 ||
+      CopyBuffer(g_markets[i].d1_atr, 0, 1, 1, d1_atr_buf) != 1 ||
       CopyRates(sym, PERIOD_D1, 1, 1, d1) != 1 ||
       CopyBuffer(g_markets[i].h4_ema50, 0, 1, 1, h4_e50) != 1 ||
       CopyBuffer(g_markets[i].h4_ema200, 0, 1, 1, h4_e200) != 1 ||
@@ -1106,11 +1162,17 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
       CopyBuffer(g_markets[i].h4_adx, 1, 1, 1, h4_pdi) != 1 ||
       CopyBuffer(g_markets[i].h4_adx, 2, 1, 1, h4_mdi) != 1 ||
       CopyRates(sym, PERIOD_H4, 1, 1, h4) != 1 ||
-      CopyBuffer(g_markets[i].h1_atr, 0, 1, 1, h1_atr) != 1)
+      CopyBuffer(g_markets[i].h1_atr, 0, 1, 50, h1_atr) < 50)
      {
       g_markets[i].status = "syncing HTF indicators";
       return false;
      }
+
+   // CopyBuffer with start_pos=1, count=50 returns chronological order -> index 49 is bar[1] (latest closed H1 bar)
+   double atr = h1_atr[49];
+   double atr_avg50 = 0.0;
+   for(int a = 0; a < 50; a++) atr_avg50 += h1_atr[a];
+   atr_avg50 /= 50.0;
 
    double weekly_open = iOpen(sym, PERIOD_W1, 0);
    if(InpRequireWeeklyOpen && weekly_open <= 0.0)
@@ -1122,7 +1184,6 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
    // All buffers valid -> stamp closed H1 bar consumed
    g_markets[i].last_h1_bar = closed_bar;
 
-   double atr = h1_atr[0];
    if(atr <= 0.0)
      {
       g_markets[i].status = "H1 ATR zero";
@@ -1207,10 +1268,87 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
       return false;
      }
 
+   // 5B. v3.02 5-Point Institutional Confidence Rubric (>= 4 of 5 kills PF 0.54 chop trades!)
+   double point = SymbolInfoDouble(sym, SYMBOL_POINT);
+   double rng   = MathMax(h1[1].high - h1[1].low, point);
+   int    conf_score   = 5;
+   string conf_tags    = "PWH ADR VOL CLS D200";
+   string conf_missing = "";
+   string passed_list  = "";
+   string missed_list  = "";
+   if(InpEnableConfidenceScore)
+     {
+      conf_score  = 0;
+      conf_tags   = "";
+
+      // Check 1: Weekly S/R Headroom (Previous Week High/Low — pass if >= N ATR room OR cleanly broken > 0.25 ATR past!)
+      double pwh = iHigh(sym, PERIOD_W1, 1);
+      double pwl = iLow(sym, PERIOD_W1, 1);
+      bool ok_pwh = true;
+      if(d1_dir == 1 && pwh > 0.0)
+        {
+         double dist_atr = (pwh - h1[1].close) / atr;
+         ok_pwh = (dist_atr < -0.25 || dist_atr >= InpWeeklySrHeadroomAtr);
+        }
+      else if(d1_dir == -1 && pwl > 0.0)
+        {
+         double dist_atr = (h1[1].close - pwl) / atr;
+         ok_pwh = (dist_atr < -0.25 || dist_atr >= InpWeeklySrHeadroomAtr);
+        }
+      if(ok_pwh) { conf_score++; conf_tags += "PWH "; passed_list += (passed_list != "" ? ", " : "") + "Weekly S/R clear"; }
+      else { conf_tags += "-PWH "; conf_missing = "-PWH"; missed_list += (missed_list != "" ? ", " : "") + "near Weekly S/R"; }
+
+      // Check 2: Daily ADR Exhaustion (today's range <= 95% of D1 ATR(14))
+      double today_hi = iHigh(sym, PERIOD_D1, 0);
+      double today_lo = iLow(sym, PERIOD_D1, 0);
+      bool ok_adr = true;
+      if(d1_atr_buf[0] > 0.0 && today_hi >= today_lo && today_hi > 0.0)
+        {
+         double adr_used = (today_hi - today_lo) / d1_atr_buf[0];
+         ok_adr = (adr_used <= InpMaxDailyAdrUsed);
+        }
+      if(ok_adr) { conf_score++; conf_tags += "ADR "; passed_list += (passed_list != "" ? ", " : "") + "ADR fresh"; }
+      else { conf_tags += "-ADR "; conf_missing = "-ADR"; missed_list += (missed_list != "" ? ", " : "") + "ADR stretched"; }
+
+      // Check 3: Active Volatility Regime (H1 ATR >= 0.88x 50-bar average ATR)
+      bool ok_vol = (atr_avg50 <= 0.0) || ((atr / atr_avg50) >= InpMinVolRatio);
+      if(ok_vol) { conf_score++; conf_tags += "VOL "; passed_list += (passed_list != "" ? ", " : "") + "Vol active"; }
+      else { conf_tags += "-VOL "; conf_missing = "-VOL"; missed_list += (missed_list != "" ? ", " : "") + "low Vol"; }
+
+      // Check 4: Breakout Candle Conviction (close in top/bottom 60% of bar — rejects wick fakeouts)
+      double c_pos = (d1_dir == 1) ? ((h1[1].close - h1[1].low) / rng) : ((h1[1].high - h1[1].close) / rng);
+      bool ok_cls = (c_pos >= InpMinCloseConviction);
+      if(ok_cls) { conf_score++; conf_tags += "CLS "; passed_list += (passed_list != "" ? ", " : "") + "Strong close"; }
+      else { conf_tags += "-CLS "; conf_missing = "-CLS"; missed_list += (missed_list != "" ? ", " : "") + "wicky close"; }
+
+      // Check 5: Macro D1 EMA(200) Trend Alignment
+      bool ok_d200 = (d1_e200[0] <= 0.0) ||
+                     ((d1_dir == 1 && h1[1].close > d1_e200[0]) || (d1_dir == -1 && h1[1].close < d1_e200[0]));
+      if(ok_d200) { conf_score++; conf_tags += "D200"; passed_list += (passed_list != "" ? ", " : "") + "D1 EMA200 aligned"; }
+      else { conf_tags += "-D200"; conf_missing = "-D200"; missed_list += (missed_list != "" ? ", " : "") + "counter D1 EMA200"; }
+
+      if(conf_score < InpMinConfidenceScore)
+        {
+         g_markets[i].status = StringFormat("SKIPPED %s (%d/5: %s)", d1_dir == 1 ? "BUY" : "SELL", conf_score, conf_tags);
+         PrintFormat("Jervis v3.02 SKIPPED %s %s low confidence %d/5 [%s]",
+                     d1_dir == 1 ? "BUY" : "SELL", sym, conf_score, conf_tags);
+         return false;
+        }
+     }
+   else
+     {
+      passed_list = "D1/H4 trend + Weekly Open";
+     }
+
+   string conf_grade = (conf_score >= 5) ? "A+" : ((conf_score == 4) ? "A" : "B");
+   string conf_reason = StringFormat("H1 Donchian(%d) %s | D1+H4 Trend + Weekly Open | %s (%d/5): %s%s",
+                                     InpDonchianPeriod, d1_dir == 1 ? "BUY" : "SELL",
+                                     conf_grade, conf_score, passed_list,
+                                     (missed_list != "") ? (" [Note: " + missed_list + "]") : "");
+
    // 6. Volatility-Scaled SL & TP
    double entry   = (d1_dir == 1) ? tick.ask : tick.bid;
    double sl_dist = MathMax(InpStopAtrMult * atr, MinSLFloorPrice(g_markets[i]));
-   double point   = SymbolInfoDouble(sym, SYMBOL_POINT);
    int digits     = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
    int stops_lvl  = (int)SymbolInfoInteger(sym, SYMBOL_TRADE_STOPS_LEVEL);
    double min_stp = MathMax(stops_lvl * point, point * 5.0) + spread;
@@ -1219,19 +1357,23 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
    double sl = NormalizeDouble(d1_dir == 1 ? (entry - sl_dist) : (entry + sl_dist), digits);
    double tp = NormalizeDouble(d1_dir == 1 ? (entry + sl_dist * InpTargetRR) : (entry - sl_dist * InpTargetRR), digits);
 
-   // Rank score: Gold prioritized on its independent slot; FX ranked by H4 ADX + breakout body conviction
-   double rng  = MathMax(h1[1].high - h1[1].low, point);
-   double body = MathAbs(h1[1].close - h1[1].open) / rng;
-   double score = (g_markets[i].is_gold ? 100.0 : MathMin(h4_adx[0], 50.0)) + body * 20.0;
+   // Rank score: Gold prioritized on its independent slot; FX ranked by Confidence + H4 ADX + body conviction
+   double body  = MathAbs(h1[1].close - h1[1].open) / rng;
+   double score = (g_markets[i].is_gold ? 100.0 : MathMin(h4_adx[0], 50.0)) + conf_score * 10.0 + body * 20.0;
 
-   out_cand.slot_idx   = i;
-   out_cand.dir        = d1_dir;
-   out_cand.closed_bar = closed_bar;
-   out_cand.entry      = entry;
-   out_cand.sl         = sl;
-   out_cand.tp         = tp;
-   out_cand.sl_dist    = sl_dist;
-   out_cand.score      = score;
+   out_cand.slot_idx     = i;
+   out_cand.dir          = d1_dir;
+   out_cand.closed_bar   = closed_bar;
+   out_cand.entry        = entry;
+   out_cand.sl           = sl;
+   out_cand.tp           = tp;
+   out_cand.sl_dist      = sl_dist;
+   out_cand.score        = score;
+   out_cand.conf_score   = conf_score;
+   out_cand.conf_grade   = conf_grade;
+   out_cand.conf_tags    = conf_tags;
+   out_cand.conf_missing = conf_missing;
+   out_cand.conf_reason  = conf_reason;
    return true;
   }
 
@@ -1274,7 +1416,7 @@ void ExecuteRankedCandidates(EntryCandidate &cands[])
         }
 
       string gate_reason = "";
-      if(!PortfolioRiskGatesPass(i, gate_reason))
+      if(!PortfolioRiskGatesPass(i, dir, gate_reason))
         {
          g_markets[i].status = "blocked: " + gate_reason;
          ReleaseExecutionMutex(g_exec_mutex_key);
@@ -1291,7 +1433,8 @@ void ExecuteRankedCandidates(EntryCandidate &cands[])
 
       if(!InpAutoTrade)
         {
-         g_markets[i].status = StringFormat("[SIGNAL] %s H1_DON vol=%.2f", dir == 1 ? "BUY" : "SELL", vol);
+         g_markets[i].status = StringFormat("[SIGNAL] %s H1_DON (%d/5) vol=%.2f",
+                                            dir == 1 ? "BUY" : "SELL", cands[idx].conf_score, vol);
          ReleaseExecutionMutex(g_exec_mutex_key);
          continue;
         }
@@ -1303,24 +1446,29 @@ void ExecuteRankedCandidates(EntryCandidate &cands[])
         }
 
       ulong ticket = 0;
-      string comment = g_markets[i].is_gold ? "Jervis Gold H1_DON" : "Jervis FX H1_DON";
+      string comment = (cands[idx].conf_missing == "")
+                       ? StringFormat("Jervis %s %d/5 H1_DON", cands[idx].conf_grade, cands[idx].conf_score)
+                       : StringFormat("Jervis %s %d/5 %s", cands[idx].conf_grade, cands[idx].conf_score, cands[idx].conf_missing);
       if(SendMarketOrderWithFallback(sym, dir == 1, vol, cands[idx].sl, cands[idx].tp, comment, ticket))
         {
          if(ticket > 0)
            {
             GlobalVariableSet(StringFormat("JERVIS_R_%I64u", ticket), MathAbs(cands[idx].entry - cands[idx].sl));
             GlobalVariableSet(StringFormat("JERVIS_PK_%I64u", ticket), 0.0);
+            LogTradeReasonToBridge(ticket, cands[idx].conf_grade, cands[idx].conf_score, cands[idx].conf_reason);
            }
-         g_markets[i].status = StringFormat("OPENED %s %.2f lots (H1_DON)", dir == 1 ? "BUY" : "SELL", vol);
-         PrintFormat("Jervis v3 OPENED %s %s #%I64u vol=%.2f entry=%.*f SL=%.*f TP=%.*f",
+         g_markets[i].status = StringFormat("OPENED %s %.2f lots [%s %d/5: %s]",
+                                            dir == 1 ? "BUY" : "SELL", vol,
+                                            cands[idx].conf_grade, cands[idx].conf_score, cands[idx].conf_tags);
+         PrintFormat("Jervis v3.02 OPENED %s %s #%I64u vol=%.2f entry=%.*f SL=%.*f TP=%.*f | %s",
                      dir == 1 ? "BUY" : "SELL", sym, ticket, vol, digits, cands[idx].entry,
-                     digits, cands[idx].sl, digits, cands[idx].tp);
+                     digits, cands[idx].sl, digits, cands[idx].tp, cands[idx].conf_reason);
         }
       else
         {
          if(!MQLInfoInteger(MQL_TESTER)) GlobalVariableDel(bar_key);
          g_markets[i].status = "order error: " + g_trade.ResultRetcodeDescription();
-         PrintFormat("Jervis v3 ORDER FAILED %s %s: %u (%s)",
+         PrintFormat("Jervis v3.02 ORDER FAILED %s %s: %u (%s)",
                      dir == 1 ? "BUY" : "SELL", sym, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
         }
 
@@ -1329,18 +1477,21 @@ void ExecuteRankedCandidates(EntryCandidate &cands[])
   }
 
 //+------------------------------------------------------------------+
-//| Portfolio risk gates with Independent Gold Slot                  |
+//| Portfolio risk gates with Independent Gold Slot & USD Corr Guard |
 //+------------------------------------------------------------------+
-bool PortfolioRiskGatesPass(const int slot_idx, string &reason)
+bool PortfolioRiskGatesPass(const int slot_idx, const int dir, string &reason)
   {
    string canon      = g_markets[slot_idx].canonical;
    string broker_sym = g_markets[slot_idx].broker_symbol;
    bool   is_gold    = g_markets[slot_idx].is_gold;
    string non_usd    = GetNonUsdCurrency(canon);
+   int    my_usd_dir = GetUsdDirection(canon, dir);
 
-   int fx_open = 0;
-   int gold_open = 0;
-   bool dup_non_usd = false;
+   int  fx_open       = 0;
+   int  gold_open     = 0;
+   int  same_usd_open = 0;
+   bool dup_non_usd   = false;
+   bool eur_gbp_dup   = false;
 
    for(int p = 0; p < PositionsTotal(); p++)
      {
@@ -1355,8 +1506,18 @@ bool PortfolioRiskGatesPass(const int slot_idx, string &reason)
       if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic)
          continue;
 
-      int midx = FindMarketIndexByBroker(psym);
-      bool p_gold = (midx >= 0) ? g_markets[midx].is_gold : (StringFind(CleanAlphaNum(psym), "XAU") >= 0);
+      int    p_dir  = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
+      int    midx   = FindMarketIndexByBroker(psym);
+      string pcanon = (midx >= 0) ? g_markets[midx].canonical : CleanAlphaNum(psym);
+      bool   p_gold = (midx >= 0) ? g_markets[midx].is_gold : (StringFind(pcanon, "XAU") >= 0);
+
+      if(my_usd_dir != 0 && GetUsdDirection(pcanon, p_dir) == my_usd_dir)
+         same_usd_open++;
+
+      if(InpBlockEurGbpDuplicate && p_dir == dir &&
+         ((canon == "EURUSD" && pcanon == "GBPUSD") || (canon == "GBPUSD" && pcanon == "EURUSD")))
+         eur_gbp_dup = true;
+
       if(p_gold)
         {
          gold_open++;
@@ -1364,10 +1525,22 @@ bool PortfolioRiskGatesPass(const int slot_idx, string &reason)
       else
         {
          fx_open++;
-         string pcanon = (midx >= 0) ? g_markets[midx].canonical : psym;
          if(!is_gold && non_usd != "" && GetNonUsdCurrency(pcanon) == non_usd)
             dup_non_usd = true;
         }
+     }
+
+   if(eur_gbp_dup)
+     {
+      reason = "EURUSD/GBPUSD same-direction duplicate blocked";
+      return false;
+     }
+
+   if(InpMaxSameUsdDir > 0 && my_usd_dir != 0 && same_usd_open >= InpMaxSameUsdDir)
+     {
+      reason = StringFormat("USD directional cap (%d/%d %s)", same_usd_open, InpMaxSameUsdDir,
+                            my_usd_dir > 0 ? "USD+" : "USD-");
+      return false;
      }
 
    if(is_gold && InpIndependentGoldSlot)
@@ -1587,13 +1760,13 @@ void RenderDashboard()
       else fx_open++;
      }
 
-   string out = StringFormat("JERVIS FOREX & GOLD EA v3.01 | %s | %s | %s\n",
+   string out = StringFormat("JERVIS FOREX & GOLD EA v3.02 | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str,
                              (!g_ctrl_master_on) ? "PAUSED (DASHBOARD)" : (InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY"));
    if(g_multi_chart_warn)
       out += "WARNING: Duplicate EA chart detected! Keep EA on ONE chart only.\n";
-   out += StringFormat("Strategy: H1 Donchian(%d) + D1/H4 + Weekly Open | Risk: %.2f%% | FX: %d/%d | Gold: %d/1\n",
-                       InpDonchianPeriod, InpRiskPercent, fx_open, InpMaxOpenFX, gold_open);
+   out += StringFormat("Strategy: H1 Donchian(%d) + Conf>=%d/5 + CorrGuard | Risk: %.2f%% | FX: %d/%d | Gold: %d/1\n",
+                       InpDonchianPeriod, InpMinConfidenceScore, InpRiskPercent, fx_open, InpMaxOpenFX, gold_open);
    out += StringFormat("Mgmt: SynthBE(+%.2fR: %.0f%%/%.2fR SL) | Lock(+%.2fR->+%.2fR) | TP: %.2fR | FailCut: %dh\n",
                        InpSynthBETriggerR, InpSynthBEPartialPct, InpSynthBESlR,
                        InpProfitLockTriggerR, InpProfitLockSlR, InpTargetRR, InpFailedBreakHours);

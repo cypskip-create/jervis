@@ -21,6 +21,7 @@ from .models import (
     ClosedTradeRecord,
     ControlState,
     OpenPositionRecord,
+    infer_trade_grade_and_reason,
 )
 from .mt5_reader import ReadOnlyMT5Reader
 from .storage import DashboardStore
@@ -94,6 +95,23 @@ def create_app(
         filtered_open = (
             open_pos if bot == "all" else [p for p in open_pos if p.bot == bot]
         )
+        reason_map = store.load_trade_reasons()
+        for pos in filtered_open:
+            inferred_grade, inferred_reason = infer_trade_grade_and_reason(
+                pos.bot, pos.comment, ticket=pos.ticket, reason_map=reason_map
+            )
+            if not pos.grade:
+                pos.grade = inferred_grade
+            if not pos.entry_reason:
+                pos.entry_reason = inferred_reason
+        for tr in stored_trades:
+            inferred_grade, inferred_reason = infer_trade_grade_and_reason(
+                tr.bot, tr.comment, ticket=tr.position_id, reason_map=reason_map
+            )
+            if not tr.grade:
+                tr.grade = inferred_grade
+            if not tr.entry_reason:
+                tr.entry_reason = inferred_reason
         return account, filtered_open, stored_trades, err
 
     @app.get("/")
@@ -146,6 +164,8 @@ def create_app(
                     t.symbol,
                     t.canonical_symbol,
                     t.comment,
+                    t.grade,
+                    t.entry_reason,
                     t.setup_tag,
                     t.emotion_tag,
                     t.notes,

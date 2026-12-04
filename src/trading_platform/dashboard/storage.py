@@ -474,3 +474,29 @@ class DashboardStore:
             except OSError:
                 pass
         return state
+
+    def load_trade_reasons(self) -> dict[int, tuple[str, str]]:
+        """Read structured trade grades & entry reasons logged by live Jervis EAs."""
+        out: dict[int, tuple[str, str]] = {}
+        candidates: list[Path] = [self.data_dir / "jervis_trade_reasons.log"]
+        if self.mt5_common_dir is not None:
+            candidates.append(self.mt5_common_dir / "jervis_trade_reasons.log")
+        for path in candidates:
+            if not path.exists():
+                continue
+            try:
+                for raw_line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    parts = raw_line.strip().split("\t")
+                    if len(parts) < 4:
+                        continue
+                    try:
+                        ticket = int(parts[0])
+                    except ValueError:
+                        continue
+                    grade = parts[1].strip()
+                    reason = parts[3].strip()
+                    if ticket > 0 and (grade or reason):
+                        out[ticket] = (grade, reason)
+            except OSError:
+                continue
+        return out

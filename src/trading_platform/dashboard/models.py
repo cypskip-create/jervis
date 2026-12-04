@@ -99,6 +99,66 @@ class AccountSnapshot:
         }
 
 
+def infer_trade_grade_and_reason(
+    bot: str,
+    comment: str,
+    *,
+    ticket: int = 0,
+    reason_map: dict[int, tuple[str, str]] | None = None,
+) -> tuple[str, str]:
+    """Infer trade confidence grade (A+/A/B) and entry reason from EA telemetry or MT5 comment."""
+    if reason_map and ticket in reason_map:
+        return reason_map[ticket]
+
+    raw = (comment or "").strip()
+    up = raw.upper()
+
+    # Forex & Gold v3.02 structured comment: "Jervis A+ 5/5 H1_DON" or "Jervis A 4/5 -ADR"
+    if "A+ 5/5" in up or "A+" in up.split():
+        return (
+            "A+",
+            "H1 Donchian(20) Breakout · D1/H4 Trend + Weekly Open | "
+            "5/5: Weekly S/R clear, ADR fresh, Active Vol, Strong Close, D1 EMA200",
+        )
+    if " 4/5" in up or ("JERVIS A " in up and "4/5" in up):
+        miss_labels = {
+            "-PWH": "near Weekly S/R",
+            "-ADR": "ADR stretched",
+            "-VOL": "low volatility",
+            "-CLS": "wicky close",
+            "-D200": "counter D1 EMA200",
+        }
+        note = next((desc for tok, desc in miss_labels.items() if tok in up), "")
+        suffix = f" (Note: {note})" if note else ""
+        return (
+            "A",
+            "H1 Donchian(20) Breakout · D1/H4 Trend + Weekly Open | "
+            f"4/5 confidence checks passed{suffix}",
+        )
+    if " 3/5" in up:
+        return ("B", "H1 Donchian(20) Breakout · 3/5 confidence checks passed")
+
+    # NASDAQ-100 v3.00 engines
+    if "CONNORS" in up:
+        return ("A+", "Connors D1 Bull Dip-Buy · D1 > EMA200 with RSI(2)<15 or IBS<0.20")
+    if "CRABEL" in up:
+        return ("A", "Crabel NY Open Volatility Breakout (±0.52× D1 ATR, Mon–Thu EOD)")
+    if "DONCHIAN" in up and bot == "nasdaq":
+        return ("A", "NASDAQ H1 Donchian(20) Breakout · D1 EMA20/50 + Weekly Open")
+
+    # Legacy Forex & Gold v3.00/v3.01 comments
+    if "H1_DON" in up:
+        return ("A", "H1 Donchian(20) Breakout · D1/H4 Trend + Weekly Open")
+
+    # Scalper engines
+    if "SWEEP" in up:
+        return ("A", "M1 Liquidity Sweep Reversal")
+    if "PULLBACK" in up:
+        return ("A", "M1 Trend Pullback Entry")
+
+    return ("", raw)
+
+
 @dataclass(slots=True)
 class OpenPositionRecord:
     ticket: int
@@ -120,6 +180,8 @@ class OpenPositionRecord:
     digits: int = 5
     volume_min: float = 0.01
     volume_step: float = 0.01
+    grade: str = ""
+    entry_reason: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -143,6 +205,8 @@ class OpenPositionRecord:
             "digits": self.digits,
             "volume_min": self.volume_min,
             "volume_step": self.volume_step,
+            "grade": self.grade,
+            "entry_reason": self.entry_reason,
         }
 
 
@@ -174,6 +238,7 @@ class ClosedTradeRecord:
     digits: int = 5
     # Journal enrichment fields (merged from SQLite)
     grade: str = ""
+    entry_reason: str = ""
     setup_tag: str = ""
     emotion_tag: str = ""
     session_tag: str = ""
@@ -208,6 +273,7 @@ class ClosedTradeRecord:
             "comment": self.comment,
             "digits": self.digits,
             "grade": self.grade,
+            "entry_reason": self.entry_reason,
             "setup_tag": self.setup_tag,
             "emotion_tag": self.emotion_tag,
             "session_tag": self.session_tag,

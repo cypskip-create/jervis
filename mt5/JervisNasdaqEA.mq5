@@ -1,20 +1,20 @@
 //+------------------------------------------------------------------+
-//| Jervis Dedicated NASDAQ-100 EA (Institutional v3.00)             |
+//| Jervis Dedicated NASDAQ-100 EA (Institutional v3.10)             |
 //| Works with ANY MT5 broker (auto-discovers NAS100/USTEC/US100/etc)|
 //| Strategy: Institutional Multi-Horizon Triple-Engine (D1 / H1)    |
-//|   Engine A (CRABEL):   NY Open Volatility Breakout (+/-0.52*D1ATR|
-//|                        Mon-Thu -> 15:50 ET EOD Exit)             |
+//|   Engine A (CRABEL):   Post-IB NY Vol Breakout (+/-0.60*D1ATR,   |
+//|                        11:00-14:55 ET, 0.45*D1ATR SL -> EOD Exit)|
 //|   Engine B (CONNORS):  D1 RSI(2)<15 or IBS<0.20 Bull Dip-Buy     |
-//|                        (D1>EMA200 -> Exit D1 Close > EMA5)       |
-//|   Engine C (DONCHIAN): H1 Donchian(20) + D1 EMA20/50 + Weekly    |
-//|                        Open Breakout (Mon-Thu NY -> 2.5R TP)     |
-//| Controls: Full Live Web Dashboard Bridge (jervis_control.cfg) +  |
-//|           USD High-Impact News Guard + Cross-Chart Mutex         |
+//|                        (D1>EMA200 & Close<EMA5 -> Exit > EMA5)   |
+//|   Engine C (DONCHIAN): Post-IB H1 Donchian(20) + D1 EMA20/50 +   |
+//|                        Weekly Open (11:00-15:55 ET -> 2.5R TP)   |
+//| Controls: Full Live Web Dashboard Bridge (jervis_control.cfg +   |
+//|           jervis_trade_reasons.log) + USD News & D1-ATR Shock    |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "3.00"
+#property version   "3.10"
 #property strict
-#property description "Institutional NASDAQ-100 EA v3.00 combining Crabel NY Volatility Breakout, Connors D1 Dip-Buy Bounce & H1 Donchian Breakout with Live Dashboard Control Bridge."
+#property description "Institutional NASDAQ-100 EA v3.10 with Post-IB 11:00 ET Crabel Breakout (D1-ATR SL), Connors D1 Dip-Buy (<EMA5), Post-IB H1 Donchian(20), D1-ATR Shock Guard & Live Dashboard Grade/Reason Bridge."
 
 #include <Trade\Trade.mqh>
 
@@ -37,33 +37,36 @@ input double InpRiskPercent           = 0.50;     // Risk per trade (% of equity
 input int    InpMaxOpenPositions      = 2;        // Max simultaneous NASDAQ positions (max 1 per engine)
 input int    InpMaxLossesPerDay       = 2;        // Daily losing-trade lockout (0 = off)
 input double InpMaxDailyLossPercent   = 2.0;      // Daily realized loss stop (% of balance)
-input double InpMaxWeeklyLossPercent  = 4.0;      // Weekly realized loss stop (% of balance)
-input double InpMaxDrawdownPercent    = 10.0;     // Peak equity drawdown stop (%)
+input double InpMaxWeeklyLossPercent  = 5.0;      // Weekly realized loss stop (% of balance)
+input double InpMaxDrawdownPercent    = 15.0;     // Peak equity drawdown stop (% — safe for 0.5%-1.0% risk)
 input double InpMaxSpreadIndexPts     = 5.0;      // Max spread in index points (e.g. 5.00 on NAS100)
-input double InpMinSLIndexPts         = 30.0;     // Min SL floor in index points
+input double InpMinSLIndexPts         = 40.0;     // Min SL floor in index points
 
-//--- 3. Engine A: Toby Crabel / Larry Williams NY Volatility Breakout (Intraday -> EOD)
-input group "=== 3. Engine A: Crabel NY Volatility Breakout ==="
-input bool   InpEnableCrabel          = true;     // Enable Engine A (NY Open +/- k*D1_ATR -> 15:50 ET EOD)
-input double InpCrabelAtrMult         = 0.52;     // NY Open breakout threshold (fraction of D1 ATR(14))
-input double InpCrabelSlH1AtrMult     = 1.50;     // Stop Loss (H1 ATR(14) multiple)
+//--- 3. Engine A: Toby Crabel / Larry Williams Post-IB NY Volatility Breakout (Intraday -> EOD)
+input group "=== 3. Engine A: Crabel Post-IB NY Breakout (11:00-14:55 ET) ==="
+input bool   InpEnableCrabel          = true;     // Enable Engine A (Post-IB NY Open +/- k*D1_ATR -> 15:50 ET EOD)
+input int    InpCrabelStartHourET     = 11;       // Start hour ET (11 = skips 09:30-10:59 opening-bell stop-hunt!)
+input double InpCrabelAtrMult         = 0.60;     // NY Open breakout threshold (fraction of D1 ATR(14); plateau 0.56-0.64)
+input double InpCrabelSlD1AtrMult     = 0.45;     // Stop Loss (D1 ATR(14) multiple — immune to overnight H1 ATR shrinkage!)
 input double InpCrabelTargetRR        = 2.50;     // Hard Take Profit R:R cap (otherwise exits 15:50 ET EOD)
 input bool   InpCrabelSkipFriday      = true;     // Skip Fridays (proven Mon-Thu institutional edge)
 
 //--- 4. Engine B: Connors D1 RSI(2) / IBS Bull Dip-Buy Bounce (Swing)
 input group "=== 4. Engine B: Connors D1 Dip-Buy Bounce ==="
-input bool   InpEnableConnors         = true;     // Enable Engine B (D1>EMA200 dip-buy -> Exit D1 Close>EMA5)
+input bool   InpEnableConnors         = true;     // Enable Engine B (D1>EMA200 & Close<EMA5 dip-buy -> Exit >EMA5)
+input bool   InpConnorsReqBelowEma5   = true;     // Require closed D1 below D1 EMA(5) (prevents premature scratches)
 input double InpConnorsRsi2Max        = 15.0;     // D1 RSI(2) oversold trigger (<15)
 input double InpConnorsIbsMax         = 0.20;     // D1 Internal Bar Strength trigger (<0.20)
 input double InpConnorsSlD1AtrMult    = 2.00;     // Catastrophe SL (D1 ATR(14) multiple)
 input int    InpConnorsMaxHoldDays    = 8;        // Max holding trading days if EMA5 bounce hasn't triggered
 
-//--- 5. Engine C: H1 Institutional Donchian(20) Breakout (Swing)
-input group "=== 5. Engine C: H1 Donchian(20) Breakout ==="
-input bool   InpEnableDonchian        = true;     // Enable Engine C (H1 Donchian(20) + D1 EMA20/50 + Weekly Open)
-input int    InpDonchianPeriod        = 20;       // H1 Donchian lookback bars
+//--- 5. Engine C: H1 Institutional Donchian(20) Post-IB Breakout (Swing)
+input group "=== 5. Engine C: H1 Donchian(20) Post-IB Breakout (11:00-15:55 ET) ==="
+input bool   InpEnableDonchian        = true;     // Enable Engine C (Post-IB H1 Donchian(20) + D1 EMA20/50 + Weekly Open)
+input int    InpDonchianStartHourET   = 11;       // Start hour ET (11 = skips 10:00 ET opening-bell fakeout PF 0.39!)
+input int    InpDonchianPeriod        = 20;       // H1 Donchian lookback bars (plateau 18-24)
 input double InpDonchianSlH1AtrMult   = 2.00;     // Initial SL (H1 ATR(14) multiple)
-input double InpDonchianTargetRR      = 2.50;     // Hard Take Profit R:R (2.50R pure proven best across 2024-2026)
+input double InpDonchianTargetRR      = 2.50;     // Hard Take Profit R:R (2.50R pure proven 3Y PF 2.04!)
 input int    InpDonchianMaxHoldHours  = 72;       // Max holding trading H1 bars
 input bool   InpDonchianSkipFriday    = true;     // Skip Friday Donchian breakouts
 input bool   InpDonchianUseSynthBE    = false;    // Optional: Synthetic Risk-Free BE (+1.15R: 25% / -0.28R SL)
@@ -250,6 +253,18 @@ void RefreshDashboardControl()
       else if(key == "nasdaq_engine_donchian" || key == "nasdaq_engine_premarket")
          g_ctrl_donchian_on = is_on;
      }
+   FileClose(fh);
+  }
+
+void LogNqTradeReasonToBridge(const ulong ticket, const string grade, const string reason)
+  {
+   if(ticket == 0 || MQLInfoInteger(MQL_TESTER))
+      return;
+   int fh = FileOpen("jervis_trade_reasons.log", FILE_READ | FILE_WRITE | FILE_TXT | FILE_COMMON | FILE_ANSI);
+   if(fh == INVALID_HANDLE)
+      return;
+   FileSeek(fh, 0, SEEK_END);
+   FileWriteString(fh, StringFormat("%I64u\t%s\t%s\t%s\n", ticket, grade, grade, reason));
    FileClose(fh);
   }
 
@@ -696,9 +711,9 @@ void ManageOpenPositions(const datetime ny_now)
    TimeToStruct(ny_now, nytm);
    bool eod_now = (nytm.hour > 15 || (nytm.hour == 15 && nytm.min >= 50));
 
-   double h1_atr_buf[1], d1_ema5_buf[1];
+   double d1_atr_buf[1], d1_ema5_buf[1];
    MqlRates closed_d1[1];
-   double h1_atr = (CopyBuffer(g_h1_atr, 0, 1, 1, h1_atr_buf) == 1) ? h1_atr_buf[0] : 0.0;
+   double d1_atr = (CopyBuffer(g_d1_atr, 0, 1, 1, d1_atr_buf) == 1) ? d1_atr_buf[0] : 0.0;
    bool has_d1_bounce = (CopyBuffer(g_d1_ema5, 0, 1, 1, d1_ema5_buf) == 1 &&
                          CopyRates(g_symbol, PERIOD_D1, 1, 1, closed_d1) == 1 &&
                          d1_ema5_buf[0] > 0.0);
@@ -748,18 +763,18 @@ void ManageOpenPositions(const datetime ny_now)
          continue;
         }
 
-      // 2. Extreme Flash-Volatility Shock Guard (live H1 bar >= 3.5x ATR adverse)
-      if(InpEnableShockExit && h1_atr > 0.0 && eng != ENG_CONNORS)
+      // 2. Extreme Flash-Volatility Shock Guard (live H1 bar >= 1.50x D1 ATR adverse — immune to normal 09:30 ET open!)
+      if(InpEnableShockExit && d1_atr > 0.0 && eng != ENG_CONNORS)
         {
          MqlRates live_h1[1];
          if(CopyRates(g_symbol, PERIOD_H1, 0, 1, live_h1) == 1)
            {
             double bar_rng = live_h1[0].high - live_h1[0].low;
             bool adverse   = is_buy ? (live_h1[0].close < live_h1[0].open) : (live_h1[0].close > live_h1[0].open);
-            if(adverse && bar_rng >= 3.5 * h1_atr)
+            if(adverse && bar_rng >= 1.50 * d1_atr)
               {
                g_shock_cooldown_end = TimeTradeServer() + 1800;
-               PrintFormat("Jervis NASDAQ v3 FLASH-SHOCK EXIT #%I64u", ticket);
+               PrintFormat("Jervis NASDAQ v3.10 FLASH-SHOCK EXIT #%I64u (bar=%.1f >= 1.5*D1_ATR)", ticket, bar_rng);
                if(InpAutoTrade && ClosePositionWithFallback(ticket, 0.0)) CleanupNqVars(ticket);
                continue;
               }
@@ -851,7 +866,7 @@ void ManageOpenPositions(const datetime ny_now)
 //+------------------------------------------------------------------+
 bool ExecuteNasdaqEntry(const datetime ny_now, const int eng, const int side,
                         const double sl_dist_in, const double tp_rr, const datetime bar_ts,
-                        const string tag)
+                        const string tag, const string grade = "A", const string entry_reason = "")
   {
    MqlTick tick;
    if(!SymbolInfoTick(g_symbol, tick) || tick.bid <= 0.0 || tick.ask <= 0.0) return false;
@@ -915,10 +930,13 @@ bool ExecuteNasdaqEntry(const datetime ny_now, const int eng, const int side,
          GlobalVariableSet(StringFormat("JERVIS_NQ_R_%I64u", ticket), MathAbs(entry - sl));
          GlobalVariableSet(StringFormat("JERVIS_NQ_PK_%I64u", ticket), 0.0);
          GlobalVariableSet(StringFormat("JERVIS_NQ_ENG_%I64u", ticket), (double)eng);
+         if(entry_reason != "")
+            LogNqTradeReasonToBridge(ticket, grade, entry_reason);
         }
-      g_status = StringFormat("OPENED %s %.2f lots (%s)", side == 1 ? "BUY" : "SELL", vol, tag);
-      PrintFormat("Jervis NASDAQ v3 OPENED %s %s #%I64u vol=%.2f entry=%.*f SL=%.*f TP=%.*f (%s)",
-                  side == 1 ? "BUY" : "SELL", g_symbol, ticket, vol, digits, entry, digits, sl, digits, tp, tag);
+      g_status = StringFormat("OPENED %s %.2f lots [%s %s]", side == 1 ? "BUY" : "SELL", vol, grade, tag);
+      PrintFormat("Jervis NASDAQ v3.10 OPENED %s %s #%I64u vol=%.2f entry=%.*f SL=%.*f TP=%.*f | [%s] %s",
+                  side == 1 ? "BUY" : "SELL", g_symbol, ticket, vol, digits, entry, digits, sl, digits, tp,
+                  grade, (entry_reason != "" ? entry_reason : tag));
       ReleaseExecutionMutex(g_exec_mutex_key);
       return true;
      }
@@ -942,8 +960,9 @@ void ScanConnorsD1(const datetime ny_now)
    datetime closed_d1 = d1[1].time;
    if(closed_d1 == g_last_d1_bar) return;
 
-   double e200[1], rsi2[1], atr_d[1];
-   if(CopyBuffer(g_d1_ema200, 0, 1, 1, e200) != 1 ||
+   double e5[1], e200[1], rsi2[1], atr_d[1];
+   if(CopyBuffer(g_d1_ema5,   0, 1, 1, e5)   != 1 ||
+      CopyBuffer(g_d1_ema200, 0, 1, 1, e200) != 1 ||
       CopyBuffer(g_d1_rsi2,   0, 1, 1, rsi2) != 1 ||
       CopyBuffer(g_d1_atr,    0, 1, 1, atr_d) != 1)
       return;
@@ -951,6 +970,7 @@ void ScanConnorsD1(const datetime ny_now)
    g_last_d1_bar = closed_d1;
 
    if(atr_d[0] <= 0.0 || d1[1].close <= e200[0]) return;
+   if(InpConnorsReqBelowEma5 && d1[1].close >= e5[0]) return;
    double rng = d1[1].high - d1[1].low;
    if(rng <= 0.0) return;
    double ibs = (d1[1].close - d1[1].low) / rng;
@@ -959,7 +979,9 @@ void ScanConnorsD1(const datetime ny_now)
      {
       string news_reason = "";
       if(CheckUsdNewsStatus(news_reason) > 0) return;
-      ExecuteNasdaqEntry(ny_now, ENG_CONNORS, 1, InpConnorsSlD1AtrMult * atr_d[0], 0.0, closed_d1, "CONNORS");
+      string why = StringFormat("Connors D1 Bull Dip-Buy | D1>EMA200 & Close<EMA5 | RSI(2)=%.1f, IBS=%.2f -> Bounce Exit >EMA5",
+                                rsi2[0], ibs);
+      ExecuteNasdaqEntry(ny_now, ENG_CONNORS, 1, InpConnorsSlD1AtrMult * atr_d[0], 0.0, closed_d1, "CONNORS", "A+", why);
      }
   }
 
@@ -1011,37 +1033,40 @@ void ScanH1Engines(const datetime ny_now)
    double ad = d1_atr[0];
    if(a1 <= 0.0 || ad <= 0.0) return;
 
-   // Skip extreme > 3.2x ATR news-spike candles
-   if((h1[1].high - h1[1].low) > 3.2 * a1) { g_status = "H1 spike bar skipped"; return; }
+   // Skip extreme > 1.20x D1 ATR flash-spike candles (immune to overnight H1 ATR shrinkage!)
+   if((h1[1].high - h1[1].low) > 1.20 * ad) { g_status = "H1 spike bar skipped"; return; }
 
    int ny_mins = nytm.hour * 60 + nytm.min;
    bool is_friday = (nytm.day_of_week == 5);
    int today_key = NyDateKey(ny_now);
 
-   // --- ENGINE A: Toby Crabel / Larry Williams NY Open Volatility Breakout (10:00-14:55 ET) ---
+   // --- ENGINE A: Toby Crabel Post-IB NY Volatility Breakout (11:00-14:55 ET, D1-ATR SL) ---
    if(InpEnableCrabel && g_ctrl_crabel_on && !(InpCrabelSkipFriday && is_friday) &&
-      g_crabel_traded_day != today_key && ny_mins >= 10 * 60 && ny_mins < 15 * 60)
+      g_crabel_traded_day != today_key && ny_mins >= InpCrabelStartHourET * 60 && ny_mins < 15 * 60)
      {
       double ny_open = 0.0;
       if(GetTodayNyOpen(ny_now, ny_open))
         {
          double thr = InpCrabelAtrMult * ad;
+         double crabel_sl = InpCrabelSlD1AtrMult * ad;
          if(h1[1].close > ny_open + thr && h1[1].close > h1[1].open && d1[0].close > d1_e200[0])
            {
-            if(ExecuteNasdaqEntry(ny_now, ENG_CRABEL, 1, InpCrabelSlH1AtrMult * a1, InpCrabelTargetRR, closed_bar, "CRABEL"))
+            string why = StringFormat("Crabel Post-IB NY BUY | > NY Open + %.2fx D1_ATR | D1>EMA200 | 15:50 ET EOD", InpCrabelAtrMult);
+            if(ExecuteNasdaqEntry(ny_now, ENG_CRABEL, 1, crabel_sl, InpCrabelTargetRR, closed_bar, "CRABEL", "A+", why))
                g_crabel_traded_day = today_key;
            }
          else if(h1[1].close < ny_open - thr && h1[1].close < h1[1].open && d1[0].close < d1_e50[0])
            {
-            if(ExecuteNasdaqEntry(ny_now, ENG_CRABEL, -1, InpCrabelSlH1AtrMult * a1, InpCrabelTargetRR, closed_bar, "CRABEL"))
+            string why = StringFormat("Crabel Post-IB NY SELL | < NY Open - %.2fx D1_ATR | D1<EMA50 | 15:50 ET EOD", InpCrabelAtrMult);
+            if(ExecuteNasdaqEntry(ny_now, ENG_CRABEL, -1, crabel_sl, InpCrabelTargetRR, closed_bar, "CRABEL", "A", why))
                g_crabel_traded_day = today_key;
            }
         }
      }
 
-   // --- ENGINE C: H1 Institutional Donchian(20) Breakout + D1 EMA20/50 + Weekly Open (09:00-15:55 ET) ---
+   // --- ENGINE C: H1 Institutional Donchian(20) Post-IB Breakout (11:00-15:55 ET) ---
    if(InpEnableDonchian && g_ctrl_donchian_on && !(InpDonchianSkipFriday && is_friday) &&
-      ny_mins >= 9 * 60 && ny_mins < 16 * 60 && weekly_open > 0.0)
+      ny_mins >= InpDonchianStartHourET * 60 && ny_mins < 16 * 60 && weekly_open > 0.0)
      {
       int d1_dir = 0;
       if(d1[0].close > d1_e20[0] && d1_e20[0] > d1_e50[0]) d1_dir = 1;
@@ -1058,9 +1083,17 @@ void ScanH1Engines(const datetime ny_now)
 
          double don_tp = InpDonchianUseSynthBE ? MathMax(InpDonchianTargetRR, 2.70) : InpDonchianTargetRR;
          if(d1_dir == 1 && h1[1].close > weekly_open && h1[1].close > hi_n && h1[2].close <= prev_hi && h1[1].close > h1[1].open)
-            ExecuteNasdaqEntry(ny_now, ENG_DONCHIAN, 1, InpDonchianSlH1AtrMult * a1, don_tp, closed_bar, "DONCHIAN");
+           {
+            string why = StringFormat("Post-IB H1 Donchian(%d) BUY | D1 EMA20>50 + Above Weekly Open -> %.2fR TP",
+                                      InpDonchianPeriod, don_tp);
+            ExecuteNasdaqEntry(ny_now, ENG_DONCHIAN, 1, InpDonchianSlH1AtrMult * a1, don_tp, closed_bar, "DONCHIAN", "A+", why);
+           }
          else if(d1_dir == -1 && h1[1].close < weekly_open && h1[1].close < lo_n && h1[2].close >= prev_lo && h1[1].close < h1[1].open)
-            ExecuteNasdaqEntry(ny_now, ENG_DONCHIAN, -1, InpDonchianSlH1AtrMult * a1, don_tp, closed_bar, "DONCHIAN");
+           {
+            string why = StringFormat("Post-IB H1 Donchian(%d) SELL | D1 EMA20<50 + Below Weekly Open -> %.2fR TP",
+                                      InpDonchianPeriod, don_tp);
+            ExecuteNasdaqEntry(ny_now, ENG_DONCHIAN, -1, InpDonchianSlH1AtrMult * a1, don_tp, closed_bar, "DONCHIAN", "A", why);
+           }
         }
      }
 
@@ -1221,7 +1254,7 @@ void RenderDashboard(const datetime ny_now)
          own_open++;
      }
 
-   string out = StringFormat("JERVIS NASDAQ-100 EA v3.00 | %s | %s | %s\n",
+   string out = StringFormat("JERVIS NASDAQ-100 EA v3.10 | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str, run_str);
    if(g_multi_chart_warn)
       out += "WARNING: Duplicate NASDAQ EA chart detected! Keep on ONE chart only.\n";

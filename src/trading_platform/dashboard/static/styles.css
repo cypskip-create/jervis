@@ -1552,6 +1552,72 @@ dialog::backdrop {
   transform: translateY(0);
 }
 
+/* ==================== TRADE GRADE & ENTRY REASON ==================== */
+.grade-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.grade-pill.grade-aplus {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: var(--pos);
+}
+
+.grade-pill.grade-a {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: rgba(59, 130, 246, 0.38);
+  color: #60a5fa;
+}
+
+.grade-pill.grade-b {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.35);
+  color: #f59e0b;
+}
+
+.reason-cell {
+  max-width: 260px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.reason-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text);
+  margin-bottom: 10px;
+}
+
+.reason-banner .reason-text {
+  flex: 1;
+  color: var(--text-muted);
+}
+
+.reason-banner strong {
+  color: var(--text);
+}
+
 /* ==================== RESPONSIVE ==================== */
 @media (max-width: 1120px) {
   .metric-ribbon {

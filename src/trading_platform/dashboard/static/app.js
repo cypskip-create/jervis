@@ -273,6 +273,17 @@ function renderHeader(ov) {
 // TAB 1: DASHBOARD (KPI Ribbon, Interactive Chart, Zella Score, Open Trades)
 // =========================================================================
 
+function renderGradePill(grade) {
+  const g = String(grade || '').trim().toUpperCase();
+  if (!g) return '<span class="hint">—</span>';
+  const cls = g === 'A+' ? 'grade-aplus' : g === 'A' ? 'grade-a' : 'grade-b';
+  return `<span class="grade-pill ${cls}">${esc(g)}</span>`;
+}
+
+function tradeReasonText(item) {
+  return String(item?.entry_reason || item?.setup_tag || item?.comment || '').trim();
+}
+
 function renderOverview(ov) {
   const a = ov.account;
   const s = ov.report.summary;
@@ -366,7 +377,7 @@ function renderOverview(ov) {
 
   const openBody = $('#open-positions-body');
   if (!openPos.length) {
-    openBody.innerHTML = '<tr><td colspan="14" class="empty-cell">No open positions for this filter.</td></tr>';
+    openBody.innerHTML = '<tr><td colspan="15" class="empty-cell">No open positions for this filter.</td></tr>';
   } else {
     openBody.innerHTML = openPos
       .map((p) => {
@@ -374,6 +385,7 @@ function renderOverview(ov) {
         const netFloat = Number(p.profit || 0) + Number(p.swap || 0);
         const sideCls = p.direction === 'BUY' ? 'tag-buy' : 'tag-sell';
         const progColor = netFloat >= 0 ? 'var(--pos)' : 'var(--neg)';
+        const reason = tradeReasonText(p);
         return `
           <tr>
             <td class="mono">#${p.ticket}</td>
@@ -392,7 +404,8 @@ function renderOverview(ov) {
             </td>
             <td class="num">${fmtDuration(p.duration_minutes)}</td>
             <td class="num ${pnlClass(netFloat)}">${fmtMoney(netFloat, true)}</td>
-            <td class="hint">${esc(p.comment || '—')}</td>
+            <td>${renderGradePill(p.grade)}</td>
+            <td class="reason-cell" title="${esc(reason || '—')}">${esc(reason || '—')}</td>
             <td class="num">
               <button type="button" class="btn-close-trade" data-close-ticket="${p.ticket}">Close</button>
             </td>
@@ -423,14 +436,13 @@ function renderOverview(ov) {
   const recent = ov.recent_trades || [];
   const recBody = $('#recent-trades-body');
   if (!recent.length) {
-    recBody.innerHTML = '<tr><td colspan="10" class="empty-cell">No closed trades recorded yet.</td></tr>';
+    recBody.innerHTML = '<tr><td colspan="11" class="empty-cell">No closed trades recorded yet.</td></tr>';
   } else {
     recBody.innerHTML = recent
       .map((t) => {
         const sideCls = t.direction === 'BUY' ? 'tag-buy' : 'tag-sell';
         const outCls = t.outcome === 'WIN' ? 'tag-win' : t.outcome === 'LOSS' ? 'tag-loss' : '';
-        const noteLabel = t.grade ? `[${esc(t.grade)}] ` : '';
-        const setup = esc(t.setup_tag || t.comment || '—');
+        const reason = tradeReasonText(t);
         return `
           <tr class="clickable" data-open-trade="${t.position_id}">
             <td class="mono">${fmtShortTime(t.close_time)}</td>
@@ -442,7 +454,8 @@ function renderOverview(ov) {
             <td class="num ${pnlClass(t.net_profit)}">${fmtPnlByUnit(t.net_profit, t.r_multiple, true)}</td>
             <td class="num">${fmtR(t.r_multiple, true)}</td>
             <td><span class="tag ${outCls}">${t.outcome}</span></td>
-            <td class="hint">${noteLabel}${setup}${t.notes ? ' · ●' : ''}</td>
+            <td>${renderGradePill(t.grade)}</td>
+            <td class="reason-cell" title="${esc(reason || '—')}">${esc(reason || '—')}${t.notes ? ' · ●' : ''}</td>
           </tr>`;
       })
       .join('');
@@ -1172,7 +1185,7 @@ function renderMiniBarChart(selector, items) {
 function renderHistoryTable(trades) {
   const body = $('#history-body');
   if (!trades.length) {
-    body.innerHTML = '<tr><td colspan="19" class="empty-cell">No trades match the current filter.</td></tr>';
+    body.innerHTML = '<tr><td colspan="20" class="empty-cell">No trades match the current filter.</td></tr>';
     return;
   }
 
@@ -1182,6 +1195,7 @@ function renderHistoryTable(trades) {
       const fees = Number(t.commission || 0) + Number(t.swap || 0) + Number(t.fee || 0);
       const sideCls = t.direction === 'BUY' ? 'tag-buy' : 'tag-sell';
       const outCls = t.outcome === 'WIN' ? 'tag-win' : t.outcome === 'LOSS' ? 'tag-loss' : '';
+      const reason = tradeReasonText(t);
       return `
         <tr class="clickable" data-hist-trade="${t.position_id}">
           <td class="mono">#${t.position_id}</td>
@@ -1201,8 +1215,9 @@ function renderHistoryTable(trades) {
           <td class="num ${pnlClass(t.net_profit)}">${fmtPnlByUnit(t.net_profit, t.r_multiple, true)}</td>
           <td class="num">${fmtR(t.r_multiple, true)}</td>
           <td><span class="tag ${outCls}">${t.outcome}</span></td>
-          <td class="hint">${esc(t.setup_tag || t.comment || '—')}</td>
-          <td><span class="hint">${t.grade ? `[${esc(t.grade)}] ` : ''}${t.notes ? '●' : '+'}</span></td>
+          <td>${renderGradePill(t.grade)}</td>
+          <td class="reason-cell" title="${esc(reason || '—')}">${esc(reason || '—')}</td>
+          <td><span class="hint">${t.notes ? '●' : '+'}</span></td>
         </tr>`;
     })
     .join('');
@@ -1628,6 +1643,15 @@ function openCloseDialog(pos) {
 
   $('#close-pos-title').textContent = `Close #${pos.ticket} · ${pos.symbol} ${pos.direction}`;
   $('#close-pos-sub').textContent = `${botLabel(pos.bot)} · Opened ${fmtTime(pos.open_time)} UTC`;
+  const closeReason = tradeReasonText(pos);
+  const closeReasonEl = $('#close-pos-reason');
+  if (pos.grade || closeReason) {
+    closeReasonEl.innerHTML = `${renderGradePill(pos.grade)}<div class="reason-text"><strong>Why the bot entered:</strong> ${esc(closeReason || 'Automated bot entry')}</div>`;
+    closeReasonEl.classList.remove('hidden');
+  } else {
+    closeReasonEl.innerHTML = '';
+    closeReasonEl.classList.add('hidden');
+  }
   $('#close-pos-details').innerHTML = `
     <div class="kv-item"><div class="kv-k">Open Volume</div><div class="kv-v">${Number(pos.volume).toFixed(2)} lots</div></div>
     <div class="kv-item"><div class="kv-k">Entry</div><div class="kv-v">${Number(pos.open_price).toFixed(d)}</div></div>
@@ -1722,6 +1746,16 @@ function openTradeDialog(t) {
   const d = t.digits || 5;
   $('#trade-dialog-title').textContent = `${t.symbol} ${t.direction} · #${t.position_id}`;
   $('#trade-dialog-sub').textContent = `${botLabel(t.bot)} · ${fmtTime(t.open_time)} → ${fmtTime(t.close_time)} UTC`;
+
+  const trReason = tradeReasonText(t);
+  const trReasonEl = $('#trade-dialog-reason');
+  if (t.grade || trReason) {
+    trReasonEl.innerHTML = `${renderGradePill(t.grade)}<div class="reason-text"><strong>Bot Entry Rationale:</strong> ${esc(trReason || '—')}</div>`;
+    trReasonEl.classList.remove('hidden');
+  } else {
+    trReasonEl.innerHTML = '';
+    trReasonEl.classList.add('hidden');
+  }
 
   const fees = Number(t.commission || 0) + Number(t.swap || 0) + Number(t.fee || 0);
   $('#trade-dialog-metrics').innerHTML = `

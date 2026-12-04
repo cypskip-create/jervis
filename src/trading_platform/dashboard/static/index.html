@@ -154,7 +154,8 @@
                     <th>Target</th>
                     <th class="num">Hold</th>
                     <th class="num">Floating P&amp;L</th>
-                    <th>Setup</th>
+                    <th>Grade</th>
+                    <th>Entry Reason</th>
                     <th class="num">Action</th>
                   </tr>
                 </thead>
@@ -186,7 +187,8 @@
                     <th class="num">Net P&amp;L</th>
                     <th class="num">R</th>
                     <th>Status</th>
-                    <th>Setup / Note</th>
+                    <th>Grade</th>
+                    <th>Entry Reason / Note</th>
                   </tr>
                 </thead>
                 <tbody id="recent-trades-body"></tbody>
@@ -339,7 +341,8 @@
                     <th class="num">Net P&amp;L</th>
                     <th class="num">R</th>
                     <th>Status</th>
-                    <th>Setup</th>
+                    <th>Grade</th>
+                    <th>Entry Reason</th>
                     <th>Note</th>
                   </tr>
                 </thead>
@@ -414,19 +417,19 @@
           <div class="notice-strip" id="control-bridge-banner">
             <span class="notice-dot"></span>
             <span>
-              <strong>Forex &amp; Gold (v3.01)</strong>, <strong>NASDAQ-100 (v3.00)</strong>, and <strong>Jarvis Scalper</strong> all read switches live from MT5 <code>Common\Files\jervis_control.cfg</code> (instant pause/resume per bot, pair &amp; engine).
+              <strong>Forex &amp; Gold (v3.02)</strong>, <strong>NASDAQ-100 (v3.10)</strong>, and <strong>Jarvis Scalper</strong> all read switches live from MT5 <code>Common\Files\jervis_control.cfg</code> (instant pause/resume per bot, pair &amp; engine).
               All switches also save to <code id="control-path-display">data/bot_control.json</code>.
             </span>
           </div>
 
           <section class="split-row equal-row">
-            <!-- Forex & Gold (v3.01) + NASDAQ-100 (v3.00) Live Bridge -->
+            <!-- Forex & Gold (v3.02) + NASDAQ-100 (v3.00) Live Bridge -->
             <div class="pane">
               <div class="section-bar">
                 <div class="section-title-group">
-                  <h2>Forex &amp; Gold Bot (H1 v3.01)</h2>
+                  <h2>Forex &amp; Gold Bot (H1 v3.02)</h2>
                   <span class="tag-subtle pos">LIVE BRIDGE</span>
-                  <span class="hint">Magic 26092902 · <span id="fx-active-count">10 / 10 active</span></span>
+                  <span class="hint">Magic 26092902 · 5-Pt Confidence + Corr Guard · <span id="fx-active-count">10 / 10 active</span></span>
                 </div>
                 <label class="switch-inline">
                   <span class="switch-state" id="fx-master-label">ON</span>
@@ -440,7 +443,7 @@
               </div>
               <div class="switch-list" id="forex-pair-switches"></div>
 
-              <div class="sub-divider">NASDAQ-100 Bot (v3.00) · Magic 26092903 <span class="tag-subtle pos" style="margin-left:6px">LIVE BRIDGE</span></div>
+              <div class="sub-divider">NASDAQ-100 Bot (v3.10) · Magic 26092903 <span class="tag-subtle pos" style="margin-left:6px">LIVE BRIDGE</span></div>
               <div class="section-bar" style="margin-bottom:6px">
                 <span class="hint">Master switch &amp; institutional triple-engine toggles</span>
                 <label class="switch-inline">
@@ -494,6 +497,7 @@
     </div>
     <div class="dialog-body">
       <div class="api-warn hidden" id="close-pos-api-warn"></div>
+      <div class="reason-banner hidden" id="close-pos-reason"></div>
       <div class="kv-strip" id="close-pos-details"></div>
 
       <div class="partial-box">
@@ -539,6 +543,7 @@
       </form>
     </div>
     <div class="dialog-body">
+      <div class="reason-banner hidden" id="trade-dialog-reason"></div>
       <div class="kv-strip" id="trade-dialog-metrics"></div>
       <form id="trade-journal-form" class="journal-form">
         <input type="hidden" id="tj-position-id" />
