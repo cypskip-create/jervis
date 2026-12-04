@@ -1481,9 +1481,12 @@ function renderControlCenter(ov) {
   });
 
   const engineLabels = {
-    premarket: ['Pre-Market Continuation', '08:30–09:20 ET'],
-    orb: ['10m Opening Range Breakout', '09:40–12:00 ET'],
-    vwap_pullback: ['VWAP Trend Pullback', '09:45–15:00 ET'],
+    orb: ['Engine A · Crabel NY Vol Breakout', 'NY Open ±0.52×D1 ATR · Mon–Thu → 15:50 ET EOD'],
+    crabel: ['Engine A · Crabel NY Vol Breakout', 'NY Open ±0.52×D1 ATR · Mon–Thu → 15:50 ET EOD'],
+    vwap_pullback: ['Engine B · Connors D1 Dip-Buy Bounce', 'D1 > EMA200 (RSI2<15 | IBS<0.20) → Exit > EMA5'],
+    connors: ['Engine B · Connors D1 Dip-Buy Bounce', 'D1 > EMA200 (RSI2<15 | IBS<0.20) → Exit > EMA5'],
+    premarket: ['Engine C · H1 Donchian(20) Breakout', 'D1 EMA20/50 + Weekly Open · Mon–Thu → 2.5R TP'],
+    donchian: ['Engine C · H1 Donchian(20) Breakout', 'D1 EMA20/50 + Weekly Open · Mon–Thu → 2.5R TP'],
   };
   $('#nasdaq-engine-switches').innerHTML = Object.entries(c.nasdaq_engines || {})
     .map(([key, enabled]) => {
