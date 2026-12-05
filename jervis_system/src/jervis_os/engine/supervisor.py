@@ -121,6 +121,28 @@ class JervisSupervisor:
             self.bots: dict[str, BotControlConfig] = {
                 k: BotControlConfig.from_dict(v) for k, v in saved_bots.items()
             }
+            # One-time migration for persisted legacy v2/v3 Jarvis Scalper schema -> v4.20 Dual-Session VolExp
+            sc_saved = self.bots.get("forex_scalper")
+            if sc_saved is not None and (
+                "sweep_engulf" in sc_saved.engines
+                or "pullback_bos" in sc_saved.engines
+                or "sweep" in sc_saved.engines
+                or "pullback" in sc_saved.engines
+            ):
+                sc_default = self.config.bots.get("forex_scalper")
+                if sc_default is not None:
+                    sc_saved.display_name = sc_default.display_name
+                    sc_saved.base_risk_pct = sc_default.base_risk_pct
+                    sc_saved.max_open_positions = sc_default.max_open_positions
+                    sc_saved.max_daily_trades = sc_default.max_daily_trades
+                    sc_saved.symbols = {
+                        sym: sc_saved.symbols.get(sym, on)
+                        for sym, on in sc_default.symbols.items()
+                    }
+                    sc_saved.engines = dict(sc_default.engines)
+                    sc_saved.session_window_utc = sc_default.session_window_utc
+                    sc_saved.notes = sc_default.notes
+                    self.store.set_kv("bots", {k: v.to_dict() for k, v in self.bots.items()})
         else:
             self.bots = {k: v for k, v in self.config.bots.items()}
 
@@ -702,11 +724,15 @@ class JervisSupervisor:
             for k, v in flags.items():
                 if k.startswith("scalper_pair_"):
                     sym = k[len("scalper_pair_") :].upper()
-                    if sym:
+                    if sym in sc.symbols:
                         sc.symbols[sym] = v
                 elif k.startswith("scalper_engine_"):
                     eng = k[len("scalper_engine_") :].lower()
-                    if eng:
+                    if eng in ("asia_gold_volexp", "asia_gold"):
+                        sc.engines["asia_gold_volexp"] = v
+                    elif eng in ("ny_volexp", "ny"):
+                        sc.engines["ny_volexp"] = v
+                    elif eng in sc.engines:
                         sc.engines[eng] = v
 
     def sync_now(self) -> dict[str, Any]:

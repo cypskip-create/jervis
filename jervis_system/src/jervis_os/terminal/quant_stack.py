@@ -26,17 +26,22 @@ from ..domain.models import utc_now_iso
 from ..storage.sqlite_safe import connect_sqlite
 from .market_hub import MarketDataHub
 
-try:
-    from scipy.optimize import minimize as scipy_minimize  # type: ignore[import-untyped]
+scipy_minimize: Any
+HistGradientBoostingClassifier: Any
 
+try:
+    from scipy.optimize import minimize as _scipy_minimize
+
+    scipy_minimize = _scipy_minimize
     _HAS_SCIPY = True
 except Exception:  # pragma: no cover
     scipy_minimize = None
     _HAS_SCIPY = False
 
 try:
-    from sklearn.ensemble import HistGradientBoostingClassifier  # type: ignore[import-not-found]
+    from sklearn.ensemble import HistGradientBoostingClassifier as _HGBC
 
+    HistGradientBoostingClassifier = _HGBC
     _HAS_SKLEARN = True
 except Exception:  # pragma: no cover
     HistGradientBoostingClassifier = None

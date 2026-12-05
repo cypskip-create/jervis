@@ -218,7 +218,11 @@ class ControlPacket:
             for eng, on in sorted(sc.engines.items()):
                 low = eng.lower()
                 lines.append(f"scalper_engine_{low}={1 if on else 0}")
-                if low == "sweep_engulf":
+                if low == "asia_gold_volexp":
+                    lines.append(f"scalper_engine_asia_gold={1 if on else 0}")
+                elif low == "ny_volexp":
+                    lines.append(f"scalper_engine_ny={1 if on else 0}")
+                elif low == "sweep_engulf":
                     lines.append(f"scalper_engine_sweep={1 if on else 0}")
                 elif low == "pullback_bos":
                     lines.append(f"scalper_engine_pullback={1 if on else 0}")

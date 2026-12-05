@@ -19,11 +19,18 @@ from typing import Any
 
 from ..domain.models import utc_now_iso
 
-try:
-    import duckdb  # type: ignore[import-not-found]
-    import pyarrow as pa  # type: ignore[import-not-found]
-    import pyarrow.parquet as pq  # type: ignore[import-not-found]
+duckdb: Any
+pa: Any
+pq: Any
 
+try:
+    import duckdb as _duckdb
+    import pyarrow as _pa
+    import pyarrow.parquet as _pq
+
+    duckdb = _duckdb
+    pa = _pa
+    pq = _pq
     _HAS_PARQUET_STACK = True
 except Exception:  # pragma: no cover - fallback when optional deps not installed
     duckdb = None

@@ -2366,6 +2366,17 @@
   }
 
   // ---- View 7: Bot Controls, Accounts, Autopilot Settings, Health ----
+  const ENGINE_LABELS = {
+    h1_donchian: "H1 Donchian(20)",
+    crabel: "Crabel NY Breakout",
+    connors: "Connors D1 RSI(2)",
+    donchian: "H1 Donchian",
+    asia_gold_volexp: "Asia/SGE Gold (00–07 UTC)",
+    ny_volexp: "NY/COMEX VolExp (13–20 UTC)",
+    trend_breakout: "Trend Breakout",
+    orb_momentum: "ORB Momentum",
+  };
+
   function renderFleetView(s) {
     const stages = s.lab?.promotion_stages || {};
     $("fleet-cards-grid").innerHTML = (s.fleet || [])
@@ -2381,10 +2392,10 @@
               .join("")}</div>`
           : "";
         const engHtml = engs.length
-          ? `<div class="sub-head" style="margin:8px 0 4px">Engines</div><div style="display:flex;flex-wrap:wrap;gap:6px">${engs
+          ? `<div class="sub-head" style="margin:8px 0 4px">Engines / Sessions</div><div style="display:flex;flex-wrap:wrap;gap:6px">${engs
               .map(
                 ([eng, on]) =>
-                  `<label class="inline-check"><input type="checkbox" class="cb-bot-eng" data-bot="${esc(b.bot_id)}" data-eng="${esc(eng)}" ${on ? "checked" : ""} /> ${esc(eng)}</label>`
+                  `<label class="inline-check"><input type="checkbox" class="cb-bot-eng" data-bot="${esc(b.bot_id)}" data-eng="${esc(eng)}" ${on ? "checked" : ""} /> ${esc(ENGINE_LABELS[eng] || eng)}</label>`
               )
               .join("")}</div>`
           : "";
@@ -2409,13 +2420,27 @@
           pillCls = "green";
           pillTxt = "ACTIVE";
         }
+        const hbTxt = b.heartbeat?.last_message
+          ? `EA Live: ${b.heartbeat.last_message}`
+          : routing?.reason || "Synced via MT5 Common Bridge";
+        const baseRisk = Number(b.base_risk_pct ?? 0.5).toFixed(2);
+        const maxOpen = Number(b.max_open_positions ?? 2);
         return `<div class="card" style="padding:14px 16px">
           <div class="item-head">
             <strong>${esc(b.display_name)}</strong>
             <span class="pill ${pillCls}">${esc(pillTxt)}</span>
           </div>
-          <div class="mono muted" style="font-size:11px">${esc(b.bot_id)} · ${esc(stage)} · Risk ${b.effective_risk_pct}%</div>
-          <div class="muted" style="font-size:11px;margin-top:3px">${esc(routing?.reason || b.heartbeat?.last_message || "Standby")}</div>
+          <div class="mono muted" style="font-size:11px">${esc(b.bot_id)} · ${esc(stage)} · Eff Risk ${b.effective_risk_pct}% · ${esc(b.session_window_utc || "")}</div>
+          <div class="muted" style="font-size:11px;margin-top:3px">${esc(hbTxt)}</div>
+          <div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap">
+            <label class="mono muted" style="font-size:11px;display:inline-flex;align-items:center;gap:4px">Risk%
+              <input type="number" class="ctrl-input inp-bot-risk" data-bot="${esc(b.bot_id)}" min="0.1" max="3.0" step="0.05" value="${baseRisk}" style="width:62px;padding:2px 6px;font-size:11px" />
+            </label>
+            <label class="mono muted" style="font-size:11px;display:inline-flex;align-items:center;gap:4px">MaxOpen
+              <input type="number" class="ctrl-input inp-bot-maxopen" data-bot="${esc(b.bot_id)}" min="1" max="10" step="1" value="${maxOpen}" style="width:50px;padding:2px 6px;font-size:11px" />
+            </label>
+            <button type="button" class="btn-secondary btn-save-bot-risk" data-bot="${esc(b.bot_id)}" style="padding:2px 8px;font-size:11px">Apply</button>
+          </div>
           ${symHtml}
           ${engHtml}
           <div class="head-actions" style="margin-top:10px">
@@ -2430,6 +2455,21 @@
         const on = btn.getAttribute("data-on") === "1";
         await api(`/api/bots/${bid}`, { method: "PATCH", body: JSON.stringify({ enabled: on }) });
         toast(`${fmtBot(bid)} ${on ? "enabled" : "paused"} (synced to MT5)`);
+        refreshAll();
+      })
+    );
+    $("fleet-cards-grid").querySelectorAll(".btn-save-bot-risk").forEach((btn) =>
+      btn.addEventListener("click", async () => {
+        const bid = btn.getAttribute("data-bot");
+        const riskEl = $("fleet-cards-grid").querySelector(`.inp-bot-risk[data-bot="${bid}"]`);
+        const openEl = $("fleet-cards-grid").querySelector(`.inp-bot-maxopen[data-bot="${bid}"]`);
+        const base_risk_pct = Number(riskEl?.value || 0.5);
+        const max_open_positions = parseInt(openEl?.value || "2", 10);
+        await api(`/api/bots/${bid}`, {
+          method: "PATCH",
+          body: JSON.stringify({ base_risk_pct, max_open_positions }),
+        });
+        toast(`${fmtBot(bid)} risk=${base_risk_pct.toFixed(2)}% maxOpen=${max_open_positions} synced to MT5`);
         refreshAll();
       })
     );
@@ -2865,6 +2905,13 @@
       toast("System PAUSED");
       refreshAll();
     });
+    if ($("btn-watchdog-reset")) {
+      $("btn-watchdog-reset").addEventListener("click", async () => {
+        await api("/api/ops/watchdog/reset", { method: "POST" });
+        toast("Watchdog recovery budget reset");
+        refreshAll();
+      });
+    }
     $("btn-emergency-flatten").addEventListener("click", () => {
       $("flatten-confirm-input").value = "";
       $("flatten-dialog").showModal();

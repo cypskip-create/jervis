@@ -158,8 +158,8 @@ _BOT_ROUTING_TABLE: dict[str, dict[MarketRegime, float]] = {
     "forex_scalper": {
         MarketRegime.TRENDING_CLEAN: 1.00,
         MarketRegime.RANGING_CHOP: 0.65,
-        MarketRegime.HIGH_VOL_SHOCK: 0.00,  # M1 stops get swept in shocks
-        MarketRegime.DEAD_LIQUIDITY: 0.00,  # Dead spread eats M1 edge
+        MarketRegime.HIGH_VOL_SHOCK: 0.00,  # Pause on extreme 2.1x ATR flash shocks
+        MarketRegime.DEAD_LIQUIDITY: 0.50,  # Keep Tokyo/Shanghai Gold Open & pre-session armed
         MarketRegime.UNKNOWN: 1.00,
     },
     "nasdaq_core": {

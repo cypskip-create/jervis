@@ -236,15 +236,33 @@ class MT5VenueAdapter(VenueAdapter):
             return out
         try:
             for raw_line in log_path.read_text(encoding="utf-8", errors="ignore").splitlines():
-                parts = raw_line.strip().split("\t")
-                if len(parts) < 4:
+                stripped = raw_line.strip()
+                if not stripped:
                     continue
-                try:
-                    ticket = int(parts[0])
-                except ValueError:
+                if "\t" in stripped:
+                    parts = stripped.split("\t")
+                    if len(parts) < 4:
+                        continue
+                    try:
+                        ticket = int(parts[0])
+                    except ValueError:
+                        continue
+                    grade = parts[1].strip()
+                    reason = parts[3].strip()
+                elif "|" in stripped:
+                    # Backward-compatible parser for legacy v3 pipe-delimited scalper logs:
+                    # ticket|bot_id|symbol|engine|grade|rationale
+                    parts = stripped.split("|")
+                    if len(parts) < 6:
+                        continue
+                    try:
+                        ticket = int(parts[0])
+                    except ValueError:
+                        continue
+                    grade = parts[4].strip()
+                    reason = parts[5].strip()
+                else:
                     continue
-                grade = parts[1].strip()
-                reason = parts[3].strip()
                 if ticket > 0 and (grade or reason):
                     out[ticket] = (grade, reason)
         except OSError:
@@ -260,6 +278,12 @@ class MT5VenueAdapter(VenueAdapter):
         up = txt.upper()
         engine = ""
         for eng_kw, eng_name in (
+            ("ASIA_GOLD", "asia_gold_volexp"),
+            ("NY_VOLEXP", "ny_volexp"),
+            ("VOLEXP", "ny_volexp"),
+            ("CRABEL", "crabel"),
+            ("CONNORS", "connors"),
+            ("DONCHIAN", "h1_donchian"),
             ("SWEEP", "sweep"),
             ("PULLBACK", "pullback"),
             ("VWAP", "vwap_pullback"),
