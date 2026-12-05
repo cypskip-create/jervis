@@ -18,14 +18,21 @@ import random
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from ..domain.models import utc_now_iso
 from ..venues.base import VenueAdapter
+from .kenya_nse_scraper import KenyaNSEScraper
 from .models import MarketQuote, MarketSegment
+
+_US_SINGLE_STOCKS = frozenset({"AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META"})
+
+if TYPE_CHECKING:
+    from .warehouse import ParquetMarketWarehouse
 
 _YAHOO_SYMBOL_MAP: dict[str, str] = {
     "EURUSD": "EURUSD=X",
@@ -50,6 +57,12 @@ _YAHOO_SYMBOL_MAP: dict[str, str] = {
     "WTI": "CL=F",
     "BRENT": "BZ=F",
     "US10Y": "^TNX",
+    "AAPL": "AAPL",
+    "MSFT": "MSFT",
+    "NVDA": "NVDA",
+    "GOOGL": "GOOGL",
+    "AMZN": "AMZN",
+    "META": "META",
 }
 
 _HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -58,28 +71,35 @@ _HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
 # Baseline prices in KES; updated live via pluggable NSE feed or PUT /api/terminal/nse/quotes
 _NSE_SEED: tuple[tuple[str, str, str, float, float, float, float, float, float], ...] = (
     # (symbol, name, sector, price_kes, prev_kes, vol_shares, mcap_musd, pe, div_yield_pct)
-    ("NASI", "NSE All-Share Index", "Index", 118.45, 117.60, 0.0, 14_800.0, 0.0, 0.0),
-    ("NSE20", "NSE 20-Share Index", "Index", 1912.30, 1898.50, 0.0, 11_200.0, 0.0, 0.0),
-    ("NSE25", "NSE 25-Share Index", "Index", 3240.80, 3218.40, 0.0, 12_900.0, 0.0, 0.0),
-    ("NSE10", "NSE 10-Share Index", "Index", 1245.60, 1236.10, 0.0, 10_400.0, 0.0, 0.0),
-    ("SCOM", "Safaricom PLC", "Telecommunication", 17.85, 17.55, 14_250_000.0, 5_495.0, 11.4, 6.72),
-    ("EQTY", "Equity Group Holdings PLC", "Banking", 47.25, 46.80, 3_420_000.0, 1_370.0, 4.1, 8.47),
-    ("KCB", "KCB Group PLC", "Banking", 41.50, 40.90, 4_180_000.0, 1_025.0, 3.6, 7.23),
-    ("EABL", "East African Breweries PLC", "Manufacturing & Allied", 184.00, 182.25, 412_000.0, 1_120.0, 13.2, 3.80),
-    ("COOP", "Co-operative Bank of Kenya", "Banking", 15.65, 15.40, 2_890_000.0, 706.0, 3.9, 9.58),
-    ("ABSA", "Absa Bank Kenya PLC", "Banking", 16.40, 16.25, 1_960_000.0, 685.0, 4.6, 9.45),
-    ("SCBK", "Standard Chartered Bank Kenya", "Banking", 248.50, 246.00, 148_000.0, 722.0, 6.4, 11.67),
-    ("NCBA", "NCBA Group PLC", "Banking", 46.80, 46.50, 680_000.0, 593.0, 3.7, 10.15),
-    ("BAT", "British American Tobacco Kenya", "Manufacturing & Allied", 362.00, 365.00, 42_000.0, 278.0, 7.2, 13.81),
-    ("SBIC", "Stanbic Holdings PLC", "Banking", 136.25, 135.00, 195_000.0, 414.0, 4.5, 11.27),
-    ("KEGN", "KenGen PLC", "Energy & Petroleum", 3.92, 3.85, 5_140_000.0, 199.0, 4.9, 16.58),
-    ("JUB", "Jubilee Holdings Ltd", "Insurance", 174.50, 173.00, 38_000.0, 97.0, 3.2, 8.20),
-    ("BKG", "BK Group PLC", "Banking", 33.40, 33.10, 115_000.0, 230.0, 3.4, 9.10),
-    ("KPLC", "Kenya Power & Lighting Co", "Energy & Petroleum", 5.80, 5.64, 6_820_000.0, 87.0, 2.8, 12.07),
-    ("DTK", "Diamond Trust Bank Kenya", "Banking", 62.50, 61.75, 162_000.0, 134.0, 2.5, 9.60),
-    ("IMH", "I&M Group PLC", "Banking", 31.20, 30.85, 840_000.0, 396.0, 3.8, 8.17),
-    ("BAMB", "Bamburi Cement PLC", "Construction & Allied", 56.00, 56.50, 65_000.0, 156.0, 9.8, 9.77),
-    ("CTUM", "Centum Investment Co PLC", "Investment", 10.45, 10.30, 530_000.0, 53.0, 4.2, 5.74),
+    ("NASI", "NSE All-Share Index", "Index", 231.74, 229.78, 0.0, 30_500.0, 0.0, 0.0),
+    ("NSE20", "NSE 20-Share Index", "Index", 2_485.40, 2_468.10, 0.0, 21_200.0, 0.0, 0.0),
+    ("NSE25", "NSE 25-Share Index", "Index", 4_120.80, 4_092.40, 0.0, 24_900.0, 0.0, 0.0),
+    ("NSE10", "NSE 10-Share Index", "Index", 1_645.60, 1_632.10, 0.0, 18_400.0, 0.0, 0.0),
+    ("SCOM", "Safaricom PLC", "Telecommunication", 32.85, 32.25, 4_503_896.0, 10_140.0, 13.77, 7.00),
+    ("EQTY", "Equity Group Holdings PLC", "Banking", 47.25, 46.80, 3_420_000.0, 1_370.0, 4.10, 8.47),
+    ("KCB", "KCB Group PLC", "Banking", 41.50, 40.90, 4_180_000.0, 1_025.0, 3.60, 7.23),
+    ("EABL", "East African Breweries PLC", "Manufacturing & Allied", 184.00, 182.25, 412_000.0, 1_120.0, 13.20, 3.80),
+    ("COOP", "Co-operative Bank of Kenya", "Banking", 15.65, 15.40, 2_890_000.0, 706.0, 3.90, 9.58),
+    ("ABSA", "Absa Bank Kenya PLC", "Banking", 16.40, 16.25, 1_960_000.0, 685.0, 4.60, 9.45),
+    ("SCBK", "Standard Chartered Bank Kenya", "Banking", 328.75, 328.75, 173_869.0, 955.0, 6.82, 8.82),
+    ("NCBA", "NCBA Group PLC", "Banking", 46.80, 46.50, 680_000.0, 593.0, 3.70, 10.15),
+    ("BAT", "British American Tobacco Kenya", "Manufacturing & Allied", 362.00, 365.00, 42_000.0, 278.0, 7.20, 13.81),
+    ("SBIC", "Stanbic Holdings PLC", "Banking", 136.25, 135.00, 195_000.0, 414.0, 4.50, 11.27),
+    ("KEGN", "KenGen PLC", "Energy & Petroleum", 3.92, 3.85, 5_140_000.0, 199.0, 4.90, 16.58),
+    ("JUB", "Jubilee Holdings Ltd", "Insurance", 174.50, 173.00, 38_000.0, 97.0, 3.20, 8.20),
+    ("BKG", "BK Group PLC", "Banking", 33.40, 33.10, 115_000.0, 230.0, 3.40, 9.10),
+    ("KPLC", "Kenya Power & Lighting Co", "Energy & Petroleum", 5.80, 5.64, 6_820_000.0, 87.0, 2.80, 12.07),
+    ("DTK", "Diamond Trust Bank Kenya", "Banking", 62.50, 61.75, 162_000.0, 134.0, 2.50, 9.60),
+    ("IMH", "I&M Group PLC", "Banking", 31.20, 30.85, 840_000.0, 396.0, 3.80, 8.17),
+    ("BAMB", "Bamburi Cement PLC", "Construction & Allied", 56.00, 56.50, 65_000.0, 156.0, 9.80, 9.77),
+    ("CTUM", "Centum Investment Co PLC", "Investment", 10.45, 10.30, 530_000.0, 53.0, 4.20, 5.74),
+    ("CARB", "Carbacid Investments PLC", "Manufacturing & Allied", 21.80, 21.50, 145_000.0, 43.0, 6.10, 9.17),
+    ("NMG", "Nation Media Group PLC", "Commercial & Services", 14.90, 15.10, 82_000.0, 22.0, 8.40, 5.20),
+    ("TOTL", "TotalEnergies Marketing Kenya", "Energy & Petroleum", 22.50, 22.20, 95_000.0, 109.0, 5.10, 8.53),
+    ("BRIT", "Britam Holdings PLC", "Insurance", 6.20, 6.12, 420_000.0, 120.0, 4.80, 0.0),
+    ("CIC", "CIC Insurance Group PLC", "Insurance", 2.38, 2.35, 610_000.0, 48.0, 4.10, 5.46),
+    ("KNRE", "Kenya Re-Insurance Corp", "Insurance", 1.48, 1.45, 1_850_000.0, 64.0, 2.20, 10.14),
+    ("NSE", "Nairobi Securities Exchange PLC", "Investment Services", 6.45, 6.38, 180_000.0, 13.0, 12.10, 3.10),
 )
 
 _CRYPTO_SEED: tuple[tuple[str, str, float, float, float, float], ...] = (
@@ -129,6 +149,12 @@ _MACRO_INDICES_COMMODITIES_SEED: tuple[tuple[str, str, MarketSegment, str, float
     ("KE_TB91", "Kenya 91-Day T-Bill Yield (%)", MarketSegment.RATES, "Kenya CBK", 8.75, 8.76, 3),
     ("KE_TB182", "Kenya 182-Day T-Bill Yield (%)", MarketSegment.RATES, "Kenya CBK", 9.18, 9.20, 3),
     ("KE_TB364", "Kenya 364-Day T-Bill Yield (%)", MarketSegment.RATES, "Kenya CBK", 9.85, 9.88, 3),
+    ("AAPL", "Apple Inc.", MarketSegment.INDICES, "US Mega-Cap Tech", 229.40, 227.10, 2),
+    ("MSFT", "Microsoft Corp.", MarketSegment.INDICES, "US Mega-Cap Tech", 428.60, 425.20, 2),
+    ("NVDA", "NVIDIA Corp.", MarketSegment.INDICES, "US Semiconductors", 142.80, 139.90, 2),
+    ("GOOGL", "Alphabet Inc.", MarketSegment.INDICES, "US Mega-Cap Tech", 176.50, 174.90, 2),
+    ("AMZN", "Amazon.com Inc.", MarketSegment.INDICES, "US Consumer Tech", 208.30, 205.80, 2),
+    ("META", "Meta Platforms Inc.", MarketSegment.INDICES, "US Comm Services", 594.20, 588.40, 2),
 )
 
 
@@ -164,6 +190,119 @@ def kenya_nse_session_status(now_utc: datetime | None = None) -> dict[str, Any]:
     }
 
 
+def world_market_clocks(now_utc: datetime | None = None) -> list[dict[str, Any]]:
+    """Return live status of major global financial centers (NYC, LDN, TYO, SYD, NBO)."""
+    utc_dt = now_utc or datetime.now(UTC)
+    specs = (
+        ("NYC", "New York", -5, 9 * 60 + 30, 16 * 60, "US Equities & NY FX"),
+        ("LDN", "London", 0, 8 * 60, 16 * 60 + 30, "London FX & FTSE"),
+        ("TYO", "Tokyo", 9, 9 * 60, 15 * 60, "Asia Session & Nikkei"),
+        ("SYD", "Sydney", 11, 10 * 60, 16 * 60, "Pacific Open"),
+        ("NBO", "Nairobi", 3, 9 * 60 + 30, 15 * 60, "NSE Kenya (EAT)"),
+    )
+    out: list[dict[str, Any]] = []
+    for code, city, off_h, open_m, close_m, desc in specs:
+        local = utc_dt + timedelta(hours=off_h)
+        wd = local.weekday()
+        hm = local.hour * 60 + local.minute
+        is_open = wd < 5 and (open_m <= hm < close_m)
+        out.append(
+            {
+                "code": code,
+                "city": city,
+                "local_time": local.strftime("%H:%M"),
+                "date": local.strftime("%a %d %b"),
+                "is_open": is_open,
+                "status": "OPEN" if is_open else "CLOSED",
+                "desc": desc,
+            }
+        )
+    return out
+
+
+def compute_chart_studies(bars: list[dict[str, float]], *, digits: int = 2) -> dict[str, Any]:
+    """Compute technical overlays (EMA20/50/200, Donchian20, Bollinger20, RSI14, MACD, PWH/PWL)."""
+    n = len(bars)
+    if n == 0:
+        return {}
+    closes = [float(b["close"]) for b in bars]
+    highs = [float(b["high"]) for b in bars]
+    lows = [float(b["low"]) for b in bars]
+
+    def _ema(vals: list[float], period: int) -> list[float]:
+        k = 2.0 / (period + 1.0)
+        res = [vals[0]]
+        for v in vals[1:]:
+            res.append(v * k + res[-1] * (1.0 - k))
+        return [round(x, digits) for x in res]
+
+    ema20 = _ema(closes, 20)
+    ema50 = _ema(closes, 50)
+    ema200 = _ema(closes, min(200, max(20, n)))
+    ema12 = _ema(closes, 12)
+    ema26 = _ema(closes, 26)
+    macd_line = [round(ema12[i] - ema26[i], max(4, digits)) for i in range(n)]
+    macd_sig = _ema(macd_line, 9)
+    macd_hist = [round(macd_line[i] - macd_sig[i], max(4, digits)) for i in range(n)]
+
+    donch_hi: list[float] = []
+    donch_lo: list[float] = []
+    bb_up: list[float] = []
+    bb_lo: list[float] = []
+    ret_hist: list[float] = [0.0]
+    for i in range(n):
+        w_start = max(0, i - 19)
+        donch_hi.append(round(max(highs[w_start : i + 1]), digits))
+        donch_lo.append(round(min(lows[w_start : i + 1]), digits))
+        win = closes[w_start : i + 1]
+        mean = sum(win) / len(win)
+        var = sum((x - mean) ** 2 for x in win) / max(1, len(win))
+        sd = var**0.5
+        bb_up.append(round(mean + 2.0 * sd, digits))
+        bb_lo.append(round(mean - 2.0 * sd, digits))
+        if i > 0:
+            prev_c = closes[i - 1]
+            ret_hist.append(round(((closes[i] - prev_c) / prev_c) * 100.0, 3) if prev_c > 0 else 0.0)
+
+    # RSI(14)
+    rsi14 = [50.0] * n
+    if n > 14:
+        gains = [max(0.0, closes[i] - closes[i - 1]) for i in range(1, n)]
+        losses = [abs(min(0.0, closes[i] - closes[i - 1])) for i in range(1, n)]
+        ag = sum(gains[:14]) / 14.0
+        al = sum(losses[:14]) / 14.0
+        for i in range(14, n):
+            if i > 14:
+                ag = (ag * 13.0 + gains[i - 1]) / 14.0
+                al = (al * 13.0 + losses[i - 1]) / 14.0
+            rsi14[i] = round(100.0 if al <= 1e-12 else 100.0 - (100.0 / (1.0 + ag / al)), 1)
+
+    split = max(1, n // 2)
+    pwh = round(max(highs[:split]), digits)
+    pwl = round(min(lows[:split]), digits)
+    weekly_open = round(float(bars[max(0, n - min(24, n))]["open"]), digits)
+
+    return {
+        "ema20": ema20,
+        "ema50": ema50,
+        "ema200": ema200,
+        "donchian_high": donch_hi,
+        "donchian_low": donch_lo,
+        "bb_upper": bb_up,
+        "bb_lower": bb_lo,
+        "rsi14": rsi14,
+        "macd_line": macd_line,
+        "macd_signal": macd_sig,
+        "macd_hist": macd_hist,
+        "ret_pct_hist": ret_hist,
+        "levels": {
+            "weekly_open": weekly_open,
+            "pwh": pwh,
+            "pwl": pwl,
+        },
+    }
+
+
 class MarketDataHub:
     """Unified Multi-Asset Market Data Provider Registry with TTL caching & offline resilience."""
 
@@ -171,17 +310,19 @@ class MarketDataHub:
         self,
         *,
         primary_venue: VenueAdapter | None = None,
+        warehouse: ParquetMarketWarehouse | None = None,
         allow_network: bool = False,
         cache_ttl_seconds: float = 45.0,
         seed: int = 2026,
     ) -> None:
         self.primary_venue = primary_venue
+        self.warehouse = warehouse
         self.allow_network = allow_network
         self.cache_ttl_seconds = cache_ttl_seconds
         self._lock = threading.RLock()
         self._rng = random.Random(seed)
         self._quotes: dict[str, MarketQuote] = {}
-        self._bar_cache: dict[str, tuple[float, list[dict[str, float]]]] = {}
+        self._bar_cache: dict[tuple[str, str], tuple[float, list[dict[str, float]]]] = {}
         self._last_refresh_mono: dict[str, float] = {}
         self._last_venue_sync_mono: float = 0.0
         self._crypto_global: dict[str, Any] = {
@@ -201,6 +342,14 @@ class MarketDataHub:
             "inflation_yoy_pct": 7.60,
             "usdkes_indicative": 130.12,
             "source": "cbk_baseline",
+        }
+        self.kenya_scraper = KenyaNSEScraper(allow_network=allow_network)
+        self._nse_meta: dict[str, Any] = {
+            "nasi_ytd": "+45.16 (+24.2%)",
+            "total_mcap_kes": "KES 3.97Tr",
+            "source": "nse_baseline",
+            "breadth": {"total": 25, "advancers": 18, "decliners": 5, "unchanged": 2, "total_volume": 32_500_000},
+            "corporate_actions": [],
         }
         self._seed_all_markets()
 
@@ -322,24 +471,24 @@ class MarketDataHub:
                     q.updated_at = now_iso
 
     def refresh_live_feeds(self, *, force: bool = False) -> dict[str, Any]:
-        """Fetch live public keyless feeds (Binance Crypto, open.er-api FX+KES) with safe fallback."""
+        """Fetch all live public keyless feeds IN PARALLEL (Binance, CoinGecko, FX/KES, NSE Kenya, Yahoo, FRED)."""
         self.sync_from_primary_venue()
-        status: dict[str, Any] = {"crypto": "cached", "forex_kes": "cached", "nse": "baseline"}
+        status: dict[str, Any] = {"crypto": "cached", "forex_kes": "cached", "nse": "cached"}
         if not self.allow_network and not force:
             return status
 
         now_mono = time.monotonic()
-        # 1. Binance Public 24hr Ticker (Keyless)
-        if force or (now_mono - self._last_refresh_mono.get("crypto", 0.0)) >= self.cache_ttl_seconds:
+
+        def _fetch_crypto() -> str:
+            if not force and (now_mono - self._last_refresh_mono.get("crypto", 0.0)) < self.cache_ttl_seconds:
+                return "cached"
             try:
-                crypto_syms = [
-                    q.symbol for q in self._quotes.values() if q.market is MarketSegment.CRYPTO
-                ]
+                crypto_syms = [q.symbol for q in self._quotes.values() if q.market is MarketSegment.CRYPTO]
                 sym_param = "[" + ",".join(f'"{s}"' for s in crypto_syms) + "]"
                 resp = httpx.get(
                     "https://api.binance.com/api/v3/ticker/24hr",
                     params={"symbols": sym_param},
-                    timeout=4.0,
+                    timeout=3.5,
                 )
                 if resp.status_code == 200:
                     rows = resp.json()
@@ -358,20 +507,16 @@ class MarketDataHub:
                                 q.source = "binance_public"
                                 q.updated_at = utc_now_iso()
                         self._last_refresh_mono["crypto"] = now_mono
-                    status["crypto"] = "live:binance_public"
+                    return "live:binance_public"
             except Exception as exc:
-                status["crypto"] = f"fallback:{type(exc).__name__}"
+                return f"fallback:{type(exc).__name__}"
+            return "cached"
 
-        # 2. CoinGecko Global Crypto Stats (MCap, BTC Dominance)
-        if force or (now_mono - self._last_refresh_mono.get("crypto_global", 0.0)) >= max(
-            180.0, self.cache_ttl_seconds
-        ):
+        def _fetch_coingecko() -> str:
+            if not force and (now_mono - self._last_refresh_mono.get("crypto_global", 0.0)) < max(180.0, self.cache_ttl_seconds):
+                return "cached"
             try:
-                cg_resp = httpx.get(
-                    "https://api.coingecko.com/api/v3/global",
-                    headers=_HTTP_HEADERS,
-                    timeout=4.0,
-                )
+                cg_resp = httpx.get("https://api.coingecko.com/api/v3/global", headers=_HTTP_HEADERS, timeout=3.5)
                 if cg_resp.status_code == 200:
                     gd = cg_resp.json().get("data", {})
                     if isinstance(gd, dict):
@@ -393,15 +538,16 @@ class MarketDataHub:
                                 )
                             self._crypto_global["source"] = "coingecko"
                             self._last_refresh_mono["crypto_global"] = now_mono
+                        return "live:coingecko"
             except Exception:
                 pass
+            return "cached"
 
-        # 3. Keyless Global + KES FX Rates (open.er-api.com)
-        if force or (now_mono - self._last_refresh_mono.get("forex_kes", 0.0)) >= max(
-            180.0, self.cache_ttl_seconds
-        ):
+        def _fetch_forex_kes() -> str:
+            if not force and (now_mono - self._last_refresh_mono.get("forex_kes", 0.0)) < max(180.0, self.cache_ttl_seconds):
+                return "cached"
             try:
-                resp = httpx.get("https://open.er-api.com/v6/latest/USD", timeout=4.0)
+                resp = httpx.get("https://open.er-api.com/v6/latest/USD", timeout=3.5)
                 if resp.status_code == 200:
                     rates = resp.json().get("rates", {})
                     if isinstance(rates, dict) and "KES" in rates:
@@ -423,77 +569,145 @@ class MarketDataHub:
                                     q.source = "open_er_api"
                                     q.updated_at = utc_now_iso()
                             self._last_refresh_mono["forex_kes"] = now_mono
-                        status["forex_kes"] = "open_er_api"
+                        return "open_er_api"
             except Exception as exc:
-                status["forex_kes"] = f"fallback:{type(exc).__name__}"
+                return f"fallback:{type(exc).__name__}"
+            return "cached"
 
-        # 4. Live Nairobi Securities Exchange (NSE Kenya) Quotes
-        if force or (now_mono - self._last_refresh_mono.get("nse", 0.0)) >= max(
-            300.0, self.cache_ttl_seconds
-        ):
-            try:
-                nse_resp = httpx.get(
-                    "https://afx.kwayisi.org/nse/",
-                    headers=_HTTP_HEADERS,
-                    timeout=5.0,
-                    follow_redirects=True,
-                )
-                if nse_resp.status_code == 200:
-                    updated_nse = 0
-                    with self._lock:
-                        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", nse_resp.text, re.S):
-                            cells = [
-                                re.sub(r"<[^>]+>", "", c).strip()
-                                for c in re.findall(r"<td[^>]*>(.*?)</td>", tr, re.S)
-                            ]
-                            if len(cells) >= 4:
-                                tk = cells[0].upper().strip()
-                                if tk in self._quotes and self._quotes[tk].market is MarketSegment.NSE_KENYA:
-                                    try:
-                                        px = float(cells[3].replace(",", ""))
-                                        if px <= 0:
-                                            continue
-                                        vol = float(cells[2].replace(",", "")) if cells[2].replace(",", "").replace(".", "").isdigit() else self._quotes[tk].volume
-                                        chg_raw = cells[4].replace(",", "").replace("+", "") if len(cells) > 4 else "0"
-                                        chg = float(chg_raw) if re.match(r"^-?\d+(\.\d+)?$", chg_raw) else 0.0
-                                        q = self._quotes[tk]
-                                        q.price = px
-                                        q.prev_close = max(0.01, px - chg)
-                                        q.change = chg
-                                        q.change_pct = (chg / q.prev_close) * 100.0 if q.prev_close else 0.0
-                                        q.volume = vol
-                                        q.source = "nse_feed"
-                                        q.updated_at = utc_now_iso()
-                                        updated_nse += 1
-                                    except ValueError:
-                                        continue
-                        if updated_nse > 0:
-                            self._last_refresh_mono["nse"] = now_mono
-                            status["nse"] = f"nse_feed:{updated_nse}"
-            except Exception as exc:
-                status["nse"] = f"fallback:{type(exc).__name__}"
+        def _fetch_nse_kenya() -> str:
+            if not force and (now_mono - self._last_refresh_mono.get("nse", 0.0)) < max(180.0, self.cache_ttl_seconds):
+                return "cached"
+            board = self.kenya_scraper.scrape_nse_board(force=force)
+            actions = self.kenya_scraper.scrape_corporate_actions(force=force)
+            stocks = board.get("stocks") or []
+            updated_nse = 0
+            now_iso = utc_now_iso()
+            with self._lock:
+                if actions:
+                    self._nse_meta["corporate_actions"] = actions
+                if board.get("nasi_ytd"):
+                    self._nse_meta["nasi_ytd"] = board["nasi_ytd"]
+                if board.get("total_mcap_kes"):
+                    self._nse_meta["total_mcap_kes"] = board["total_mcap_kes"]
+                if board.get("nasi_price") and "NASI" in self._quotes:
+                    nq = self._quotes["NASI"]
+                    nq.price = float(board["nasi_price"])
+                    n_chg = float(board.get("nasi_change") or 0.0)
+                    nq.prev_close = max(1.0, nq.price - n_chg)
+                    nq.change = n_chg
+                    nq.change_pct = (n_chg / nq.prev_close) * 100.0 if nq.prev_close else 0.0
+                    nq.source = "afx_nse_live"
+                    nq.updated_at = now_iso
+                for row in stocks:
+                    tk = str(row["symbol"]).upper()
+                    px = float(row["price"])
+                    if px <= 0:
+                        continue
+                    if tk in self._quotes:
+                        q = self._quotes[tk]
+                        q.price = px
+                        q.prev_close = float(row["prev_close"])
+                        q.change = float(row["change"])
+                        q.change_pct = float(row["change_pct"])
+                        q.volume = float(row["volume"])
+                        q.high_24h = max(q.high_24h, px)
+                        q.low_24h = min(q.low_24h, px) if q.low_24h > 0 else px
+                        q.source = "afx_nse_live"
+                        q.updated_at = now_iso
+                    else:
+                        self._quotes[tk] = MarketQuote(
+                            symbol=tk,
+                            name=str(row.get("name", tk)),
+                            market=MarketSegment.NSE_KENYA,
+                            price=px,
+                            prev_close=float(row["prev_close"]),
+                            change=float(row["change"]),
+                            change_pct=float(row["change_pct"]),
+                            high_24h=px,
+                            low_24h=px,
+                            volume=float(row["volume"]),
+                            currency="KES",
+                            sector="NSE Listed Equity",
+                            digits=2,
+                            source="afx_nse_live",
+                            updated_at=now_iso,
+                        )
+                    updated_nse += 1
+                if updated_nse > 0:
+                    self._nse_meta["breadth"] = board.get("breadth", self._nse_meta["breadth"])
+                    self._nse_meta["source"] = "afx_nse_live"
+                    self._last_refresh_mono["nse"] = now_mono
+                    return f"afx_nse_live:{updated_nse}"
+            return "baseline"
 
-        # 5. Live Global Indices & Sovereign Benchmarks via Yahoo Chart API (parallel with tight timeout)
-        if force or (now_mono - self._last_refresh_mono.get("yahoo_core", 0.0)) >= max(
-            120.0, self.cache_ttl_seconds
-        ):
-            from concurrent.futures import ThreadPoolExecutor
-
+        def _fetch_yahoo_core() -> str:
+            if not force and (now_mono - self._last_refresh_mono.get("yahoo_core", 0.0)) < max(120.0, self.cache_ttl_seconds):
+                return "cached"
             yahoo_targets = ("NAS100", "SPX500", "DXY", "XAUUSD", "WTI", "US10Y", "EURUSD", "GBPUSD", "USDJPY")
             with ThreadPoolExecutor(max_workers=6) as pool:
                 results = list(pool.map(lambda s: self._fetch_yahoo_bars(s, 60), yahoo_targets))
             refreshed = sum(1 for r in results if r)
             if refreshed > 0:
                 self._last_refresh_mono["yahoo_core"] = now_mono
-                status["indices_fx"] = f"yahoo:{refreshed}"
+                return f"yahoo:{refreshed}"
+            return "cached"
+
+        def _fetch_fred() -> str:
+            if not force and (now_mono - self._last_refresh_mono.get("fred_rates", 0.0)) < max(600.0, self.cache_ttl_seconds):
+                return "cached"
+            fred_ok = 0
+            for sym, series_id in (("US2Y", "DGS2"), ("US10Y", "DGS10")):
+                try:
+                    fr = httpx.get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}", timeout=3.0)
+                    if fr.status_code == 200:
+                        lines = [ln.strip() for ln in fr.text.splitlines() if ln.strip() and not ln.startswith("DATE")]
+                        vals = [float(ln.split(",")[1]) for ln in lines[-10:] if "," in ln and ln.split(",")[1] not in (".", "")]
+                        if vals:
+                            with self._lock:
+                                fq = self._quotes.get(sym)
+                                if fq is not None:
+                                    fq.price = vals[-1]
+                                    if len(vals) >= 2:
+                                        fq.prev_close = vals[-2]
+                                    fq.change = fq.price - fq.prev_close
+                                    fq.change_pct = (fq.change / fq.prev_close) * 100.0 if fq.prev_close else 0.0
+                                    fq.source = "fred_live"
+                                    fq.updated_at = utc_now_iso()
+                            fred_ok += 1
+                except Exception:
+                    continue
+            if fred_ok > 0:
+                self._last_refresh_mono["fred_rates"] = now_mono
+                return f"fred:{fred_ok}"
+            return "cached"
+
+        # Execute all 6 independent provider groups concurrently for 4-5x faster live refresh
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            f_crypto = pool.submit(_fetch_crypto)
+            f_cg = pool.submit(_fetch_coingecko)
+            f_fx = pool.submit(_fetch_forex_kes)
+            f_nse = pool.submit(_fetch_nse_kenya)
+            f_yh = pool.submit(_fetch_yahoo_core)
+            f_fred = pool.submit(_fetch_fred)
+            status["crypto"] = f_crypto.result()
+            status["crypto_global"] = f_cg.result()
+            status["forex_kes"] = f_fx.result()
+            status["nse"] = f_nse.result()
+            status["indices_fx"] = f_yh.result()
+            status["fred_rates"] = f_fred.result()
 
         return status
 
-    def _fetch_binance_bars(self, sym: str, count: int) -> list[dict[str, float]]:
+    def _fetch_binance_bars(
+        self, sym: str, count: int, *, timeframe: str = "H1"
+    ) -> list[dict[str, float]]:
+        interval_map = {"M15": "15m", "H1": "1h", "H4": "4h", "D1": "1d", "W1": "1w"}
+        tf = timeframe.upper().strip()
+        b_int = interval_map.get(tf, "1h")
         try:
             resp = httpx.get(
                 "https://api.binance.com/api/v3/klines",
-                params={"symbol": sym, "interval": "1h", "limit": max(20, min(count, 120))},
+                params={"symbol": sym, "interval": b_int, "limit": max(20, min(count, 200))},
                 timeout=4.0,
             )
             if resp.status_code != 200:
@@ -513,23 +727,35 @@ class MarketDataHub:
                 )
             if bars:
                 with self._lock:
-                    self._bar_cache[sym] = (time.monotonic(), bars)
+                    self._bar_cache[(sym, tf)] = (time.monotonic(), bars)
                     q = self._quotes.get(sym)
                     if q is not None:
                         q.price = bars[-1]["close"]
                         q.updated_at = utc_now_iso()
+                if self.warehouse is not None:
+                    self.warehouse.write_bars(sym, tf, bars)
             return bars
         except Exception:
             return []
 
-    def _fetch_yahoo_bars(self, sym: str, count: int) -> list[dict[str, float]]:
+    def _fetch_yahoo_bars(
+        self, sym: str, count: int, *, timeframe: str = "H1"
+    ) -> list[dict[str, float]]:
         y_sym = _YAHOO_SYMBOL_MAP.get(sym)
         if not y_sym:
             return []
+        tf = timeframe.upper().strip()
+        y_params = {
+            "M15": ("5d", "15m"),
+            "H1": ("1mo", "1h"),
+            "H4": ("1mo", "1h"),
+            "D1": ("6mo", "1d"),
+            "W1": ("2y", "1wk"),
+        }.get(tf, ("5d", "1h"))
         try:
             resp = httpx.get(
                 f"https://query1.finance.yahoo.com/v8/finance/chart/{y_sym}",
-                params={"range": "5d", "interval": "1h"},
+                params={"range": y_params[0], "interval": y_params[1]},
                 headers=_HTTP_HEADERS,
                 timeout=4.0,
             )
@@ -565,11 +791,28 @@ class MarketDataHub:
                         "ts": float(timestamps[i]),
                     }
                 )
+            if bars and tf == "H4":
+                # Aggregate H1 bars into clean 4H candles
+                agg: list[dict[str, float]] = []
+                for idx in range(0, len(bars), 4):
+                    chunk = bars[idx : idx + 4]
+                    if chunk:
+                        agg.append(
+                            {
+                                "open": chunk[0]["open"],
+                                "high": max(x["high"] for x in chunk),
+                                "low": min(x["low"] for x in chunk),
+                                "close": chunk[-1]["close"],
+                                "volume": sum(x["volume"] for x in chunk),
+                                "ts": chunk[0]["ts"],
+                            }
+                        )
+                bars = agg
             if bars:
                 bars = bars[-max(20, count) :]
                 meta = result.get("meta") or {}
                 with self._lock:
-                    self._bar_cache[sym] = (time.monotonic(), bars)
+                    self._bar_cache[(sym, tf)] = (time.monotonic(), bars)
                     q = self._quotes.get(sym)
                     if q is not None and not q.source.startswith("venue:"):
                         px = float(meta.get("regularMarketPrice") or bars[-1]["close"])
@@ -584,6 +827,8 @@ class MarketDataHub:
                             q.low_24h = min(b["low"] for b in bars[-24:])
                             q.source = "yahoo_chart"
                             q.updated_at = utc_now_iso()
+                if self.warehouse is not None:
+                    self.warehouse.write_bars(sym, tf, bars)
             return bars
         except Exception:
             return []
@@ -632,19 +877,29 @@ class MarketDataHub:
                 items = [q for q in items if q.market is market]
             return items
 
-    def get_historical_bars(self, symbol: str, *, count: int = 60) -> list[dict[str, float]]:
-        """Return OHLCV bars from connected MT5, Binance klines, Yahoo Chart API, or coherent fallback."""
+    def get_historical_bars(
+        self, symbol: str, *, count: int = 60, timeframe: str = "H1"
+    ) -> list[dict[str, float]]:
+        """Return multi-TF OHLCV bars from connected MT5, Binance, Yahoo, Parquet warehouse, or fallback."""
         sym = symbol.upper().strip()
-        if self.primary_venue is not None:
-            venue_bars = self.primary_venue.get_ohlcv_bars(sym, timeframe="H1", count=count)
-            if venue_bars:
-                return venue_bars
+        tf = timeframe.upper().strip() or "H1"
+        if tf not in ("M15", "H1", "H4", "D1", "W1"):
+            tf = "H1"
 
         now_mono = time.monotonic()
         with self._lock:
-            cached = self._bar_cache.get(sym)
-            if cached is not None and (now_mono - cached[0]) < 90.0 and len(cached[1]) >= 15:
+            cached = self._bar_cache.get((sym, tf))
+            if cached is not None and (now_mono - cached[0]) < 20.0 and len(cached[1]) >= min(15, count):
                 return cached[1][-count:]
+
+        if self.primary_venue is not None and tf in ("M15", "H1", "H4", "D1"):
+            venue_bars = self.primary_venue.get_ohlcv_bars(sym, timeframe=tf, count=max(count, 80))
+            if venue_bars:
+                with self._lock:
+                    self._bar_cache[(sym, tf)] = (now_mono, venue_bars)
+                if self.warehouse is not None:
+                    self.warehouse.write_bars(sym, tf, venue_bars)
+                return venue_bars[-count:]
 
         q = self.get_quote(sym)
         if q is None:
@@ -652,29 +907,43 @@ class MarketDataHub:
 
         if self.allow_network:
             if q.market is MarketSegment.CRYPTO:
-                live_bars = self._fetch_binance_bars(sym, count=count)
+                live_bars = self._fetch_binance_bars(sym, count=count, timeframe=tf)
                 if live_bars:
                     return live_bars[-count:]
             elif sym in _YAHOO_SYMBOL_MAP:
-                live_bars = self._fetch_yahoo_bars(sym, count=count)
+                live_bars = self._fetch_yahoo_bars(sym, count=count, timeframe=tf)
                 if live_bars:
                     return live_bars[-count:]
-        rng = random.Random(hash((sym, count)) & 0xFFFFFFFF)
+
+        # Try local Parquet warehouse before deterministic fallback (reject stale scale drift > 12% vs live quote)
+        if self.warehouse is not None:
+            stored = self.warehouse.read_bars(sym, tf, limit=count)
+            if len(stored) >= min(15, count):
+                last_c = float(stored[-1].get("close", 0.0))
+                if last_c > 0 and abs(last_c - q.price) / max(q.price, 1e-6) <= 0.12:
+                    return stored[-count:]
+
+        tf_scale = {"M15": 0.55, "H1": 1.0, "H4": 1.85, "D1": 3.2, "W1": 6.5}.get(tf, 1.0)
+        tf_sec = {"M15": 900.0, "H1": 3600.0, "H4": 14400.0, "D1": 86400.0, "W1": 604800.0}.get(tf, 3600.0)
+        rng = random.Random(hash((sym, tf, max(60, count))) & 0xFFFFFFFF)
         vol_frac = (
             0.022
             if q.market is MarketSegment.CRYPTO
             else (0.011 if q.market is MarketSegment.NSE_KENYA else 0.0045)
-        )
+        ) * tf_scale
+        n_bars = max(15, count)
         closes: list[float] = [q.price]
-        for _ in range(max(15, count) - 1):
+        for _ in range(n_bars - 1):
             prev = closes[-1]
             ret = rng.gauss(0.0, vol_frac)
             closes.append(max(0.01, prev / (1.0 + ret)))
         closes.reverse()
+        now_ts = datetime.now(UTC).timestamp()
         bars: list[dict[str, float]] = []
         prev_c = closes[0]
         for idx, c in enumerate(closes):
             wick = abs(rng.gauss(0.3, 0.2)) * vol_frac * c
+            bar_ts = now_ts - (n_bars - 1 - idx) * tf_sec
             bars.append(
                 {
                     "open": round(prev_c, q.digits),
@@ -682,11 +951,64 @@ class MarketDataHub:
                     "low": round(max(0.0001, min(prev_c, c) - wick), q.digits),
                     "close": round(c, q.digits),
                     "volume": round(max(100.0, (q.volume / 24.0) * (0.6 + rng.random() * 0.8)), 1),
-                    "ts": float(idx),
+                    "ts": round(bar_ts, 1),
                 }
             )
             prev_c = c
+        if self.warehouse is not None:
+            self.warehouse.write_bars(sym, tf, bars)
         return bars
+
+    def build_imap_heatgrid(self) -> dict[str, Any]:
+        """Build Intraday Market Map (IMAP <GO>) heat-grid tiles across all asset classes."""
+        self.sync_from_primary_venue()
+        groups: list[dict[str, Any]] = []
+        group_specs = (
+            ("FOREX", "G10 & East Africa FX", MarketSegment.FOREX),
+            ("INDICES", "Global Equity Indices", MarketSegment.INDICES),
+            ("COMMODITIES", "Metals & Energy", MarketSegment.COMMODITIES),
+            ("CRYPTO", "Digital Assets (24/7)", MarketSegment.CRYPTO),
+            ("NSE_KENYA", "NSE Kenya Blue Chips", MarketSegment.NSE_KENYA),
+            ("RATES", "Sovereign Yields & CBK", MarketSegment.RATES),
+        )
+        all_tiles: list[dict[str, Any]] = []
+        for gid, label, seg in group_specs:
+            qs = self.list_quotes(market=seg)
+            if seg is MarketSegment.NSE_KENYA:
+                qs = [q for q in qs if q.sector != "Index"][:16]
+            elif seg is MarketSegment.INDICES:
+                # De-emphasize individual US single stocks in primary heatgrids; keep macro indices only
+                qs = [q for q in qs if q.symbol not in _US_SINGLE_STOCKS]
+            tiles = [
+                {
+                    "symbol": q.symbol,
+                    "name": q.name,
+                    "market": q.market.value,
+                    "price": round(q.price, q.digits),
+                    "change_pct": round(q.change_pct, 2),
+                    "currency": q.currency,
+                    "sector": q.sector,
+                }
+                for q in sorted(qs, key=lambda x: x.change_pct, reverse=True)
+            ]
+            all_tiles.extend(tiles)
+            avg_chg = (sum(float(t["change_pct"]) for t in tiles) / len(tiles)) if tiles else 0.0
+            groups.append(
+                {
+                    "id": gid,
+                    "label": label,
+                    "avg_change_pct": round(avg_chg, 2),
+                    "tiles": tiles,
+                }
+            )
+        ranked = sorted(all_tiles, key=lambda t: float(t["change_pct"]), reverse=True)
+        return {
+            "clocks": world_market_clocks(),
+            "groups": groups,
+            "top_gainers": ranked[:5],
+            "top_losers": ranked[-5:][::-1],
+            "updated_at": utc_now_iso(),
+        }
 
     def build_fxc_matrix(self) -> dict[str, Any]:
         """Build 8x8 Bloomberg FXC Cross-Rate Matrix (USD, EUR, GBP, JPY, CAD, AUD, CHF, KES)."""
@@ -721,37 +1043,58 @@ class MarketDataHub:
         nse_all = self.list_quotes(market=MarketSegment.NSE_KENYA)
         nse_indices = [q for q in nse_all if q.sector == "Index"]
         nse_stocks = [q for q in nse_all if q.sector != "Index"]
-        indices = self.list_quotes(market=MarketSegment.INDICES)
+        indices = [
+            q for q in self.list_quotes(market=MarketSegment.INDICES)
+            if q.symbol not in _US_SINGLE_STOCKS
+        ]
         commodities = self.list_quotes(market=MarketSegment.COMMODITIES)
         rates = self.list_quotes(market=MarketSegment.RATES)
 
-        def _top_movers(qs: list[MarketQuote], n: int = 3) -> dict[str, list[dict[str, Any]]]:
+        def _top_movers(qs: list[MarketQuote], n: int = 5) -> dict[str, list[dict[str, Any]]]:
             ordered = sorted(qs, key=lambda x: x.change_pct, reverse=True)
+            most_act = sorted(qs, key=lambda x: x.volume, reverse=True)
             return {
                 "gainers": [x.to_dict() for x in ordered[:n]],
                 "losers": [x.to_dict() for x in ordered[-n:][::-1]],
+                "most_active": [x.to_dict() for x in most_act[:n]],
             }
+
+        nse_adv = sum(1 for q in nse_stocks if q.change > 1e-6)
+        nse_dec = sum(1 for q in nse_stocks if q.change < -1e-6)
+        nse_unch = max(0, len(nse_stocks) - nse_adv - nse_dec)
 
         return {
             "forex": {
                 "count": len(fx),
                 "quotes": [q.to_dict() for q in fx],
-                "movers": _top_movers(fx, 3),
+                "movers": _top_movers(fx, 4),
                 "fxc_matrix": self.build_fxc_matrix(),
             },
             "crypto": {
                 "count": len(crypto),
                 "global": dict(self._crypto_global),
                 "quotes": [q.to_dict() for q in crypto],
-                "movers": _top_movers(crypto, 3),
+                "movers": _top_movers(crypto, 4),
             },
             "nse_kenya": {
                 "session": kenya_nse_session_status(),
                 "cbk_macro": dict(self._cbk_macro),
+                "nasi_ytd": self._nse_meta.get("nasi_ytd", ""),
+                "total_mcap_kes": self._nse_meta.get("total_mcap_kes", ""),
+                "source": self._nse_meta.get("source", "nse_baseline"),
+                "breadth": {
+                    "total": len(nse_stocks),
+                    "advancers": nse_adv,
+                    "decliners": nse_dec,
+                    "unchanged": nse_unch,
+                    "total_volume": round(sum(q.volume for q in nse_stocks), 0),
+                },
+                "corporate_actions": list(self._nse_meta.get("corporate_actions", []))
+                or self.kenya_scraper.scrape_corporate_actions(force=False),
                 "indices": [q.to_dict() for q in nse_indices],
                 "stocks_count": len(nse_stocks),
-                "stocks": [q.to_dict() for q in nse_stocks],
-                "movers": _top_movers(nse_stocks, 3),
+                "stocks": [q.to_dict() for q in sorted(nse_stocks, key=lambda x: x.volume, reverse=True)],
+                "movers": _top_movers(nse_stocks, 6),
                 "sectors": sorted({q.sector for q in nse_stocks if q.sector}),
             },
             "global_indices": [q.to_dict() for q in indices],

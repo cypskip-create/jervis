@@ -367,61 +367,34 @@ def test_live_bridge_legacy_mirroring_and_deep_terminal_api(tmp_path: Path) -> N
             css = client.get("/static/styles.css").text
             assert "--bg: #0f1012" in css
             assert "--bg-sidebar: #121316" in css
+            js = client.get("/static/app.js").text
+            assert "renderStructuredCommandOutput" in js
+            assert "renderTearsheetSvg" in js
+            assert "JSON.stringify(res.payload" not in js
     finally:
         sup.stop()
 
 
-def test_legacy_dashboard_db_readonly_migration(tmp_path: Path) -> None:
-    import sqlite3
+def test_supervisor_request_shutdown_wakes_sse_subscribers(tmp_path: Path) -> None:
+    import asyncio
 
-    from jervis_os.storage.audit_store import AuditStore
-    from jervis_os.storage.legacy_migrator import migrate_legacy_dashboard_db
-
-    legacy_db = tmp_path / "jervis_dashboard.db"
-    conn = sqlite3.connect(legacy_db)
-    conn.executescript(
-        """
-        CREATE TABLE closed_trades (
-            position_id INTEGER PRIMARY KEY, bot TEXT, magic INTEGER, symbol TEXT,
-            canonical_symbol TEXT, direction TEXT, volume REAL, open_time TEXT, close_time TEXT,
-            duration_minutes REAL, entry_price REAL, exit_price REAL, sl REAL, tp REAL,
-            gross_profit REAL, commission REAL, swap REAL, fee REAL, net_profit REAL,
-            outcome TEXT, partial_closes INTEGER, r_multiple REAL, comment TEXT, digits INTEGER
-        );
-        CREATE TABLE trade_journal (
-            position_id INTEGER PRIMARY KEY, grade TEXT, setup_tag TEXT, emotion_tag TEXT,
-            session_tag TEXT, notes TEXT, lessons TEXT, reviewed INTEGER, updated_at TEXT
-        );
-        CREATE TABLE period_journal (
-            period_type TEXT, period_key TEXT, mood TEXT, plan_followed INTEGER, notes TEXT, updated_at TEXT
-        );
-        INSERT INTO closed_trades VALUES (
-            5001, 'forex', 26092902, 'XAUUSDz', 'XAUUSD', 'BUY', 0.25,
-            '2026-11-30T10:00:00Z', '2026-11-30T11:30:00Z', 90.0,
-            2640.0, 2655.0, 2630.0, 2660.0, 375.0, -4.0, 0.0, 0.0, 371.0,
-            'WIN', 0, 1.5, 'Jervis engulfing', 2
-        );
-        INSERT INTO trade_journal VALUES (
-            5001, 'A+', 'BOS Pullback', 'Disciplined', 'London Open',
-            'Clean liquidity sweep entry', 'Hold to full TP', 1, '2026-11-30T12:00:00Z'
-        );
-        INSERT INTO period_journal VALUES (
-            'daily', '2026-11-30', 'Confident', 1, 'Followed rules all day', '2026-11-30T21:00:00Z'
-        );
-        """
+    cfg = SystemConfig(
+        data_dir=tmp_path / "shutdown_data",
+        venue_mode=VenueMode.SANDBOX,
+        bridge_mode=BridgeIsolationMode.ISOLATED_SANDBOX,
     )
-    conn.commit()
-    conn.close()
+    sup = JervisSupervisor(cfg)
+    try:
+        async def _verify() -> None:
+            loop = asyncio.get_running_loop()
+            q = sup.subscribe(loop)
+            assert sup.is_stopping is False
+            sup.request_shutdown()
+            assert sup.is_stopping is True
+            item = await asyncio.wait_for(q.get(), timeout=1.0)
+            assert item is None
+            sup.unsubscribe(loop, q)
 
-    store = AuditStore(tmp_path / "new.db")
-    stats = migrate_legacy_dashboard_db(
-        store, default_instrument_registry(), legacy_db_path=legacy_db
-    )
-    assert stats["trades_migrated"] == 1
-    assert stats["trade_journals_migrated"] == 1
-    assert stats["period_journals_migrated"] == 1
-    loaded = store.list_closed_trades(limit=50)
-    assert len(loaded) == 1
-    assert loaded[0]["bot_id"] == "forex_core"
-    assert loaded[0]["confidence_grade"] == "A+"
-    assert loaded[0]["notes"] == "Clean liquidity sweep entry"
+        asyncio.run(_verify())
+    finally:
+        sup.stop()

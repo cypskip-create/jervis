@@ -24,6 +24,7 @@ from ..domain.models import (
     ScannerDecision,
     utc_now_iso,
 )
+from .sqlite_safe import connect_sqlite
 
 
 class AuditStore:
@@ -38,11 +39,7 @@ class AuditStore:
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         with self._lock:
-            conn = sqlite3.connect(self.db_path, timeout=10.0)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA journal_mode=WAL;")
-            conn.execute("PRAGMA synchronous=NORMAL;")
-            conn.execute("PRAGMA busy_timeout=5000;")
+            conn = connect_sqlite(self.db_path, timeout=15.0)
             try:
                 with conn:
                     yield conn
@@ -887,6 +884,35 @@ class AuditStore:
         return [dict(json.loads(str(r["payload_json"]))) for r in rows]
 
     # ------------------------------------------------------------------ Closed Trades & Journaling
+    def count_closed_trades(self, *, include_shadow: bool = False) -> int:
+        query = "SELECT COUNT(*) AS cnt FROM closed_trades"
+        if not include_shadow:
+            query += " WHERE is_shadow = 0"
+        with self._connect() as conn:
+            row = conn.execute(query).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    def clear_venue_closed_trades(self, venue: str) -> int:
+        """Remove closed trades belonging to a specific venue (e.g. when MT5 account login switches)."""
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM closed_trades WHERE venue = ?", (venue,))
+            return int(cur.rowcount)
+
+    def purge_empty_auto_period_journals(self) -> int:
+        """Remove auto-generated daily period journal rows that have zero matching closed trades."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                DELETE FROM period_journal
+                WHERE period_type = 'daily'
+                  AND auto_generated = 1
+                  AND period_key NOT IN (
+                      SELECT DISTINCT substr(close_time, 1, 10) FROM closed_trades WHERE is_shadow = 0
+                  )
+                """
+            )
+            return int(cur.rowcount)
+
     def save_closed_trade(self, trade: ClosedTrade) -> None:
         with self._connect() as conn:
             conn.execute(

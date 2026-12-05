@@ -11,18 +11,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from ..accounts.manager import AccountProfile, AccountType, PropDrawdownType, PropFirmRules
-from ..domain.models import AssetClass, Direction, OrderIntent
+from ..domain.models import AlertSeverity, AssetClass, Direction, OrderIntent
 from ..engine.supervisor import JervisSupervisor
 from ..intelligence.drift import TradeOutcome
 from ..ops.news_hub import NewsEvent
 from ..ops.telegram_gateway import TelegramCommandGateway
+from ..terminal.market_hub import compute_chart_studies, world_market_clocks
 from ..terminal.models import MarketSegment, PortfolioHolding, TerminalAlert
+from ..terminal.quant_stack import price_bond_yas, price_option_ovme
 from .analytics import (
     build_calendar_month,
     compute_observatory_analytics,
@@ -245,6 +248,107 @@ class ContagionShockPayload(BaseModel):
     magnitude: float = Field(default=1.0, gt=0.05, le=5.0)
 
 
+class BqlQueryPayload(BaseModel):
+    query: str = Field(default="", max_length=500)
+
+
+class BacktestRunPayload(BaseModel):
+    symbol: str = Field(default="EURUSD", min_length=2, max_length=24)
+    strategy: str = Field(default="DONCHIAN_BREAKOUT", pattern="^(DONCHIAN_BREAKOUT|EMA_CROSS|RSI_MEAN_REVERSION)$")
+    timeframe: str = Field(default="H1", pattern="^(M15|H1|H4|D1|W1)$")
+    lookback: int = Field(default=20, ge=6, le=60)
+    stop_atr_mult: float = Field(default=1.8, ge=0.5, le=5.0)
+    tp_r_mult: float = Field(default=2.5, ge=0.5, le=8.0)
+    risk_pct: float = Field(default=1.0, gt=0.05, le=5.0)
+
+
+class RmsNotePayload(BaseModel):
+    note_id: str | None = None
+    ticker: str = Field(default="MACRO", min_length=1, max_length=24)
+    title: str = Field(..., min_length=2, max_length=160)
+    thesis: str = Field(..., min_length=2, max_length=4000)
+    stance: str = Field(default="WATCH", pattern="^(BULLISH|BEARISH|NEUTRAL|WATCH)$")
+    conviction: str = Field(default="MEDIUM", pattern="^(HIGH|MEDIUM|LOW)$")
+    target_price: float | None = Field(default=None, gt=0.0)
+    invalidation_price: float | None = Field(default=None, gt=0.0)
+    horizon: str = Field(default="SWING", max_length=32)
+    tags: list[str] = Field(default_factory=list)
+    author: str = Field(default="Desk", max_length=64)
+
+
+class AskBQueryPayload(BaseModel):
+    question: str = Field(default="", max_length=600)
+    workflow_id: str | None = Field(default=None, max_length=64)
+    use_llm: bool = False
+
+
+class AskBFavoritePayload(BaseModel):
+    prompt: str = Field(..., min_length=2, max_length=300)
+
+
+class ChartAnnotationPayload(BaseModel):
+    symbol: str = Field(..., min_length=2, max_length=24)
+    timeframe: str = Field(default="H1", pattern="^(M15|H1|H4|D1|W1)$")
+    kind: str = Field(default="HLINE", pattern="^(HLINE|TRENDLINE|FIB|NOTE|MEASURE)$")
+    p1_price: float = Field(..., gt=0.0)
+    p1_idx: int = Field(default=0, ge=0, le=500)
+    p2_price: float | None = Field(default=None, gt=0.0)
+    p2_idx: int | None = Field(default=None, ge=0, le=500)
+    label: str = Field(default="", max_length=120)
+    color: str = Field(default="#ff9900", max_length=24)
+
+
+class ChartTemplatePayload(BaseModel):
+    template_id: str = Field(..., min_length=2, max_length=16)
+    name: str = Field(..., min_length=2, max_length=64)
+    cstyle: str = Field(default="candles", pattern="^(candles|ohlc|line)$")
+    subpanel: str = Field(default="volume", pattern="^(volume|rsi|macd|ret)$")
+    studies: dict[str, bool] = Field(default_factory=dict)
+
+
+class MlForecastPayload(BaseModel):
+    symbol: str = Field(default="EURUSD", min_length=2, max_length=24)
+    timeframe: str = Field(default="H1", pattern="^(M15|H1|H4|D1|W1)$")
+
+
+class PortfolioOptPayload(BaseModel):
+    symbols: list[str] | None = None
+    objective: str = Field(default="MIN_CVAR", pattern="^(MAX_SHARPE|MIN_CVAR|BLACK_LITTERMAN)$")
+    max_weight_pct: float = Field(default=35.0, ge=10.0, le=100.0)
+
+
+class OvmeOptionPayload(BaseModel):
+    spot: float = Field(..., gt=0.0)
+    strike: float = Field(..., gt=0.0)
+    days_to_expiry: float = Field(default=30.0, gt=0.0, le=3650.0)
+    vol_pct: float = Field(default=18.0, gt=0.5, le=400.0)
+    rate_pct: float = Field(default=4.50, ge=-5.0, le=40.0)
+    dividend_yield_pct: float = Field(default=0.0, ge=0.0, le=30.0)
+    option_type: str = Field(default="CALL", pattern="^(CALL|PUT)$")
+    market_price: float | None = Field(default=None, gt=0.0)
+
+
+class YasBondPayload(BaseModel):
+    mode: str = Field(default="KENYA_TBILL", pattern="^(KENYA_TBILL|COUPON_BOND)$")
+    face_value: float = Field(default=500_000.0, gt=0.0)
+    yield_pct: float = Field(default=8.75, gt=0.01, le=50.0)
+    coupon_pct: float = Field(default=12.50, ge=0.0, le=40.0)
+    years_to_maturity: float = Field(default=5.0, gt=0.1, le=50.0)
+    tbill_tenor_days: int = Field(default=91, ge=30, le=365)
+    withholding_tax_pct: float = Field(default=15.0, ge=0.0, le=50.0)
+
+
+class EmsxOrderPayload(BaseModel):
+    symbol: str = Field(..., min_length=2, max_length=24)
+    direction: str = Field(..., pattern="^(BUY|SELL)$")
+    requested_risk_pct: float = Field(default=0.50, gt=0.05, le=5.0)
+    stop_loss: float | None = Field(default=None, gt=0.0)
+    take_profit: float | None = Field(default=None, gt=0.0)
+    use_garch_sizing: bool = True
+    bot_id: str = Field(default="forex_core", max_length=64)
+    reason: str = Field(default="EMSX Desk Ticket", max_length=200)
+
+
 def create_app(
     supervisor: JervisSupervisor,
     *,
@@ -252,6 +356,25 @@ def create_app(
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # Silence harmless Windows ProactorEventLoop WinError 10054 browser disconnect noise
+        try:
+            loop = asyncio.get_running_loop()
+            prev_handler = loop.get_exception_handler()
+
+            def _quiet_win_reset(
+                ev_loop: asyncio.AbstractEventLoop, context: dict[str, Any]
+            ) -> None:
+                exc = context.get("exception")
+                if isinstance(exc, (ConnectionResetError, BrokenPipeError)):
+                    return
+                if prev_handler is not None:
+                    prev_handler(ev_loop, context)
+                else:
+                    ev_loop.default_exception_handler(context)
+
+            loop.set_exception_handler(_quiet_win_reset)
+        except Exception:
+            pass
         if start_background_loop:
             supervisor.start_background_loop()
         try:
@@ -264,6 +387,7 @@ def create_app(
         version="1.0.0",
         lifespan=lifespan,
     )
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
@@ -288,20 +412,33 @@ def create_app(
         return supervisor.get_dashboard_state()
 
     @app.get("/api/stream")
-    async def api_stream() -> StreamingResponse:
+    async def api_stream(request: Request) -> StreamingResponse:
         loop = asyncio.get_running_loop()
         queue = supervisor.subscribe(loop)
 
         async def event_generator() -> AsyncIterator[str]:
             try:
+                if supervisor.is_stopping:
+                    return
                 initial = supervisor.get_dashboard_state()
                 yield f"event: state\ndata: {json.dumps(initial)}\n\n"
-                while True:
+                idle_ticks = 0
+                while not supervisor.is_stopping:
+                    if await request.is_disconnected():
+                        break
                     try:
-                        payload = await asyncio.wait_for(queue.get(), timeout=15.0)
+                        payload = await asyncio.wait_for(queue.get(), timeout=1.0)
+                        if payload is None:
+                            break
+                        idle_ticks = 0
                         yield f"event: state\ndata: {json.dumps(payload)}\n\n"
                     except TimeoutError:
-                        yield ": keepalive\n\n"
+                        idle_ticks += 1
+                        if idle_ticks >= 15:
+                            idle_ticks = 0
+                            yield ": keepalive\n\n"
+            except asyncio.CancelledError:
+                return
             finally:
                 supervisor.unsubscribe(loop, queue)
 
@@ -859,13 +996,410 @@ def create_app(
     @app.get("/api/terminal/chart/{symbol}")
     def api_terminal_chart(
         symbol: str,
-        count: int = Query(default=60, ge=15, le=120),
+        count: int = Query(default=60, ge=15, le=200),
+        timeframe: str = Query(default="H1"),
+        include_studies: bool = Query(default=True),
     ) -> dict[str, Any]:
         q = supervisor.market_hub.get_quote(symbol)
         if q is None:
             raise HTTPException(status_code=404, detail=f"Unknown symbol '{symbol}'")
-        bars = supervisor.market_hub.get_historical_bars(q.symbol, count=count)
-        return {"ok": True, "symbol": q.symbol, "quote": q.to_dict(), "bars": bars}
+        tf = timeframe.upper().strip()
+        if tf not in ("M15", "H1", "H4", "D1", "W1"):
+            tf = "H1"
+        bars = supervisor.market_hub.get_historical_bars(q.symbol, count=count, timeframe=tf)
+        open_pos = [
+            p.to_dict()
+            for p in supervisor._all_open_positions()
+            if p.canonical_symbol == q.symbol
+        ]
+        return {
+            "ok": True,
+            "symbol": q.symbol,
+            "timeframe": tf,
+            "quote": q.to_dict(),
+            "bars": bars,
+            "studies": compute_chart_studies(bars, digits=q.digits) if include_studies else {},
+            "open_positions": open_pos,
+        }
+
+    @app.get("/api/terminal/compare")
+    def api_terminal_compare(
+        symbols: str = Query(default="EURUSD,XAUUSD,NAS100,BTCUSDT"),
+        timeframe: str = Query(default="H1"),
+        count: int = Query(default=60, ge=15, le=180),
+    ) -> dict[str, Any]:
+        sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+        return {
+            "ok": True,
+            "compare": supervisor.terminal.compare_securities(
+                sym_list, timeframe=timeframe, count=count
+            ),
+        }
+
+    @app.get("/api/terminal/nse/live")
+    def api_terminal_nse_live() -> dict[str, Any]:
+        ov = supervisor.market_hub.market_overview_snapshot()
+        return {
+            "ok": True,
+            "nse": ov["nse_kenya"],
+            "usdkes": ov["usdkes"],
+            "movers": supervisor.terminal.build_market_movers(scope="NSE", tab="gainers", limit=20),
+            "news": supervisor.news_wire.query(category="NSE_KENYA", limit=20),
+            "updated_at": ov["updated_at"],
+        }
+
+    @app.get("/api/terminal/nse/stock/{symbol}")
+    def api_terminal_nse_stock(symbol: str) -> dict[str, Any]:
+        sym = symbol.upper().strip()
+        fund = supervisor.quant_stack.fetch_sec_fundamentals(sym)
+        news = supervisor.news_wire.query(ticker=sym, limit=8)
+        if not news:
+            news = supervisor.news_wire.query(category="NSE_KENYA", limit=6)
+        return {
+            "ok": True,
+            "symbol": sym,
+            "fundamentals": fund,
+            "news": news,
+        }
+
+    @app.get("/api/terminal/predictions")
+    def api_terminal_predictions(force: bool = Query(default=False)) -> dict[str, Any]:
+        return {"ok": True, "predictions": supervisor.terminal.predictions.fetch_markets(force=force)}
+
+    @app.get("/api/terminal/movers")
+    def api_terminal_movers(
+        scope: str = Query(default="NSE"),
+        tab: str = Query(default="gainers"),
+        limit: int = Query(default=18, ge=1, le=40),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "movers": supervisor.terminal.build_market_movers(scope=scope, tab=tab, limit=limit),
+        }
+
+    @app.get("/api/terminal/clocks")
+    def api_terminal_clocks() -> dict[str, Any]:
+        return {"ok": True, "clocks": world_market_clocks()}
+
+    @app.get("/api/terminal/imap")
+    def api_terminal_imap() -> dict[str, Any]:
+        return {"ok": True, "imap": supervisor.market_hub.build_imap_heatgrid()}
+
+    @app.get("/api/terminal/trending-news")
+    def api_terminal_trending_news() -> dict[str, Any]:
+        return {"ok": True, "trending": supervisor.news_wire.trending_analytics()}
+
+    @app.get("/api/terminal/warehouse")
+    def api_terminal_warehouse(timeframe: str = Query(default="H1")) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "status": supervisor.warehouse.status(),
+            "universe": supervisor.warehouse.query_universe_stats(timeframe=timeframe),
+        }
+
+    @app.get("/api/terminal/bquant/garch")
+    def api_terminal_bquant_garch(
+        symbols: str = Query(default=""),
+        timeframe: str = Query(default="H1"),
+    ) -> dict[str, Any]:
+        sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()] or None
+        return {
+            "ok": True,
+            "garch": supervisor.bquant.compute_garch_board(sym_list, timeframe=timeframe),
+        }
+
+    @app.get("/api/terminal/bquant/mac3")
+    def api_terminal_bquant_mac3(
+        symbols: str = Query(default=""),
+        timeframe: str = Query(default="H1"),
+        shrinkage: float = Query(default=0.25, ge=0.05, le=0.75),
+    ) -> dict[str, Any]:
+        sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()] or None
+        return {
+            "ok": True,
+            "mac3": supervisor.bquant.compute_mac3_factor_risk(
+                sym_list, timeframe=timeframe, shrinkage=shrinkage
+            ),
+        }
+
+    @app.get("/api/terminal/bquant/presets")
+    def api_terminal_bquant_presets() -> dict[str, Any]:
+        return {"ok": True, "presets": supervisor.bquant.list_bql_presets()}
+
+    @app.post("/api/terminal/bquant/bql")
+    def api_terminal_bquant_bql(body: BqlQueryPayload) -> dict[str, Any]:
+        return {"ok": True, "result": supervisor.bquant.execute_bql(body.query)}
+
+    @app.post("/api/terminal/bquant/backtest")
+    def api_terminal_bquant_backtest(body: BacktestRunPayload) -> dict[str, Any]:
+        try:
+            res = supervisor.bquant.run_backtest(
+                symbol=body.symbol,
+                strategy=body.strategy,
+                timeframe=body.timeframe,
+                lookback=body.lookback,
+                stop_atr_mult=body.stop_atr_mult,
+                tp_r_mult=body.tp_r_mult,
+                risk_pct=body.risk_pct,
+            )
+            supervisor.quant_stack.ledger.log_run(
+                kind="BACKTEST",
+                symbol=body.symbol,
+                label=f"{body.strategy} ({body.timeframe}, lb={body.lookback})",
+                params=res["params"],
+                metrics=res["metrics"],
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "backtest": res}
+
+    @app.get("/api/terminal/bi")
+    def api_terminal_bi(category: str = Query(default="ALL")) -> dict[str, Any]:
+        return {"ok": True, "bi": supervisor.bi_engine.bi_dashboard(category=category)}
+
+    @app.get("/api/terminal/economics")
+    def api_terminal_economics() -> dict[str, Any]:
+        return {"ok": True, "economics": supervisor.bi_engine.compute_economics_and_curves()}
+
+    @app.get("/api/terminal/indices")
+    def api_terminal_indices() -> dict[str, Any]:
+        return {"ok": True, "indices": supervisor.bi_engine.compute_thematic_indices()}
+
+    @app.get("/api/terminal/rms/notes")
+    def api_terminal_rms_list(
+        ticker: str = Query(default=""),
+        stance: str = Query(default=""),
+        search: str = Query(default=""),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        notes = supervisor.rms.list_notes(ticker=ticker, stance=stance, search=search, limit=limit)
+        return {"ok": True, "count": len(notes), "notes": notes}
+
+    @app.post("/api/terminal/rms/notes")
+    def api_terminal_rms_upsert(body: RmsNotePayload) -> dict[str, Any]:
+        saved = supervisor.rms.upsert_note(
+            note_id=body.note_id,
+            ticker=body.ticker,
+            title=body.title,
+            thesis=body.thesis,
+            stance=body.stance,
+            conviction=body.conviction,
+            target_price=body.target_price,
+            invalidation_price=body.invalidation_price,
+            horizon=body.horizon,
+            tags=body.tags,
+            author=body.author,
+        )
+        return {"ok": True, "note": saved}
+
+    @app.delete("/api/terminal/rms/notes/{note_id}")
+    def api_terminal_rms_delete(note_id: str) -> dict[str, Any]:
+        ok = supervisor.rms.delete_note(note_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"Research note '{note_id}' not found")
+        return {"ok": True, "deleted": note_id}
+
+    @app.get("/api/terminal/askb")
+    def api_terminal_askb_meta() -> dict[str, Any]:
+        return {"ok": True, **supervisor.askb.metadata()}
+
+    @app.post("/api/terminal/askb/query")
+    def api_terminal_askb_query(body: AskBQueryPayload) -> dict[str, Any]:
+        ans = supervisor.askb.ask(body.question, workflow_id=body.workflow_id, use_llm=body.use_llm)
+        return {"ok": True, "answer": ans, "history": supervisor.askb.metadata()["history"]}
+
+    @app.post("/api/terminal/askb/favorite")
+    def api_terminal_askb_favorite(body: AskBFavoritePayload) -> dict[str, Any]:
+        favs = supervisor.askb.toggle_favorite(body.prompt)
+        return {"ok": True, "favorites": favs}
+
+    # ------------------------------------------------------------------ Stage 4: Chart Annotations, Templates & MAPS
+    @app.get("/api/terminal/quote/{symbol}")
+    def api_terminal_live_quote(symbol: str) -> dict[str, Any]:
+        q = supervisor.market_hub.get_quote(symbol)
+        if q is None:
+            raise HTTPException(status_code=404, detail=f"Unknown symbol '{symbol}'")
+        return {"ok": True, "quote": q.to_dict()}
+
+    @app.get("/api/terminal/charts/annotations")
+    def api_chart_annotations_list(
+        symbol: str = Query(default="EURUSD"),
+        timeframe: str = Query(default=""),
+    ) -> dict[str, Any]:
+        items = supervisor.chart_studio.list_annotations(symbol, timeframe=timeframe)
+        return {"ok": True, "count": len(items), "annotations": items}
+
+    @app.post("/api/terminal/charts/annotations")
+    def api_chart_annotations_add(body: ChartAnnotationPayload) -> dict[str, Any]:
+        try:
+            saved = supervisor.chart_studio.add_annotation(
+                symbol=body.symbol,
+                timeframe=body.timeframe,
+                kind=body.kind,
+                p1_price=body.p1_price,
+                p1_idx=body.p1_idx,
+                p2_price=body.p2_price,
+                p2_idx=body.p2_idx,
+                label=body.label,
+                color=body.color,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "annotation": saved}
+
+    @app.delete("/api/terminal/charts/annotations/symbol/{symbol}")
+    def api_chart_annotations_clear(symbol: str) -> dict[str, Any]:
+        removed = supervisor.chart_studio.clear_annotations(symbol)
+        return {"ok": True, "symbol": symbol.upper(), "removed": removed}
+
+    @app.delete("/api/terminal/charts/annotations/{annotation_id}")
+    def api_chart_annotations_delete(annotation_id: str) -> dict[str, Any]:
+        ok = supervisor.chart_studio.delete_annotation(annotation_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"Annotation '{annotation_id}' not found")
+        return {"ok": True, "deleted": annotation_id}
+
+    @app.get("/api/terminal/charts/templates")
+    def api_chart_templates_list() -> dict[str, Any]:
+        return {"ok": True, "templates": supervisor.chart_studio.list_templates()}
+
+    @app.put("/api/terminal/charts/templates")
+    def api_chart_templates_upsert(body: ChartTemplatePayload) -> dict[str, Any]:
+        saved = supervisor.chart_studio.upsert_template(
+            template_id=body.template_id,
+            name=body.name,
+            cstyle=body.cstyle,
+            subpanel=body.subpanel,
+            studies=body.studies,
+        )
+        return {"ok": True, "template": saved, "templates": supervisor.chart_studio.list_templates()}
+
+    @app.get("/api/terminal/maps")
+    def api_terminal_maps() -> dict[str, Any]:
+        return {"ok": True, "maps": supervisor.chart_studio.build_global_maps()}
+
+    # ------------------------------------------------------------------ Stage 5: Full Quant Stack (FA/EDGAR, Depth, ML, OPT, OVME, YAS, Ledger, Daybreak Push)
+    @app.get("/api/terminal/fundamentals/{symbol}")
+    def api_terminal_fundamentals(symbol: str) -> dict[str, Any]:
+        return {"ok": True, "fundamentals": supervisor.quant_stack.fetch_sec_fundamentals(symbol)}
+
+    @app.get("/api/terminal/crypto/microstructure/{symbol}")
+    def api_terminal_crypto_micro(symbol: str) -> dict[str, Any]:
+        return {"ok": True, "microstructure": supervisor.quant_stack.fetch_crypto_microstructure(symbol)}
+
+    @app.post("/api/terminal/quant/ml-forecast")
+    def api_terminal_ml_forecast(body: MlForecastPayload) -> dict[str, Any]:
+        try:
+            res = supervisor.quant_stack.run_ml_forecast(symbol=body.symbol, timeframe=body.timeframe)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "forecast": res}
+
+    @app.post("/api/terminal/quant/optimize")
+    def api_terminal_optimize(body: PortfolioOptPayload) -> dict[str, Any]:
+        try:
+            res = supervisor.quant_stack.optimize_portfolio(
+                symbols=body.symbols,
+                objective=body.objective,
+                max_weight_pct=body.max_weight_pct,
+                rms_notes=supervisor.rms.list_notes(limit=30),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "optimization": res}
+
+    @app.post("/api/terminal/quant/ovme")
+    def api_terminal_ovme(body: OvmeOptionPayload) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "pricing": price_option_ovme(
+                spot=body.spot,
+                strike=body.strike,
+                days_to_expiry=body.days_to_expiry,
+                vol_pct=body.vol_pct,
+                rate_pct=body.rate_pct,
+                dividend_yield_pct=body.dividend_yield_pct,
+                option_type=body.option_type,
+                market_price=body.market_price,
+            ),
+        }
+
+    @app.post("/api/terminal/quant/yas")
+    def api_terminal_yas(body: YasBondPayload) -> dict[str, Any]:
+        us10 = supervisor.market_hub.get_quote("US10Y")
+        return {
+            "ok": True,
+            "pricing": price_bond_yas(
+                mode=body.mode,
+                face_value=body.face_value,
+                yield_pct=body.yield_pct,
+                coupon_pct=body.coupon_pct,
+                years_to_maturity=body.years_to_maturity,
+                tbill_tenor_days=body.tbill_tenor_days,
+                withholding_tax_pct=body.withholding_tax_pct,
+                benchmark_yield_pct=us10.price if us10 else 4.24,
+            ),
+        }
+
+    @app.get("/api/terminal/quant/experiments")
+    def api_terminal_experiments(
+        kind: str = Query(default="ALL"),
+        limit: int = Query(default=30, ge=1, le=100),
+    ) -> dict[str, Any]:
+        runs = supervisor.quant_stack.ledger.list_runs(kind=kind, limit=limit)
+        return {"ok": True, "count": len(runs), "experiments": runs}
+
+    @app.post("/api/terminal/ops/daybreak-push")
+    def api_terminal_daybreak_push() -> dict[str, Any]:
+        brief = supervisor.askb.ask("", workflow_id="morning_daybreak")
+        summary_lines = [b for s in brief["sections"][:2] for b in s.get("bullets", [])[:3]]
+        msg = " | ".join(summary_lines)[:800]
+        recs = supervisor.notifier.dispatch(
+            alert_key=f"daybreak_briefing:{uuid.uuid4().hex[:6]}",
+            title="Jervis Morning Daybreak Briefing",
+            message=msg,
+            severity=AlertSeverity.INFO,
+        )
+        return {
+            "ok": True,
+            "briefing": brief,
+            "notifications": [r.to_dict() for r in recs],
+        }
+
+    # ------------------------------------------------------------------ Stage 6: EMSX Chart-to-Order Execution Ticket
+    @app.post("/api/terminal/emsx/preview")
+    def api_terminal_emsx_preview(body: EmsxOrderPayload) -> dict[str, Any]:
+        try:
+            res = supervisor.emsx.preview_order(
+                symbol=body.symbol,
+                direction=body.direction,
+                requested_risk_pct=body.requested_risk_pct,
+                stop_loss=body.stop_loss,
+                take_profit=body.take_profit,
+                use_garch_sizing=body.use_garch_sizing,
+                bot_id=body.bot_id,
+                reason=body.reason,
+            )
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, **res}
+
+    @app.post("/api/terminal/emsx/submit")
+    def api_terminal_emsx_submit(body: EmsxOrderPayload) -> dict[str, Any]:
+        try:
+            res = supervisor.emsx.submit_order(
+                symbol=body.symbol,
+                direction=body.direction,
+                requested_risk_pct=body.requested_risk_pct,
+                stop_loss=body.stop_loss,
+                take_profit=body.take_profit,
+                use_garch_sizing=body.use_garch_sizing,
+                bot_id=body.bot_id,
+                reason=body.reason,
+            )
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {**res, "state": supervisor.get_dashboard_state()}
 
     @app.get("/api/terminal/security/{symbol}")
     def api_terminal_security(symbol: str) -> dict[str, Any]:
@@ -1004,6 +1538,36 @@ def create_app(
         except (ValueError, KeyError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "contagion": res}
+
+    @app.get("/api/terminal/gloom/security/{symbol}")
+    def api_terminal_gloom_security(
+        symbol: str,
+        period: str = Query(default="annual"),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "research": supervisor.gloom.build_security_research(symbol, period=period),
+        }
+
+    @app.get("/api/terminal/gloom/indices")
+    def api_terminal_gloom_indices() -> dict[str, Any]:
+        return {"ok": True, **supervisor.gloom.build_world_indices_board()}
+
+    @app.get("/api/terminal/gloom/sectors")
+    def api_terminal_gloom_sectors() -> dict[str, Any]:
+        return {"ok": True, **supervisor.gloom.build_sector_theme_board()}
+
+    @app.get("/api/terminal/gloom/macro-desk")
+    def api_terminal_gloom_macro_desk() -> dict[str, Any]:
+        return {"ok": True, **supervisor.gloom.build_macro_desk_extras()}
+
+    @app.get("/api/terminal/gloom/fixed-income")
+    def api_terminal_gloom_fixed_income() -> dict[str, Any]:
+        return {"ok": True, **supervisor.gloom.build_fixed_income_and_commodities()}
+
+    @app.get("/api/terminal/gloom/directory")
+    def api_terminal_gloom_directory() -> dict[str, Any]:
+        return {"ok": True, "functions": supervisor.gloom.list_function_directory()}
 
     @app.get("/api/terminal/watchlists")
     def api_terminal_watchlists_get() -> dict[str, Any]:

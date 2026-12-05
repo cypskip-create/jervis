@@ -24,8 +24,15 @@
     marketCharts: {
       fx: { sym: "EURUSD", data: null },
       crypto: { sym: "BTCUSDT", data: null },
-      stock: { sym: "NAS100", data: null },
+      stock: { sym: "SCOM", data: null },
     },
+    moversScope: "NSE",
+    moversTab: "gainers",
+    moversData: null,
+    polySelectedId: null,
+    lastTapePrices: {},
+    lastClosedTradesCount: null,
+    lastFeedRefreshAt: "",
   };
 
   const BOT_LABELS = {
@@ -108,22 +115,32 @@
     return n > 0.001 ? "pos" : n < -0.001 ? "neg" : "muted";
   }
 
-  // ---- Two-State Theme Toggle synced with [data-theme] & <meta name="color-scheme"> ----
+  // ---- Three-State Theme Toggle synced with [data-theme] & <meta name="color-scheme"> ----
   function getRenderedScheme() {
     const attr = document.documentElement.getAttribute("data-theme");
-    if (attr === "light" || attr === "dark") return attr;
-    return "dark";
+    if (attr === "light" || attr === "dark" || attr === "terminal") return attr;
+    return "terminal";
+  }
+
+  function syncThemeBadge() {
+    const cur = getRenderedScheme();
+    const lbl = $("theme-label");
+    if (lbl) lbl.textContent = cur === "terminal" ? "TERM" : cur === "dark" ? "DARK" : "LIGHT";
   }
 
   function toggleTheme() {
-    const target = getRenderedScheme() === "dark" ? "light" : "dark";
+    const order = ["terminal", "dark", "light"];
+    const idx = order.indexOf(getRenderedScheme());
+    const target = order[(idx + 1) % order.length];
     document.documentElement.setAttribute("data-theme", target);
     const meta = document.querySelector('meta[name="color-scheme"]');
-    if (meta) meta.content = target;
+    if (meta) meta.content = target === "light" ? "light" : "dark";
     try {
       localStorage.setItem("color-scheme", target);
     } catch (_) {}
+    syncThemeBadge();
     renderPerfChart();
+    if (window.JervisTerminalPro?.onThemeChange) window.JervisTerminalPro.onThemeChange();
   }
 
   // ---- Modern Web Guidance: Progressive fallback for <dialog closedby="any"> ----
@@ -184,7 +201,17 @@
     }
   }
 
-  // ---- Live SSE Stream ----
+  // ---- Live SSE Stream (100% Automatic MT5 & Feed Sync — Zero Manual Clicking) ----
+  let _autoRefreshPending = false;
+  function scheduleAutoObservatoryRefresh() {
+    if (_autoRefreshPending) return;
+    _autoRefreshPending = true;
+    setTimeout(async () => {
+      _autoRefreshPending = false;
+      await refreshObservatoryData();
+    }, 350);
+  }
+
   function connectSSE() {
     const es = new EventSource("/api/stream");
     const onStateEvent = (ev) => {
@@ -193,6 +220,22 @@
         state.live = snap;
         if (!state.isChartDragging) {
           renderLiveState();
+        }
+        const sys = snap.system || {};
+        const closedCnt = Number(sys.closed_trades_count ?? -1);
+        const feedTs = String(sys.last_feed_refresh_at || "");
+        if (state.lastClosedTradesCount !== null && closedCnt >= 0 && closedCnt !== state.lastClosedTradesCount) {
+          scheduleAutoObservatoryRefresh();
+        }
+        if (closedCnt >= 0) state.lastClosedTradesCount = closedCnt;
+        if (state.lastFeedRefreshAt && feedTs && feedTs !== state.lastFeedRefreshAt) {
+          scheduleAutoObservatoryRefresh();
+        }
+        if (feedTs) state.lastFeedRefreshAt = feedTs;
+        const badge = $("autosync-status-badge");
+        if (badge) {
+          const hm = String(sys.last_auto_sync_at || snap.timestamp || "").slice(11, 19);
+          badge.innerHTML = `<span class="dot ${snap.account?.connected ? "green" : "amber"}"></span> AUTO-SYNC ${hm ? hm + "Z" : "LIVE"}`;
         }
       } catch (_) {}
     };
@@ -458,8 +501,11 @@
 
     if (!state.marketCharts.fx.data && mc.forex) state.marketCharts.fx.data = mc.forex;
     if (!state.marketCharts.crypto.data && mc.crypto) state.marketCharts.crypto.data = mc.crypto;
-    if (!state.marketCharts.stock.data && mc.stocks) state.marketCharts.stock.data = mc.stocks;
+    if (!state.marketCharts.stock.data && (mc.nse || mc.stocks)) state.marketCharts.stock.data = mc.nse || mc.stocks;
     renderAllMarketCharts();
+    renderLiveTickerTape(m);
+    renderObservatoryMovers(h.nse_movers, m.nse_kenya);
+    renderPredictionMarkets(h.prediction_markets);
 
     // 1. Deep Institutional Intelligence behind Bloomberg (Macro, Carry, Vol Cones, HRP/MCTR, Alpha, NLP Pulse)
     const di = h.deep_intelligence || {};
@@ -646,18 +692,18 @@
     }
     const nse = m.nse_kenya || {};
     if ($("obs-nse-sub")) {
-      $("obs-nse-sub").textContent = `${nse.session?.phase || "NSE"} · ${nse.session?.hours || ""}`;
+      $("obs-nse-sub").textContent = `${nse.session?.phase || "NSE"} · ${nse.total_mcap_kes || ""} · ${nse.source === "afx_nse_live" ? "LIVE" : "BASE"}`;
     }
     if ($("obs-nse-macro")) {
       const cbk = nse.cbk_macro || {};
       const nasi = (nse.indices || []).find((x) => x.symbol === "NASI");
-      $("obs-nse-macro").textContent = `NASI ${nasi ? nasi.price : "—"} · CBK CBR ${cbk.cbr_pct}% · 91d T-Bill ${cbk.tbill_91d_pct}% · USD/KES ${cbk.usdkes_indicative}`;
+      $("obs-nse-macro").textContent = `NASI ${nasi ? nasi.price : "—"} (${nse.nasi_ytd || ""}) · CBK CBR ${cbk.cbr_pct}% · 91d T-Bill ${cbk.tbill_91d_pct}% · USD/KES ${cbk.usdkes_indicative}`;
     }
-    const nseRows = (nse.stocks || []).slice(0, 8);
+    const nseRows = (nse.stocks || []).slice(0, 10);
     if ($("obs-nse-body")) {
       $("obs-nse-body").innerHTML = nseRows
         .map(
-          (q) => `<tr class="clickable-row" data-tk="${esc(q.symbol)}"><td><strong>${esc(q.symbol)}</strong> <span class="muted">${esc(q.sector.slice(0, 8))}</span></td><td class="mono">${q.price}</td><td class="mono ${clsSign(q.change_pct)}">${q.change_pct >= 0 ? "+" : ""}${q.change_pct}%</td><td class="mono">${q.dividend_yield_pct != null ? q.dividend_yield_pct + "%" : "—"}</td></tr>`
+          (q) => `<tr class="clickable-row" data-tk="${esc(q.symbol)}"><td><strong>${esc(q.symbol)}</strong> <span class="muted">${esc(q.sector.slice(0, 9))}</span></td><td class="num mono">${q.price}</td><td class="num mono ${clsSign(q.change_pct)}">${q.change_pct >= 0 ? "+" : ""}${q.change_pct}%</td><td class="num mono">${q.dividend_yield_pct != null ? q.dividend_yield_pct + "%" : "—"}</td></tr>`
         )
         .join("");
     }
@@ -688,22 +734,202 @@
       })
     );
 
-    // 4. Top News Wire & Indices
+    // 4. Dedicated Kenya NSE News & Corporate Actions + Global Macro Wire
+    const keNews = h.kenya_news || [];
+    const corpActs = nse.corporate_actions || [];
+    if ($("obs-ke-news-badge")) {
+      $("obs-ke-news-badge").textContent = `${keNews.length} KE Stories · ${corpActs.length} Divs`;
+    }
+    if ($("obs-nse-corp-actions")) {
+      $("obs-nse-corp-actions").innerHTML = corpActs
+        .slice(0, 5)
+        .map((a) => `<span class="corp-chip"><strong style="color:var(--amber)">${esc(a.symbol)}</strong> ${esc(a.action.slice(0, 38))} <span class="muted">(${esc(a.date)})</span></span>`)
+        .join("");
+    }
+    if ($("obs-kenya-news-wire")) {
+      $("obs-kenya-news-wire").innerHTML = keNews.length
+        ? keNews
+            .slice(0, 10)
+            .map(
+              (n) => `<div class="item-card">
+                <div class="item-head">
+                  <span class="pill amber">${esc(n.source)}</span>
+                  <span class="pill ${n.sentiment === "BULLISH" ? "green" : n.sentiment === "BEARISH" ? "red" : ""}">${esc(n.sentiment)}</span>
+                </div>
+                <div style="margin-top:3px">${n.url ? `<a href="${esc(n.url)}" target="_blank" rel="noopener" style="color:var(--text);text-decoration:none"><strong>${esc(n.title)}</strong></a>` : `<strong>${esc(n.title)}</strong>`}</div>
+                <div class="mono muted" style="font-size:10.5px;margin-top:2px">${esc((n.tickers || []).join(", "))}</div>
+              </div>`
+            )
+            .join("")
+        : `<div class="muted">Live Kenyan stock market headlines will populate automatically.</div>`;
+    }
+
     if ($("obs-news-wire")) {
-      $("obs-news-wire").innerHTML = (h.top_news || [])
+      const globalNews = (h.top_news || []).filter((n) => n.category !== "NSE_KENYA");
+      const showNews = globalNews.length ? globalNews : (h.top_news || []);
+      $("obs-news-wire").innerHTML = showNews
+        .slice(0, 8)
         .map(
           (n) => `<div class="item-card"><div class="item-head"><span class="pill">${esc(n.category)}</span><span class="pill ${n.sentiment === "BULLISH" ? "green" : n.sentiment === "BEARISH" ? "red" : ""}">${esc(n.sentiment)}</span></div><div><strong>${esc(n.title)}</strong></div><div class="muted">${esc(n.source)} · ${(n.tickers || []).join(", ")}</div></div>`
         )
         .join("");
     }
     if ($("obs-indices-strip")) {
-      const gIdx = [...(m.global_indices || []), ...(m.commodities || []).slice(0, 2)];
+      const gIdx = [...(m.global_indices || []), ...(m.commodities || []).slice(0, 3)];
       $("obs-indices-strip").innerHTML = gIdx
         .map(
           (q) => `<div class="item-card"><div class="item-head"><strong>${esc(q.symbol)} · ${esc(q.name)}</strong><span class="mono ${clsSign(q.change_pct)}">${q.price} (${q.change_pct >= 0 ? "+" : ""}${q.change_pct}%)</span></div></div>`
         )
         .join("");
     }
+  }
+
+  function renderLiveTickerTape(markets) {
+    const tape = $("live-ticker-tape");
+    if (!tape || !markets) return;
+    const bySym = {};
+    [
+      ...(markets.nse_kenya?.indices || []),
+      ...(markets.nse_kenya?.stocks || []),
+      ...(markets.forex?.quotes || []),
+      ...(markets.global_indices || []),
+      ...(markets.commodities || []),
+      ...(markets.crypto?.quotes || []),
+    ].forEach((q) => {
+      if (q && q.symbol) bySym[q.symbol] = q;
+    });
+    const order = [
+      "NASI", "SCOM", "EQTY", "KCB", "EABL", "SCBK", "USDKES",
+      "EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "NAS100", "BTCUSDT", "ETHUSDT", "SOLUSDT",
+    ];
+    const keSet = new Set(["NASI", "SCOM", "EQTY", "KCB", "EABL", "SCBK", "USDKES"]);
+    tape.innerHTML = order
+      .map((s) => bySym[s])
+      .filter(Boolean)
+      .map((q) => {
+        const prev = state.lastTapePrices[q.symbol];
+        let flash = "";
+        if (prev != null && q.price !== prev) flash = q.price > prev ? "flash-up" : "flash-dn";
+        state.lastTapePrices[q.symbol] = q.price;
+        const pfx = q.currency === "KES" && q.symbol !== "NASI" ? "KES " : q.market === "CRYPTO" ? "$" : "";
+        return `<button type="button" class="tape-chip ${keSet.has(q.symbol) ? "ke" : ""} ${flash}" data-tapesym="${esc(q.symbol)}" title="${esc(q.name)} — Click to open Pro Chart">
+          <strong style="${keSet.has(q.symbol) ? "color:var(--amber)" : ""}">${esc(q.symbol)}</strong>
+          <span>${pfx}${Number(q.price).toLocaleString(undefined, { maximumFractionDigits: q.digits ?? 2 })}</span>
+          <span class="${clsSign(q.change_pct)}">${q.change_pct >= 0 ? "+" : ""}${q.change_pct}%</span>
+        </button>`;
+      })
+      .join("");
+    tape.querySelectorAll(".tape-chip").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        const sym = btn.getAttribute("data-tapesym");
+        if (sym && window.JervisTerminalPro?.openChartSymbol) {
+          window.JervisTerminalPro.openChartSymbol(sym);
+        }
+      })
+    );
+  }
+
+  async function loadObservatoryMovers(scope = state.moversScope, tab = state.moversTab) {
+    state.moversScope = scope;
+    state.moversTab = tab;
+    try {
+      const res = await api(`/api/terminal/movers?scope=${encodeURIComponent(scope)}&tab=${encodeURIComponent(tab)}&limit=16`);
+      state.moversData = res.movers;
+      renderObservatoryMovers(res.movers, state.terminalHome?.markets?.nse_kenya);
+    } catch (_) {}
+  }
+
+  function renderObservatoryMovers(moversPack, nseMeta) {
+    const pack = state.moversData || moversPack;
+    const tbody = $("obs-movers-body");
+    const bBar = $("obs-nse-breadth-bar");
+    if (bBar && nseMeta) {
+      const br = nseMeta.breadth || { total: 0, advancers: 0, decliners: 0, unchanged: 0 };
+      const tot = Math.max(1, Number(br.total || 1));
+      const advW = ((Number(br.advancers || 0) / tot) * 100).toFixed(1);
+      const decW = ((Number(br.decliners || 0) / tot) * 100).toFixed(1);
+      bBar.innerHTML = `
+        <span style="color:var(--amber)"><strong>NSE BREADTH</strong></span>
+        <span class="pos">▲ ${br.advancers || 0} Adv</span>
+        <span class="neg">▼ ${br.decliners || 0} Dec</span>
+        <span class="muted">■ ${br.unchanged || 0} Unch</span>
+        <div class="breadth-bar"><div class="breadth-adv" style="width:${advW}%"></div><div class="breadth-dec" style="width:${decW}%"></div></div>
+        <span class="muted">${esc(nseMeta.total_mcap_kes || "")} ${nseMeta.nasi_ytd ? `· YTD ${esc(nseMeta.nasi_ytd)}` : ""}</span>`;
+    }
+    if (!tbody || !pack) return;
+    if ($("obs-movers-meta")) {
+      $("obs-movers-meta").textContent = `${pack.scope} · ${pack.tab.toUpperCase()} (${pack.count})`;
+    }
+    tbody.innerHTML = (pack.rows || [])
+      .map((r) => {
+        const extra = r.dividend_yield_pct != null ? `${r.dividend_yield_pct}% div` : r.pe_ratio != null ? `${r.pe_ratio}x PE` : r.sector;
+        return `<tr class="clickable-row" data-msym="${esc(r.symbol)}">
+          <td class="num mono muted">${r.rank}</td>
+          <td><strong style="color:var(--amber)">${esc(r.symbol)}</strong></td>
+          <td class="muted">${esc(String(r.name || "").slice(0, 22))}</td>
+          <td class="num mono">${r.currency === "KES" ? "KES " : ""}${r.price}</td>
+          <td class="num mono ${clsSign(r.change_pct)}"><strong>${r.change_pct >= 0 ? "+" : ""}${r.change_pct}%</strong></td>
+          <td class="num mono muted">${fmtCompactNum(r.volume)}</td>
+          <td class="num mono ${r.vol_ratio >= 1.8 ? "pos" : "muted"}">${r.vol_ratio}x</td>
+          <td class="num mono muted">${esc(extra || "—")}</td>
+        </tr>`;
+      })
+      .join("");
+    tbody.querySelectorAll("tr[data-msym]").forEach((tr) =>
+      tr.addEventListener("click", () => {
+        const sym = tr.getAttribute("data-msym");
+        if (sym) runTerminalCommand(`${sym} FA`);
+      })
+    );
+  }
+
+  function renderPredictionMarkets(polyPack) {
+    const listEl = $("obs-poly-list");
+    const detEl = $("obs-poly-detail");
+    if (!listEl || !polyPack) return;
+    const mkts = polyPack.markets || [];
+    if ($("obs-poly-meta")) {
+      $("obs-poly-meta").textContent = `${polyPack.source === "polymarket_live" ? "POLYMARKET LIVE" : "CACHED"} · ${mkts.length} mkts`;
+    }
+    if (!mkts.length) {
+      if (detEl) detEl.innerHTML = `<div class="muted">No prediction markets loaded.</div>`;
+      listEl.innerHTML = "";
+      return;
+    }
+    const sel = mkts.find((m) => m.id === state.polySelectedId) || mkts[0];
+    state.polySelectedId = sel.id;
+    if (detEl && sel) {
+      detEl.innerHTML = `
+        <div class="item-head">
+          <span class="pill amber">${esc(sel.category)}</span>
+          <span class="mono muted" style="font-size:10px">24h Vol $${fmtCompactNum(sel.volume_24h_usd)} · Tot $${fmtCompactNum(sel.total_volume_usd)}</span>
+        </div>
+        <div style="margin:5px 0 4px"><strong>${esc(sel.question)}</strong></div>
+        <div style="display:flex;justify-content:space-between;font-family:var(--font-mono);font-size:11.5px">
+          <span class="pos">YES <strong>${sel.yes_pct}¢</strong></span>
+          <span class="muted">Spread ${sel.spread_cents}¢ · Liq $${fmtCompactNum(sel.liquidity_usd)}</span>
+          <span class="neg">NO <strong>${sel.no_pct}¢</strong></span>
+        </div>
+        <div class="poly-odds-bar"><div class="poly-yes-fill" style="width:${sel.yes_pct}%"></div><div class="poly-no-fill" style="width:${sel.no_pct}%"></div></div>
+        ${sel.description ? `<div class="muted" style="font-size:10.5px;line-height:1.35">${esc(sel.description.slice(0, 170))}</div>` : ""}`;
+    }
+    listEl.innerHTML = mkts
+      .map(
+        (m) => `<div class="item-card clickable-row" data-polyid="${esc(m.id)}" style="${m.id === sel.id ? "border-color:var(--amber)" : ""}">
+          <div class="item-head">
+            <span class="mono" style="font-size:10.5px;color:var(--amber)">${esc(m.category)}</span>
+            <span class="mono"><strong class="pos">${m.yes_pct}% YES</strong> <span class="muted">· $${fmtCompactNum(m.volume_24h_usd)}</span></span>
+          </div>
+          <div style="font-size:11.5px;margin-top:2px">${esc(m.question)}</div>
+        </div>`
+      )
+      .join("");
+    listEl.querySelectorAll("[data-polyid]").forEach((row) =>
+      row.addEventListener("click", () => {
+        state.polySelectedId = row.getAttribute("data-polyid");
+        renderPredictionMarkets(polyPack);
+      })
+    );
   }
 
   function renderContagionResult(res) {
@@ -740,6 +966,532 @@
     `;
   }
 
+  function fmtCompactNum(v) {
+    const n = Number(v || 0);
+    if (Math.abs(n) >= 1e12) return `${(n / 1e12).toFixed(2)}T`;
+    if (Math.abs(n) >= 1e9) return `${(n / 1e9).toFixed(2)}B`;
+    if (Math.abs(n) >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+    if (Math.abs(n) >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
+    return n.toLocaleString();
+  }
+
+  function downloadCsvRows(filename, headers, rows) {
+    const cell = (x) => `"${String(x ?? "").replaceAll('"', '""')}"`;
+    const lines = [headers.map(cell).join(","), ...rows.map((r) => r.map(cell).join(","))];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function renderTearsheetSvg(svgEl, hudEl, bars, q) {
+    if (!svgEl) return;
+    const w = Math.max(360, svgEl.parentElement?.clientWidth || 720);
+    const h = 195;
+    const pad = { l: 58, r: 14, t: 12, b: 22 };
+    svgEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    if (!bars || bars.length < 2) {
+      svgEl.innerHTML = `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" fill="var(--muted)" font-size="11">No price history available.</text>`;
+      return;
+    }
+    const digs = Number(q?.digits != null ? q.digits : 2);
+    const closes = bars.map((b) => Number(b.close));
+    let minV = Math.min(...bars.map((b) => Number(b.low || b.close)));
+    let maxV = Math.max(...bars.map((b) => Number(b.high || b.close)));
+    if (Math.abs(maxV - minV) < 1e-9) {
+      minV *= 0.999;
+      maxV *= 1.001;
+    }
+    const iw = w - pad.l - pad.r;
+    const ih = h - pad.t - pad.b;
+    const xAt = (i) => pad.l + ((i + 0.5) / bars.length) * iw;
+    const yAt = (v) => pad.t + ((maxV - v) / (maxV - minV)) * ih;
+    const isUp = closes[closes.length - 1] >= closes[0];
+    const stroke = isUp ? "var(--pos)" : "var(--neg)";
+
+    let body = "";
+    for (let g = 0; g <= 4; g++) {
+      const gv = minV + ((maxV - minV) * g) / 4;
+      const gy = yAt(gv);
+      body += `<line x1="${pad.l}" y1="${gy}" x2="${w - pad.r}" y2="${gy}" stroke="var(--chart-grid)" stroke-dasharray="2,2" />`;
+      body += `<text x="${pad.l - 6}" y="${gy + 3.5}" text-anchor="end" fill="var(--muted)" font-size="10">${gv.toFixed(digs)}</text>`;
+    }
+    const baseY = h - pad.b;
+    const cw = Math.max(2.2, Math.min(10, (iw / bars.length) * 0.62));
+    bars.forEach((b, i) => {
+      const cx = xAt(i);
+      const o = Number(b.open ?? b.close);
+      const hi = Number(b.high ?? b.close);
+      const lo = Number(b.low ?? b.close);
+      const c = Number(b.close);
+      const col = c >= o ? "var(--pos)" : "var(--neg)";
+      const top = yAt(Math.max(o, c));
+      const bot = yAt(Math.min(o, c));
+      const bh = Math.max(1.2, bot - top);
+      body += `<line x1="${cx.toFixed(1)}" y1="${yAt(hi).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yAt(lo).toFixed(1)}" stroke="${col}" stroke-width="1" />`;
+      body += `<rect x="${(cx - cw / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${cw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${col}" />`;
+    });
+    // EMA 20 overlay line
+    let ema = closes[0];
+    const k = 2 / 21;
+    const emaPts = closes.map((v, i) => {
+      ema = i === 0 ? v : v * k + ema * (1 - k);
+      return `${xAt(i).toFixed(1)},${yAt(ema).toFixed(1)}`;
+    }).join(" ");
+    body += `<polyline points="${emaPts}" fill="none" stroke="var(--amber)" stroke-width="1.3" opacity="0.9" />`;
+    body += `<line class="ts-vl" x1="0" y1="${pad.t}" x2="0" y2="${baseY}" stroke="var(--text-dim)" stroke-dasharray="3,3" visibility="hidden" />`;
+    body += `<line class="ts-hl" x1="${pad.l}" y1="0" x2="${w - pad.r}" y2="0" stroke="var(--text-dim)" stroke-dasharray="3,3" visibility="hidden" />`;
+    body += `<circle class="ts-dot" cx="0" cy="0" r="3.8" fill="${stroke}" stroke="var(--bg)" stroke-width="1.5" visibility="hidden" />`;
+    svgEl.innerHTML = body;
+
+    const showBar = (idx) => {
+      if (!hudEl) return;
+      const b = bars[idx];
+      const dt = b.ts > 1e8 ? new Date(b.ts * 1000).toISOString().slice(0, 16).replace("T", " ") : `Bar #${idx + 1}`;
+      hudEl.innerHTML =
+        `<span>${esc(dt)}</span>` +
+        `<span>O <strong>${Number(b.open).toFixed(digs)}</strong></span>` +
+        `<span>H <strong>${Number(b.high).toFixed(digs)}</strong></span>` +
+        `<span>L <strong>${Number(b.low).toFixed(digs)}</strong></span>` +
+        `<span>C <strong>${Number(b.close).toFixed(digs)}</strong></span>` +
+        `<span>Vol <strong>${fmtCompactNum(b.volume)}</strong></span>`;
+    };
+    showBar(bars.length - 1);
+
+    svgEl.onpointermove = (e) => {
+      const rect = svgEl.getBoundingClientRect();
+      const rel = Math.max(0, Math.min(iw, e.clientX - rect.left - pad.l));
+      const idx = Math.max(0, Math.min(bars.length - 1, Math.round((rel / Math.max(iw, 1)) * (bars.length - 1))));
+      const cx = xAt(idx);
+      const cy = yAt(closes[idx]);
+      const vl = svgEl.querySelector(".ts-vl");
+      const hl = svgEl.querySelector(".ts-hl");
+      const dt = svgEl.querySelector(".ts-dot");
+      if (vl) { vl.setAttribute("x1", cx); vl.setAttribute("x2", cx); vl.setAttribute("visibility", "visible"); }
+      if (hl) { hl.setAttribute("y1", cy); hl.setAttribute("y2", cy); hl.setAttribute("visibility", "visible"); }
+      if (dt) { dt.setAttribute("cx", cx); dt.setAttribute("cy", cy); dt.setAttribute("visibility", "visible"); }
+      showBar(idx);
+    };
+    svgEl.onpointerleave = () => {
+      const vl = svgEl.querySelector(".ts-vl");
+      const hl = svgEl.querySelector(".ts-hl");
+      const dt = svgEl.querySelector(".ts-dot");
+      if (vl) vl.setAttribute("visibility", "hidden");
+      if (hl) hl.setAttribute("visibility", "hidden");
+      if (dt) dt.setAttribute("visibility", "hidden");
+      showBar(bars.length - 1);
+    };
+  }
+
+  function renderNewsListHtml(items) {
+    if (!items || !items.length) return `<div class="muted" style="padding:8px 0">No recent news headlines matched this asset.</div>`;
+    return `<div style="border:1px solid var(--border);border-radius:5px;overflow:hidden">${items
+      .map((n) => {
+        const sc = n.sentiment === "BULLISH" ? "green" : n.sentiment === "BEARISH" ? "red" : "";
+        const titleHtml = n.url
+          ? `<a href="${esc(n.url)}" target="_blank" rel="noopener noreferrer">${esc(n.title)}</a>`
+          : `<strong>${esc(n.title)}</strong>`;
+        return `<div class="news-row">
+          <div class="item-head">
+            <span><span class="pill">${esc(n.category || "MARKET")}</span> <span class="pill ${sc}">${esc(n.sentiment || "NEUTRAL")}</span></span>
+            <span class="muted mono" style="font-size:10.5px">${esc(String(n.published_at || "").slice(0, 16).replace("T", " "))}</span>
+          </div>
+          <div>${titleHtml}</div>
+          <div class="muted" style="font-size:11px">${esc(n.source || "")}${n.tickers && n.tickers.length ? " · " + esc(n.tickers.join(", ")) : ""}</div>
+        </div>`;
+      })
+      .join("")}</div>`;
+  }
+
+  function buildExcelTableHtml(headers, rows, numCols = new Set()) {
+    if (!rows || !rows.length) return `<div class="muted" style="padding:8px 0">No rows available.</div>`;
+    return `<div class="table-wrap"><table class="excel-grid">
+      <thead><tr>${headers.map((h, i) => `<th class="${numCols.has(i) ? "num" : ""}">${esc(h)}</th>`).join("")}</tr></thead>
+      <tbody>${rows
+        .map(
+          (r) =>
+            `<tr>${r
+              .map((cell, i) => {
+                if (cell && typeof cell === "object" && "html" in cell) {
+                  return `<td class="${numCols.has(i) ? "num" : ""} ${cell.cls || ""}">${cell.html}</td>`;
+                }
+                return `<td class="${numCols.has(i) ? "num" : ""}">${esc(cell)}</td>`;
+              })
+              .join("")}</tr>`
+        )
+        .join("")}</tbody>
+    </table></div>`;
+  }
+
+  function renderStructuredCommandOutput(res) {
+    const out = $("terminal-cmd-output");
+    if (!out) return;
+    const fn = String(res.function || "").toUpperCase();
+    const p = res.payload || {};
+    let headerPriceHtml = "";
+    let bodyHtml = "";
+    let csvExport = null; // { filename, headers, rows }
+
+    if ((fn === "DES" || fn === "GP" || fn === "FA") && p.quote) {
+      const q = p.quote;
+      const f = p.fundamentals || {};
+      const tech = p.technicals || {};
+      const dual = p.dual_currency || {};
+      const ctx = p.jervis_context || {};
+      const cur = q.currency === "KES" ? "KES " : q.currency === "USD" ? "$" : "";
+      const digs = Number(q.digits != null ? q.digits : 2);
+      headerPriceHtml = `
+        <div class="cmd-sheet-price">
+          <span class="big">${cur}${Number(q.price).toLocaleString(undefined, { minimumFractionDigits: digs, maximumFractionDigits: digs })}</span>
+          <span class="${clsSign(q.change_pct)}">${q.change >= 0 ? "+" : ""}${Number(q.change).toFixed(digs)} (${q.change_pct >= 0 ? "+" : ""}${Number(q.change_pct).toFixed(2)}%)</span>
+        </div>`;
+
+      const fundRows = [
+        ["Exchange", f.exchange || q.market, "Sector", f.sector || "—"],
+        ["Prev Close", `${cur}${Number(q.prev_close).toFixed(digs)}`, "24h Range", `${Number(q.low_24h).toFixed(digs)} – ${Number(q.high_24h).toFixed(digs)}`],
+        ["Volume", fmtCompactNum(q.volume), "Market Cap (USD)", f.market_cap_usd ? `$${fmtCompactNum(f.market_cap_usd)}` : "—"],
+        ["P/E Ratio", f.pe_ratio != null ? `${Number(f.pe_ratio).toFixed(2)}x` : "—", "Dividend Yield", f.dividend_yield_pct != null ? `${Number(f.dividend_yield_pct).toFixed(2)}%` : "—"],
+        ["EPS", f.eps != null ? `${cur}${Number(f.eps).toFixed(2)}` : "—", "Dual Currency", `$${Number(dual.price_usd || 0).toFixed(4)} / KES ${Number(dual.price_kes || 0).toLocaleString()}`],
+      ];
+
+      const techRows = [
+        ["Trend Bias", { html: `<span class="pill ${tech.trend_bias === "BULLISH" ? "green" : tech.trend_bias === "BEARISH" ? "red" : ""}">${esc(tech.trend_bias || "NEUTRAL")}</span>` }, "RSI (14)", `${tech.rsi_14 ?? "—"}`],
+        ["SMA (20)", `${Number(tech.sma_20 || 0).toFixed(digs)}`, "SMA (50)", `${Number(tech.sma_50 || 0).toFixed(digs)}`],
+        ["Bot Closed Trades", `${ctx.closed_trades_count ?? 0} (${ctx.closed_win_rate ?? 0}% WR)`, "Bot Net P&L", { html: `<span class="${clsSign(ctx.closed_net_pnl_usd)}">${fmtMoney(ctx.closed_net_pnl_usd || 0, true)}</span>` }],
+        ["Open Bot Positions", `${(ctx.open_positions || []).length}`, "Market Regime", tech.regime?.regime || "—"],
+      ];
+
+      csvExport = {
+        filename: `${q.symbol}_tearsheet.csv`,
+        headers: ["Metric", "Value", "Metric 2", "Value 2"],
+        rows: [...fundRows, ...techRows].map((r) => r.map((c) => (c && typeof c === "object" ? (c.html || "").replace(/<[^>]+>/g, "") : c))),
+      };
+
+      bodyHtml = `
+        <div class="ts-chart-hud" id="cmd-ts-hud"></div>
+        <div class="ts-chart-wrap"><svg id="cmd-ts-svg" preserveAspectRatio="none"></svg></div>
+        <div class="sheet-2col">
+          <div>
+            <div class="sub-head" style="margin-top:0">Fundamentals &amp; Market Data</div>
+            ${buildExcelTableHtml(["Field", "Value", "Field", "Value"], fundRows, new Set([1, 3]))}
+          </div>
+          <div>
+            <div class="sub-head" style="margin-top:0">Technicals &amp; Bot Exposure</div>
+            ${buildExcelTableHtml(["Indicator", "Value", "Indicator", "Value"], techRows, new Set([1, 3]))}
+          </div>
+        </div>
+        <div class="sub-head">News &amp; Catalysts (${(p.news || []).length})</div>
+        ${renderNewsListHtml(p.news || [])}
+      `;
+    } else if (fn === "MACRO") {
+      const kpis = [
+        ["Risk Regime", p.risk_regime || "—"],
+        ["Risk Score", `${p.risk_score >= 0 ? "+" : ""}${p.risk_score ?? 0}`],
+        ["US 2s10s", `${p.us_2s10s_spread_bps ?? 0} bps (${p.us_curve_regime || "NORMAL"})`],
+        ["US 10Y Yield", `${p.us10y_pct ?? "—"}%`],
+        ["CBK CBR", `${p.cbk_cbr_pct ?? "—"}%`],
+        ["Kenya Real Rate", `${p.cbk_real_rate_pct >= 0 ? "+" : ""}${p.cbk_real_rate_pct ?? 0}%`],
+      ];
+      const ratesRows = Object.entries(p.central_bank_rates || {}).map(([ccy, r]) => [ccy, `${Number(r).toFixed(2)}%`]);
+      const carryRows = (p.fx_carry_rankings || []).map((r) => [
+        r.pair,
+        r.price,
+        { html: `${r.carry_spread_pct >= 0 ? "+" : ""}${r.carry_spread_pct}%`, cls: clsSign(r.carry_spread_pct) },
+        r.favored_direction,
+        { html: `${r.change_pct >= 0 ? "+" : ""}${r.change_pct}%`, cls: clsSign(r.change_pct) },
+      ]);
+      csvExport = {
+        filename: "macro_carry.csv",
+        headers: ["Pair", "Price", "Carry Spread %", "Bias", "24h %"],
+        rows: (p.fx_carry_rankings || []).map((r) => [r.pair, r.price, r.carry_spread_pct, r.favored_direction, r.change_pct]),
+      };
+      bodyHtml = `
+        <div class="sheet-kpi-strip">${kpis.map(([k, v]) => `<div class="sheet-kpi"><div class="sheet-kpi-k">${esc(k)}</div><div class="sheet-kpi-v">${esc(v)}</div></div>`).join("")}</div>
+        <div class="sheet-2col">
+          <div>
+            <div class="sub-head" style="margin-top:0">Central Bank Policy Rates</div>
+            ${buildExcelTableHtml(["Currency", "Policy Rate"], ratesRows, new Set([1]))}
+          </div>
+          <div>
+            <div class="sub-head" style="margin-top:0">FX Carry Rankings</div>
+            ${buildExcelTableHtml(["Pair", "Price", "Carry", "Bias", "24h %"], carryRows, new Set([1, 2, 4]))}
+          </div>
+        </div>`;
+    } else if (fn === "VOL") {
+      const cones = p.volatility_cones || [];
+      const rows = cones.map((c) => [
+        c.symbol,
+        c.market,
+        `${c.vol_10_pct}%`,
+        `${c.vol_20_pct}%`,
+        `${c.vol_40_pct}%`,
+        `${c.vol_60_pct}%`,
+        `${c.percentile_rank}%`,
+        `${c.price_z_score >= 0 ? "+" : ""}${c.price_z_score}σ`,
+        { html: c.squeeze_active ? '<span class="pill green">SQUEEZE</span>' : esc(c.vol_regime) },
+      ]);
+      csvExport = {
+        filename: "volatility_cones.csv",
+        headers: ["Symbol", "Market", "10b Vol %", "20b Vol %", "40b Vol %", "60b Vol %", "Rank %", "Z-Score", "State"],
+        rows: cones.map((c) => [c.symbol, c.market, c.vol_10_pct, c.vol_20_pct, c.vol_40_pct, c.vol_60_pct, c.percentile_rank, c.price_z_score, c.vol_regime]),
+      };
+      bodyHtml = buildExcelTableHtml(["Symbol", "Market", "10b Vol", "20b Vol", "40b Vol", "60b Vol", "Rank %", "Z-Score", "State"], rows, new Set([2, 3, 4, 5, 6, 7]));
+    } else if (fn === "HRP") {
+      const allocs = p.allocations || [];
+      const rows = allocs.map((a) => [a.symbol, `${a.hrp_weight_pct}%`, `${a.risk_contribution_pct}%`, a.mctr_bps, `${a.annualized_vol_pct}%`]);
+      csvExport = {
+        filename: "hrp_allocation.csv",
+        headers: ["Symbol", "HRP Weight %", "Risk Contrib %", "MCTR bps", "Ann Vol %"],
+        rows: allocs.map((a) => [a.symbol, a.hrp_weight_pct, a.risk_contribution_pct, a.mctr_bps, a.annualized_vol_pct]),
+      };
+      bodyHtml = `
+        <div class="sheet-kpi-strip">
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Portfolio Ann Vol</div><div class="sheet-kpi-v">${p.portfolio_annualized_vol_pct ?? "—"}%</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Avg Pairwise Corr</div><div class="sheet-kpi-v">${p.avg_pairwise_correlation ?? "—"}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Contagion Alert</div><div class="sheet-kpi-v ${p.contagion_warning ? "neg" : "pos"}">${p.contagion_warning ? "ELEVATED" : "NORMAL"}</div></div>
+        </div>
+        ${buildExcelTableHtml(["Symbol", "HRP Weight %", "Risk Contrib %", "MCTR (bps)", "Ann Vol %"], rows, new Set([1, 2, 3, 4]))}`;
+    } else if (fn === "FXC") {
+      const fxm = p.fxc_matrix || {};
+      const ccys = fxm.currencies || [];
+      const mat = fxm.matrix || {};
+      const matRows = ccys.map((b) => [b, ...ccys.map((q) => (mat[b] && mat[b][q] != null ? mat[b][q] : "—"))]);
+      const qRows = (p.quotes || []).map((q) => [
+        q.symbol,
+        q.name,
+        q.price,
+        { html: `${q.change_pct >= 0 ? "+" : ""}${q.change_pct}%`, cls: clsSign(q.change_pct) },
+        `${q.low_24h} – ${q.high_24h}`,
+      ]);
+      csvExport = { filename: "forex_matrix.csv", headers: ["Base/Quote", ...ccys], rows: matRows };
+      bodyHtml = `
+        <div class="sub-head" style="margin-top:0">8×8 Currency Cross-Rate Matrix</div>
+        ${buildExcelTableHtml(["Base / Quote", ...ccys], matRows, new Set(ccys.map((_, i) => i + 1)))}
+        <div class="sub-head">Forex Pairs</div>
+        ${buildExcelTableHtml(["Pair", "Name", "Price", "24h %", "24h Range"], qRows, new Set([2, 3]))}`;
+    } else if (fn === "NSE") {
+      const cbk = p.cbk_macro || {};
+      const idxRows = (p.indices || []).map((q) => [q.symbol, q.name, q.price, { html: `${q.change_pct >= 0 ? "+" : ""}${q.change_pct}%`, cls: clsSign(q.change_pct) }]);
+      const stRows = (p.stocks || []).map((q) => [
+        q.symbol,
+        q.name,
+        q.sector,
+        q.price,
+        { html: `${q.change_pct >= 0 ? "+" : ""}${q.change_pct}%`, cls: clsSign(q.change_pct) },
+        fmtCompactNum(q.volume),
+        q.pe_ratio != null ? `${q.pe_ratio}x` : "—",
+        q.dividend_yield_pct != null ? `${q.dividend_yield_pct}%` : "—",
+      ]);
+      csvExport = {
+        filename: "nse_kenya.csv",
+        headers: ["Symbol", "Name", "Sector", "Price KES", "Chg %", "Volume", "P/E", "Yield %"],
+        rows: (p.stocks || []).map((q) => [q.symbol, q.name, q.sector, q.price, q.change_pct, q.volume, q.pe_ratio ?? "", q.dividend_yield_pct ?? ""]),
+      };
+      bodyHtml = `
+        <div class="sheet-kpi-strip">
+          <div class="sheet-kpi"><div class="sheet-kpi-k">NSE Session</div><div class="sheet-kpi-v">${esc(p.session?.phase || "—")}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">CBK CBR</div><div class="sheet-kpi-v">${cbk.cbr_pct ?? "—"}%</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">91d T-Bill</div><div class="sheet-kpi-v">${cbk.tbill_91d_pct ?? "—"}%</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">364d T-Bill</div><div class="sheet-kpi-v">${cbk.tbill_364d_pct ?? "—"}%</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">USD / KES</div><div class="sheet-kpi-v">${cbk.usdkes_indicative ?? "—"}</div></div>
+        </div>
+        <div class="sub-head">Indices</div>
+        ${buildExcelTableHtml(["Index", "Name", "Level", "Chg %"], idxRows, new Set([2, 3]))}
+        <div class="sub-head">Equities</div>
+        ${buildExcelTableHtml(["Ticker", "Company", "Sector", "KES", "Chg %", "Volume", "P/E", "Yield %"], stRows, new Set([3, 4, 5, 6, 7]))}`;
+    } else if (fn === "CRYP") {
+      const g = p.global || {};
+      const rows = (p.quotes || []).map((q) => [
+        q.symbol,
+        q.name,
+        `$${Number(q.price).toLocaleString()}`,
+        { html: `${q.change_pct >= 0 ? "+" : ""}${q.change_pct}%`, cls: clsSign(q.change_pct) },
+        `$${fmtCompactNum(q.volume)}`,
+        `$${fmtCompactNum(q.market_cap_usd)}`,
+      ]);
+      csvExport = {
+        filename: "crypto_market.csv",
+        headers: ["Symbol", "Name", "Price USD", "24h %", "24h Volume", "Market Cap"],
+        rows: (p.quotes || []).map((q) => [q.symbol, q.name, q.price, q.change_pct, q.volume, q.market_cap_usd]),
+      };
+      bodyHtml = `
+        <div class="sheet-kpi-strip">
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Total Market Cap</div><div class="sheet-kpi-v">$${fmtCompactNum(g.total_market_cap_usd)}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">24h Volume</div><div class="sheet-kpi-v">$${fmtCompactNum(g.total_volume_24h_usd)}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">BTC Dominance</div><div class="sheet-kpi-v">${g.btc_dominance_pct ?? "—"}%</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">ETH Dominance</div><div class="sheet-kpi-v">${g.eth_dominance_pct ?? "—"}%</div></div>
+        </div>
+        ${buildExcelTableHtml(["Asset", "Name", "Price", "24h %", "24h Volume", "Market Cap"], rows, new Set([2, 3, 4, 5]))}`;
+    } else if (fn === "CORR") {
+      const syms = p.symbols || [];
+      const mat = p.matrix || {};
+      const rows = syms.map((s1) => [
+        s1,
+        ...syms.map((s2) => {
+          const v = Number((mat[s1] && mat[s1][s2]) ?? 0);
+          const bg = s1 === s2 ? "background:var(--bg-active)" : v >= 0.4 ? "background:var(--pos-soft);color:var(--pos)" : v <= -0.4 ? "background:var(--neg-soft);color:var(--neg)" : "";
+          return { html: `<span style="display:block;${bg};padding:1px 4px;border-radius:3px">${v.toFixed(2)}</span>` };
+        }),
+      ]);
+      csvExport = {
+        filename: "correlation_matrix.csv",
+        headers: ["Symbol", ...syms],
+        rows: syms.map((s1) => [s1, ...syms.map((s2) => (mat[s1] && mat[s1][s2]) ?? 0)]),
+      };
+      bodyHtml = buildExcelTableHtml(["Symbol", ...syms], rows, new Set(syms.map((_, i) => i + 1)));
+    } else if (fn === "PORT") {
+      const sum = p.summary || {};
+      const rk = p.risk_metrics || {};
+      const hRows = (p.holdings || []).map((h) => [
+        h.symbol,
+        h.name,
+        h.market,
+        h.quantity,
+        `${h.currency} ${h.current_price}`,
+        fmtMoney(h.market_value_usd, false),
+        { html: `${h.unrealized_pnl_pct >= 0 ? "+" : ""}${h.unrealized_pnl_pct}%`, cls: clsSign(h.unrealized_pnl_pct) },
+      ]);
+      const stRows = (p.stress_tests || []).map((s) => [
+        s.scenario,
+        { html: fmtMoney(s.impact_usd, true), cls: clsSign(s.impact_usd) },
+        `${s.impact_pct >= 0 ? "+" : ""}${s.impact_pct}%`,
+        `KES ${Number(s.impact_kes || 0).toLocaleString()}`,
+      ]);
+      bodyHtml = `
+        <div class="sheet-kpi-strip">
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Total NAV (USD)</div><div class="sheet-kpi-v">${fmtMoney(sum.total_nav_usd, false)}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Total NAV (KES)</div><div class="sheet-kpi-v">KES ${Number(sum.total_nav_kes || 0).toLocaleString()}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">1D 95% VaR</div><div class="sheet-kpi-v">${fmtMoney(rk.var_95_1d_usd, false)} (${rk.var_95_1d_pct}%)</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Projected Yield/Yr</div><div class="sheet-kpi-v">${fmtMoney(sum.projected_annual_income_usd, false)}</div></div>
+        </div>
+        <div class="sub-head">Holdings</div>
+        ${buildExcelTableHtml(["Symbol", "Asset", "Market", "Qty", "Price", "Value (USD)", "Return %"], hRows, new Set([3, 4, 5, 6]))}
+        <div class="sub-head">Stress Tests</div>
+        ${buildExcelTableHtml(["Scenario", "Impact (USD)", "Impact %", "Impact (KES)"], stRows, new Set([1, 2, 3]))}`;
+    } else if (fn === "TOP" || fn === "CN") {
+      bodyHtml = renderNewsListHtml(p.headlines || p.news || []);
+    } else if (fn === "CONTAGION") {
+      const imp = p.portfolio_impact || {};
+      const rows = (p.asset_impacts || []).map((r) => [
+        r.symbol,
+        r.market,
+        { html: `${r.shock_pct >= 0 ? "+" : ""}${r.shock_pct}%`, cls: clsSign(r.shock_pct) },
+        r.current_price,
+        r.projected_price,
+        r.transmission_channel,
+      ]);
+      bodyHtml = `
+        <div class="sheet-kpi-strip">
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Bots Impact</div><div class="sheet-kpi-v ${clsSign(imp.open_bots_impact_usd)}">${fmtMoney(imp.open_bots_impact_usd, true)}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Holdings Impact</div><div class="sheet-kpi-v ${clsSign(imp.personal_holdings_impact_usd)}">${fmtMoney(imp.personal_holdings_impact_usd, true)}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Total USD</div><div class="sheet-kpi-v ${clsSign(imp.total_impact_usd)}">${fmtMoney(imp.total_impact_usd, true)}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Total KES</div><div class="sheet-kpi-v">KES ${Number(imp.total_impact_kes || 0).toLocaleString()}</div></div>
+        </div>
+        ${buildExcelTableHtml(["Asset", "Market", "Shock %", "Current", "Projected", "Transmission Channel"], rows, new Set([2, 3, 4]))}`;
+    } else if (fn === "ALPHA") {
+      const sigRows = (p.signals || []).map((s) => [s.type, s.symbol, s.market, s.conviction, s.detail]);
+      const pulseRows = Object.entries(p.news_sentiment_pulse || {}).map(([desk, v]) => [desk, v.articles, v.bullish, v.bearish, v.score, v.bias]);
+      bodyHtml = `
+        <div class="sub-head" style="margin-top:0">Cross-Asset Signals</div>
+        ${buildExcelTableHtml(["Signal", "Symbol", "Market", "Conviction", "Detail"], sigRows)}
+        <div class="sub-head">News Sentiment Pulse</div>
+        ${buildExcelTableHtml(["Desk", "Articles", "Bullish", "Bearish", "Score", "Bias"], pulseRows, new Set([1, 2, 3, 4]))}`;
+    } else if (fn === "BQL") {
+      const cols = p.columns || [];
+      const rows = (p.rows || []).map((r) => cols.map((c) => r[c] ?? "—"));
+      csvExport = { filename: "bql_results.csv", headers: cols, rows };
+      bodyHtml = `<div class="muted mono" style="margin-bottom:8px">${esc(p.query || "")}</div>` + buildExcelTableHtml(cols, rows);
+    } else if (fn === "TREN") {
+      const tRows = (p.trending_tickers || []).map((t) => [t.ticker, t.mentions, t.high_impact, t.sentiment_score, t.bias]);
+      bodyHtml = buildExcelTableHtml(["Ticker", "Mentions", "High Impact", "NLP Score", "Bias"], tRows, new Set([1, 2, 3]));
+    } else if (fn === "INDX") {
+      const iRows = (p.indices || []).map((x) => [x.index_id, x.name, x.theme, x.level, { html: `${x.change_pct >= 0 ? "+" : ""}${x.change_pct}%`, cls: clsSign(x.change_pct) }]);
+      bodyHtml = buildExcelTableHtml(["Index", "Name", "Theme", "Level", "1D %"], iRows, new Set([3, 4]));
+    } else if (fn === "BECO") {
+      const wRows = (p.wirp || []).map((r) => [r.bank, `${r.current_rate_pct}%`, r.next_meeting_bias, `${r.prob_cut_pct}%`, `${r.prob_hold_pct}%`, `${r.prob_hike_pct}%`, `${r.implied_6m_bps >= 0 ? "+" : ""}${r.implied_6m_bps}`]);
+      bodyHtml = buildExcelTableHtml(["Central Bank", "Rate", "Bias", "Cut", "Hold", "Hike", "6M bps"], wRows, new Set([1, 3, 4, 5, 6]));
+    } else if (fn === "RMS") {
+      const nRows = (p.notes || []).map((n) => [n.ticker, n.stance, n.conviction, n.title, n.target_price ?? "—", n.upside_to_target_pct != null ? `${n.upside_to_target_pct}%` : "—"]);
+      bodyHtml = buildExcelTableHtml(["Ticker", "Stance", "Conviction", "Title", "Target", "Upside"], nRows, new Set([4, 5]));
+    } else if (fn === "POLY") {
+      const mRows = (p.markets || []).map((m) => [
+        m.category,
+        m.question,
+        { html: `${m.yes_pct}¢`, cls: "pos" },
+        { html: `${m.no_pct}¢`, cls: "neg" },
+        `$${fmtCompactNum(m.volume_24h_usd)}`,
+        `$${fmtCompactNum(m.total_volume_usd)}`,
+      ]);
+      bodyHtml = buildExcelTableHtml(["Category", "Contract", "YES", "NO", "24h Vol", "Total Vol"], mRows, new Set([2, 3, 4, 5]));
+    } else if (fn === "MOST") {
+      const mRows = (p.rows || []).map((r) => [
+        r.rank,
+        r.symbol,
+        r.name,
+        `${r.currency === "KES" ? "KES " : ""}${r.price}`,
+        { html: `${r.change_pct >= 0 ? "+" : ""}${r.change_pct}%`, cls: clsSign(r.change_pct) },
+        fmtCompactNum(r.volume),
+        `${r.vol_ratio}x`,
+      ]);
+      bodyHtml = buildExcelTableHtml(["#", "Ticker", "Name", "Last", "Chg %", "Volume", "V/Avg"], mRows, new Set([0, 3, 4, 5, 6]));
+    } else if (fn === "WAREHOUSE") {
+      const st = p.status || {};
+      const uRows = (p.universe_h1 || []).map((u) => [u.symbol, u.bar_count, u.period_low, u.period_high, u.last_close, `${u.period_return_pct >= 0 ? "+" : ""}${u.period_return_pct}%`]);
+      bodyHtml = `
+        <div class="sheet-kpi-strip">
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Engine</div><div class="sheet-kpi-v">${esc(st.engine || "—")}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">DuckDB</div><div class="sheet-kpi-v">${esc(st.duckdb_version || "—")}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Parquet Files</div><div class="sheet-kpi-v">${st.dataset_files ?? 0}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Total Bars</div><div class="sheet-kpi-v">${st.total_bars ?? 0}</div></div>
+        </div>
+        ${buildExcelTableHtml(["Symbol", "Bars", "Low", "High", "Last", "Return %"], uRows, new Set([1, 2, 3, 4, 5]))}`;
+    } else {
+      // Structured key-value table fallback (never raw JSON)
+      const kvRows = Object.entries(p).map(([k, v]) => [
+        k,
+        Array.isArray(v)
+          ? `${v.length} item(s)`
+          : v && typeof v === "object"
+          ? Object.entries(v)
+              .slice(0, 5)
+              .map(([sk, sv]) => `${sk}: ${typeof sv === "object" ? "…" : sv}`)
+              .join(" · ")
+          : String(v ?? "—"),
+      ]);
+      bodyHtml = buildExcelTableHtml(["Field", "Value"], kvRows);
+    }
+
+    const titleClean = String(res.title || res.raw_command || "Result").replace(/\s*\(DES \/ GP \/ FA\)/g, "");
+    out.classList.remove("hidden");
+    out.innerHTML = `
+      <div class="cmd-sheet">
+        <div class="cmd-sheet-head">
+          <div class="cmd-sheet-title">
+            <h3>${esc(titleClean)}</h3>
+            ${headerPriceHtml}
+          </div>
+          <div class="head-actions">
+            ${csvExport ? `<button type="button" class="btn-secondary" id="btn-export-cmd-csv">Export CSV</button>` : ""}
+            <button type="button" class="btn-secondary" id="btn-close-cmd-out">Close</button>
+          </div>
+        </div>
+        <div class="cmd-sheet-body">${bodyHtml}</div>
+      </div>`;
+
+    $("btn-close-cmd-out")?.addEventListener("click", () => out.classList.add("hidden"));
+    if (csvExport) {
+      $("btn-export-cmd-csv")?.addEventListener("click", () =>
+        downloadCsvRows(csvExport.filename, csvExport.headers, csvExport.rows)
+      );
+    }
+    if ((fn === "DES" || fn === "GP" || fn === "FA") && p.bars) {
+      renderTearsheetSvg($("cmd-ts-svg"), $("cmd-ts-hud"), p.bars, p.quote);
+    }
+  }
+
   async function runTerminalCommand(cmd) {
     const out = $("terminal-cmd-output");
     if (!out) return;
@@ -749,9 +1501,7 @@
         method: "POST",
         body: JSON.stringify({ command: cmd }),
       });
-      out.classList.remove("hidden");
-      out.innerHTML = `<div class="item-card"><div class="item-head"><strong>${esc(res.title)}</strong><button type="button" class="btn-secondary" id="btn-close-cmd-out">Close</button></div><pre class="mono" style="max-height:220px;overflow:auto;font-size:11px;margin:6px 0 0">${esc(JSON.stringify(res.payload, null, 2).slice(0, 2800))}</pre></div>`;
-      $("btn-close-cmd-out")?.addEventListener("click", () => out.classList.add("hidden"));
+      renderStructuredCommandOutput(res);
     } catch (err) {
       toast(err.message);
     }
@@ -1378,8 +2128,99 @@
       : `<div class="muted">Excursion &amp; TCA optimization proposals appear automatically as closed trades accumulate.</div>`;
   }
 
-  // ---- View 5: Autopilot, Exception Inbox, Regime/DI, Bandit, Tournament, Memory ----
+  // ---- View 5: Autopilot, Risk Governor Guardrails, Scanner Feed, Desk Briefing, Regime/DI, Bandit, Tournament, Memory ----
   function renderAutopilotView(s) {
+    // 1. Live Risk Governor Guardrails & Currency Net Exposure
+    const health = s.health || {};
+    const pol = s.policy || {};
+    const exp = health.exposure || {};
+    const thr = health.throttle || {};
+    if ($("ap-health-badge")) {
+      const hb = health.hard_breach;
+      $("ap-health-badge").textContent = hb ? "HARD BREACH" : `THROTTLE ${(thr.multiplier ?? 1).toFixed(2)}x (${thr.tier_label || "NORMAL"})`;
+      $("ap-health-badge").className = `pill ${hb ? "red" : Number(thr.multiplier ?? 1) < 1 ? "amber" : "green"}`;
+    }
+    if ($("ap-guardrails-grid")) {
+      const dailyPct = Math.max(0, Number(health.daily_loss_pct ?? 0));
+      const dailyMax = Math.max(0.1, Number(pol.max_daily_loss_pct ?? 3.0));
+      const weeklyPct = Math.max(0, Number(health.weekly_loss_pct ?? 0));
+      const weeklyMax = Math.max(0.1, Number(pol.max_weekly_loss_pct ?? 6.0));
+      const ddPct = Math.max(0, Number(thr.drawdown_pct ?? 0));
+      const ddMax = Math.max(0.1, Number(pol.max_drawdown_pct ?? 10.0));
+      const riskPct = Math.max(0, Number(exp.total_open_risk_pct ?? 0));
+      const riskMax = Math.max(0.1, Number(pol.max_total_open_risk_pct ?? 3.0));
+      const bar = (label, cur, lim) => {
+        const pct = Math.min(100, (cur / lim) * 100);
+        const col = pct >= 80 ? "var(--neg)" : pct >= 50 ? "var(--amber)" : "var(--pos)";
+        return `<div class="guard-box">
+          <div class="item-head"><span class="muted">${label}</span><span class="mono"><strong>${cur.toFixed(2)}%</strong> / ${lim.toFixed(1)}%</span></div>
+          <div class="guard-track"><div class="guard-fill" style="width:${pct.toFixed(1)}%;background:${col}"></div></div>
+        </div>`;
+      };
+      $("ap-guardrails-grid").innerHTML =
+        bar("Daily Loss Used", dailyPct, dailyMax) +
+        bar("Weekly Loss Used", weeklyPct, weeklyMax) +
+        bar("Peak Drawdown", ddPct, ddMax) +
+        bar("Total Open Risk", riskPct, riskMax);
+    }
+    if ($("ap-ccy-exposure")) {
+      const ccyMap = exp.currency_net_risk_pct || {};
+      const blocked = new Set(exp.blocked_currencies || []);
+      const ccys = ["USD", "EUR", "GBP", "JPY", "CAD", "XAU"];
+      $("ap-ccy-exposure").innerHTML = ccys
+        .map((c) => {
+          const val = Number(ccyMap[c] ?? 0);
+          const isBlk = blocked.has(c);
+          return `<div class="ccy-exp-pill" style="${isBlk ? "border-color:var(--neg)" : ""}">
+            <strong>${c}</strong>
+            <span class="${isBlk ? "neg" : val !== 0 ? "pos" : "muted"}">${val >= 0 ? "+" : ""}${val.toFixed(2)}%${isBlk ? " BLK" : ""}</span>
+          </div>`;
+        })
+        .join("");
+    }
+
+    // 2. Desk AI Briefing + Live Scanner Decisions ("Why No Trade?")
+    const briefs = s.intelligence?.recent_briefings || [];
+    if ($("ap-desk-briefing-box")) {
+      if (briefs.length) {
+        const b0 = briefs[0];
+        const recs = (b0.recommendations || [])
+          .slice(0, 2)
+          .map((r) =>
+            typeof r === "string"
+              ? `<li>${esc(r)}</li>`
+              : `<li><span class="pill ${r.priority === "HIGH" ? "red" : "amber"}" style="margin-right:4px">${esc(r.priority || "INFO")}</span><strong>${esc(r.title || "")}</strong> — ${esc(r.rationale || "")}</li>`
+          )
+          .join("");
+        $("ap-desk-briefing-box").innerHTML = `
+          <div class="item-head">
+            <span><span class="pill amber">${esc(b0.posture || "BALANCED")}</span> <strong>${esc(b0.headline || "Desk Briefing")}</strong></span>
+            <span class="mono muted" style="font-size:10px">${esc(String(b0.generated_at || "").slice(11, 19))}Z</span>
+          </div>
+          ${b0.executive_summary ? `<div class="muted" style="margin-top:4px;font-size:11.5px">${esc(b0.executive_summary)}</div>` : ""}
+          ${recs ? `<ul style="margin:6px 0 0 14px;padding:0;font-size:11px;display:flex;flex-direction:column;gap:3px">${recs}</ul>` : ""}`;
+      } else {
+        $("ap-desk-briefing-box").innerHTML = `<div class="muted">Click <strong>Generate AI Briefing</strong> to synthesize live regime, drift, exposure &amp; macro desk posture.</div>`;
+      }
+    }
+    const scanFeed = s.scanner_feed || [];
+    if ($("ap-scanner-feed")) {
+      $("ap-scanner-feed").innerHTML = scanFeed.length
+        ? scanFeed
+            .slice(0, 12)
+            .map(
+              (sc) => `<div class="item-card">
+                <div class="item-head">
+                  <span><span class="pill ${sc.action === "ENTER" ? "green" : sc.action === "BLOCKED" ? "red" : "amber"}">${esc(sc.action)}</span> <strong>${esc(sc.canonical_symbol)}</strong> <span class="muted">${esc(sc.engine || sc.bot_id)}</span></span>
+                  <span class="mono muted" style="font-size:10px">${esc(sc.reason_code || "")} · ${esc(String(sc.timestamp || "").slice(11, 19))}Z</span>
+                </div>
+                <div class="muted" style="font-size:11px">${esc(sc.detail || "")}</div>
+              </div>`
+            )
+            .join("")
+        : `<div class="muted">Live EA scanner evaluations (entry gates, spread/news/DI filters) appear here automatically during active sessions.</div>`;
+    }
+
     const exc = s.exceptions || {};
     const inbox = exc.inbox || [];
     $("exc-summary-pill").textContent = `${exc.open_p0_count || 0} P0 · ${exc.open_advisory_count || 0} Adv`;
@@ -1547,13 +2388,34 @@
               )
               .join("")}</div>`
           : "";
+        const routing = s.intelligence?.bot_routing?.[b.bot_id];
+        const sysMode = s.system?.mode || "RUNNING";
+        const stage = stages[b.bot_id] || "FULL_LIVE";
+        let pillCls = "amber";
+        let pillTxt = "PAUSED";
+        if (!b.enabled) {
+          pillCls = "amber";
+          pillTxt = "PAUSED";
+        } else if (sysMode !== "RUNNING") {
+          pillCls = "red";
+          pillTxt = sysMode;
+        } else if (stage === "SHADOW" || stage === "RESEARCH" || stage === "BACKTEST") {
+          pillCls = "amber";
+          pillTxt = stage;
+        } else if (routing && Number(routing.regime_multiplier) <= 0) {
+          pillCls = "amber";
+          pillTxt = `REGIME: ${routing.dominant_regime}`;
+        } else {
+          pillCls = "green";
+          pillTxt = "ACTIVE";
+        }
         return `<div class="card" style="padding:14px 16px">
           <div class="item-head">
             <strong>${esc(b.display_name)}</strong>
-            <span class="pill ${b.enabled ? "green" : "amber"}">${b.enabled ? "ON" : "PAUSED"}</span>
+            <span class="pill ${pillCls}">${esc(pillTxt)}</span>
           </div>
-          <div class="mono muted" style="font-size:11px">${esc(b.bot_id)} · Stage: ${esc(stages[b.bot_id] || "SHADOW")} · Eff Risk: ${b.effective_risk_pct}%</div>
-          <div class="muted" style="font-size:11px;margin-top:3px">${esc(b.heartbeat?.last_message || "Standby")}</div>
+          <div class="mono muted" style="font-size:11px">${esc(b.bot_id)} · ${esc(stage)} · Risk ${b.effective_risk_pct}%</div>
+          <div class="muted" style="font-size:11px;margin-top:3px">${esc(routing?.reason || b.heartbeat?.last_message || "Standby")}</div>
           ${symHtml}
           ${engHtml}
           <div class="head-actions" style="margin-top:10px">
@@ -1726,14 +2588,51 @@
 
   // ---- Wire Controls ----
   function bindEvents() {
+    // Live Scroll-Position HUD (rail + percentage + active section title in sticky footer)
+    const contentEl = document.querySelector("main.content");
+    function updateScrollHud() {
+      const rail = $("scroll-progress-rail");
+      const pill = $("scroll-pos-pill");
+      if (!contentEl || !rail || !pill) return;
+      const maxScroll = Math.max(0, contentEl.scrollHeight - contentEl.clientHeight);
+      const st = contentEl.scrollTop;
+      const pct = maxScroll > 4 ? Math.min(100, Math.round((st / maxScroll) * 100)) : 0;
+      rail.style.width = `${pct}%`;
+      // Find first visible card/widget title inside active view
+      let secLbl = "";
+      const activeView = document.querySelector(".view.active");
+      if (activeView) {
+        const cTop = contentEl.getBoundingClientRect().top;
+        const heads = activeView.querySelectorAll(".card-title, .wb-wtitle");
+        for (const h of heads) {
+          const r = h.getBoundingClientRect();
+          if (r.bottom >= cTop + 10) {
+            secLbl = (h.textContent || "").replace(/^::\s*/, "").trim().slice(0, 22);
+            break;
+          }
+        }
+      }
+      const posWord = maxScroll <= 4 ? "ALL" : pct === 0 ? "TOP" : pct >= 99 ? "END" : `${pct}%`;
+      pill.textContent = secLbl ? `↕ ${posWord} · ${secLbl}` : `↕ ${posWord} · ${pct}%`;
+    }
+    if (contentEl) {
+      contentEl.addEventListener("scroll", updateScrollHud, { passive: true });
+      window.addEventListener("resize", updateScrollHud, { passive: true });
+      setTimeout(updateScrollHud, 250);
+    }
+
     // Sidebar navigation
     document.querySelectorAll(".nav-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.view = btn.getAttribute("data-view");
         document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b === btn));
         document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${state.view}`));
+        if (contentEl) contentEl.scrollTop = 0;
         if (state.view === "dashboard") renderPerfChart();
         if (state.view === "observatory") renderAllMarketCharts();
+        if (state.view === "workbench" && typeof window.loadWorkbenchView === "function") window.loadWorkbenchView();
+        if (window.JervisTerminalPro?.onViewActivated) window.JervisTerminalPro.onViewActivated(state.view);
+        setTimeout(updateScrollHud, 80);
       });
     });
 
@@ -1753,8 +2652,42 @@
     );
     $("btn-refresh-markets")?.addEventListener("click", async () => {
       await api("/api/terminal/markets/refresh", { method: "POST" });
-      toast("Refreshed market data & news feeds");
+      toast("Refreshed market data, NSE Kenya & news feeds");
       refreshObservatoryData();
+    });
+    document.querySelectorAll("#movers-scope-group .seg-btn").forEach((b) =>
+      b.addEventListener("click", () => {
+        document.querySelectorAll("#movers-scope-group .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        loadObservatoryMovers(b.getAttribute("data-scope") || "NSE", state.moversTab);
+      })
+    );
+    document.querySelectorAll("#movers-tab-group .seg-btn").forEach((b) =>
+      b.addEventListener("click", () => {
+        document.querySelectorAll("#movers-tab-group .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
+        loadObservatoryMovers(state.moversScope, b.getAttribute("data-tab") || "gainers");
+      })
+    );
+    $("btn-refresh-poly")?.addEventListener("click", async () => {
+      try {
+        const res = await api("/api/terminal/predictions?force=true");
+        renderPredictionMarkets(res.predictions);
+        toast("Refreshed live Prediction Markets");
+      } catch (err) {
+        toast(`Prediction markets error: ${err.message}`);
+      }
+    });
+    $("btn-gen-desk-briefing")?.addEventListener("click", async () => {
+      const btn = $("btn-gen-desk-briefing");
+      if (btn) { btn.disabled = true; btn.textContent = "Generating…"; }
+      try {
+        await api("/api/intelligence/briefing", { method: "POST", body: JSON.stringify({ allow_llm_call: false }) });
+        toast("Generated Desk Analyst AI Briefing");
+        await refreshAll();
+      } catch (err) {
+        toast(`Briefing error: ${err.message}`);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "Generate AI Briefing"; }
+      }
     });
     $("terminal-cmd-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -2044,9 +2977,77 @@
     });
   }
 
+  window.JervisApp = {
+    api,
+    esc,
+    toast,
+    fmtMoney,
+    clsSign,
+    downloadCsvRows,
+    runTerminalCommand,
+    refreshObservatoryData,
+    switchView(viewId) {
+      const btn = document.querySelector(`.nav-btn[data-view="${viewId}"]`);
+      if (btn) btn.click();
+    },
+    getState: () => state,
+  };
+  window.switchView = window.JervisApp.switchView;
+
+  syncThemeBadge();
   installDialogLightDismissFallback();
   bindEvents();
+
+  // Desktop App integration (PyWebView native bridge + ?view= deep-link for detached multi-monitor windows)
+  (function initDesktopFeatures() {
+    const params = new URLSearchParams(window.location.search);
+    const isDesktop = params.get("desktop") === "1" || Boolean(window.pywebview);
+    const reqView = params.get("view");
+    if (reqView) {
+      setTimeout(() => {
+        const btn = document.querySelector(`.nav-btn[data-view="${reqView}"]`);
+        if (btn) btn.click();
+      }, 60);
+    }
+    const showDesktopBar = () => {
+      const bar = $("desktop-controls");
+      if (bar) bar.classList.remove("hidden");
+    };
+    if (isDesktop) showDesktopBar();
+    window.addEventListener("pywebviewready", showDesktopBar);
+
+    $("btn-desk-popout")?.addEventListener("click", async () => {
+      const curView = state.view || "workbench";
+      if (window.pywebview?.api?.open_detached_window) {
+        await window.pywebview.api.open_detached_window(curView, `Jervis Terminal — ${curView.toUpperCase()}`);
+        toast(`Opened detached ${curView.toUpperCase()} desktop window`);
+      } else {
+        window.open(`${window.location.origin}/?desktop=1&view=${encodeURIComponent(curView)}`, "_blank", "width=1280,height=820");
+      }
+    });
+    $("btn-desk-pin")?.addEventListener("click", async () => {
+      if (!window.pywebview?.api?.toggle_always_on_top) return toast("Always-on-top requires Desktop App mode");
+      const res = await window.pywebview.api.toggle_always_on_top();
+      const btn = $("btn-desk-pin");
+      btn?.classList.toggle("active", Boolean(res?.always_on_top));
+      btn?.setAttribute("aria-pressed", res?.always_on_top ? "true" : "false");
+      toast(res?.always_on_top ? "Window pinned Always-on-Top" : "Window unpinned");
+    });
+    $("btn-desk-fullscreen")?.addEventListener("click", async () => {
+      if (window.pywebview?.api?.toggle_fullscreen) {
+        await window.pywebview.api.toggle_fullscreen();
+      } else if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.();
+      } else {
+        document.exitFullscreen?.();
+      }
+    });
+  })();
+
   refreshAll();
   connectSSE();
-  setInterval(refreshObservatoryData, 8000);
+  // Lightweight periodic fallback pulse (30s, only when tab visible); real-time updates push immediately via SSE
+  setInterval(() => {
+    if (!document.hidden && !state.isChartDragging) refreshObservatoryData();
+  }, 30000);
 })();

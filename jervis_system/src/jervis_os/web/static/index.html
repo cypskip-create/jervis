@@ -6,14 +6,15 @@
   <meta name="color-scheme" content="dark light" />
   <script>
     try {
-      const saved = localStorage.getItem("color-scheme") || "dark";
-      if (saved === "light" || saved === "dark") {
+      const saved = localStorage.getItem("color-scheme") || "terminal";
+      if (saved === "light" || saved === "dark" || saved === "terminal") {
         document.documentElement.setAttribute("data-theme", saved);
-        document.querySelector('meta[name="color-scheme"]').content = saved;
+        document.querySelector('meta[name="color-scheme"]').content = saved === "light" ? "light" : "dark";
       }
     } catch (_) {}
   </script>
-  <title>Jervis Autonomous Trading OS v2</title>
+  <title>Jervis Autonomous Trading OS v2 — Terminal Workstation</title>
+  <link rel="icon" type="image/x-icon" href="/static/jervis_icon.ico" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -36,6 +37,22 @@
         <button type="button" class="nav-btn" data-view="observatory">
           <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5a8.5 8.5 0 0 1 0 11M8 2.5a8.5 8.5 0 0 0 0 11"/></svg>
           <span>Observatory</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="workbench">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.8" y="2" width="5.5" height="6" rx="1"/><rect x="8.7" y="2" width="5.5" height="4" rx="1"/><rect x="8.7" y="7.5" width="5.5" height="6.5" rx="1"/><rect x="1.8" y="9.5" width="5.5" height="4.5" rx="1"/></svg>
+          <span>Workbench</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="charts">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 3v10M4 5.5h0M8 2v12M12 4v8"/><rect x="2.7" y="5.5" width="2.6" height="4.5" fill="currentColor" stroke="none"/><rect x="6.7" y="4.5" width="2.6" height="5" fill="currentColor" stroke="none"/><rect x="10.7" y="6" width="2.6" height="3.5" fill="currentColor" stroke="none"/></svg>
+          <span>Pro Charts (G)</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="research">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 2.5h10v11H3z"/><path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3.5"/></svg>
+          <span>Research &amp; BI</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="quant">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 12.5L5.5 7l3 3L13.5 3.5"/><circle cx="5.5" cy="7" r="1.2" fill="currentColor"/><circle cx="8.5" cy="10" r="1.2" fill="currentColor"/><circle cx="13.5" cy="3.5" r="1.2" fill="currentColor"/></svg>
+          <span>Quant Lab</span>
         </button>
         <button type="button" class="nav-btn" data-view="journal">
           <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="11" rx="1.5"/><path d="M5 1.8v2.4M11 1.8v2.4M2 6.5h12"/></svg>
@@ -84,6 +101,81 @@
         </div>
 
         <div class="topbar-controls">
+          <form id="global-go-form" class="go-bar" autocomplete="off">
+            <span class="go-prefix">&gt;</span>
+            <input type="text" id="global-go-input" class="go-input" list="go-command-list" placeholder="EURUSD GP, BI, BQNT… (Ctrl+K)" aria-label="Terminal GO command" />
+            <button type="submit" class="go-btn">GO</button>
+            <datalist id="go-command-list">
+              <option value="SCOM GP"></option>
+              <option value="SCOM FA"></option>
+              <option value="SCOM ANR"></option>
+              <option value="SCOM OMON"></option>
+              <option value="SCOM RV"></option>
+              <option value="SCOM ERN"></option>
+              <option value="SCOM FIL"></option>
+              <option value="SCOM HDS"></option>
+              <option value="SCOM SPLC"></option>
+              <option value="WORKBENCH"></option>
+              <option value="WEI"></option>
+              <option value="SECP"></option>
+              <option value="SOVR"></option>
+              <option value="CHOKE"></option>
+              <option value="DOCS"></option>
+              <option value="MMF"></option>
+              <option value="FG"></option>
+              <option value="RRG"></option>
+              <option value="KELLY"></option>
+              <option value="EQTY FA"></option>
+              <option value="KCB FA"></option>
+              <option value="EABL FA"></option>
+              <option value="SCBK FA"></option>
+              <option value="NSE"></option>
+              <option value="MOST"></option>
+              <option value="POLY"></option>
+              <option value="EURUSD GP"></option>
+              <option value="XAUUSD GP"></option>
+              <option value="NAS100 GP"></option>
+              <option value="BTCUSDT GP"></option>
+              <option value="USDKES GP"></option>
+              <option value="G"></option>
+              <option value="G1"></option>
+              <option value="G2"></option>
+              <option value="G3"></option>
+              <option value="GIP"></option>
+              <option value="MAPS"></option>
+              <option value="IMAP"></option>
+              <option value="OPT"></option>
+              <option value="ML"></option>
+              <option value="OVME"></option>
+              <option value="YAS"></option>
+              <option value="EMSX"></option>
+              <option value="LEDGER"></option>
+              <option value="BTCUSDT DEPTH"></option>
+              <option value="BI"></option>
+              <option value="BECO"></option>
+              <option value="INDX"></option>
+              <option value="BQNT"></option>
+              <option value="BQL"></option>
+              <option value="PORT"></option>
+              <option value="CORR"></option>
+              <option value="RMS"></option>
+              <option value="TOP"></option>
+              <option value="TREN"></option>
+              <option value="ECO"></option>
+              <option value="FXC"></option>
+              <option value="CRYP"></option>
+              <option value="MACRO"></option>
+              <option value="VOL"></option>
+              <option value="HRP"></option>
+              <option value="ALPHA"></option>
+              <option value="ASKB"></option>
+              <option value="WAREHOUSE"></option>
+              <option value="BOTS"></option>
+            </datalist>
+          </form>
+
+          <button type="button" id="btn-open-askb" class="askb-pill" title="Open ASKB Research Copilot (Alt+A)">ASKB</button>
+
           <button type="button" id="autopilot-pill" class="ap-pill ok" title="Autopilot status">
             <span class="dot green" id="ap-pill-dot"></span>
             <span id="ap-pill-text">Autopilot</span>
@@ -99,14 +191,32 @@
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M1.5 8s2.3-4 6.5-4 6.5 4 6.5 4-2.3 4-6.5 4-6.5-4-6.5-4z"/><circle cx="8" cy="8" r="1.8"/></svg>
           </button>
 
-          <button type="button" id="btn-theme" class="icon-btn" title="Toggle theme" aria-label="Toggle color theme">
-            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M12.6 3.4l-1.1 1.1M4.5 11.5l-1.1 1.1"/></svg>
+          <button type="button" id="btn-theme" class="btn-secondary" title="Cycle theme: Terminal Pro / Dark / Light" aria-label="Cycle color theme">
+            <span id="theme-label">TERM</span>
           </button>
+
+          <div id="desktop-controls" class="desktop-ctrls hidden" role="group" aria-label="Desktop Window Controls">
+            <button type="button" id="btn-desk-popout" class="btn-secondary" title="Open current view in a detached multi-monitor desktop window">❐ Pop Out</button>
+            <button type="button" id="btn-desk-pin" class="icon-btn" title="Toggle Always-on-Top window" aria-pressed="false">📌</button>
+            <button type="button" id="btn-desk-fullscreen" class="icon-btn" title="Toggle Fullscreen (F11)">⛶</button>
+          </div>
 
           <button type="button" id="btn-sync" class="btn-secondary">Sync</button>
           <button type="button" id="btn-emergency-flatten" class="btn-danger">Flatten</button>
         </div>
       </header>
+
+      <!-- Global World Clocks & Auto-Sync Status Strip -->
+      <div class="clocks-strip" id="world-clocks-strip" aria-label="Global Market Sessions">
+        <div class="clocks-group" id="world-clocks-items"></div>
+        <div class="clocks-meta mono" style="display:flex;align-items:center;gap:10px">
+          <span id="autosync-status-badge" class="autosync-pill"><span class="dot green"></span> AUTO-SYNC LIVE</span>
+          <span id="warehouse-strip-meta">Warehouse: loading…</span>
+        </div>
+      </div>
+
+      <!-- Live Auto-Pulsing Multi-Asset Ticker Tape (NSE Kenya + FX + Gold + Crypto) -->
+      <div class="ticker-tape" id="live-ticker-tape" aria-label="Live Market Ticker Tape"></div>
 
       <!-- Critical Alert Banner (only shown when P0 action is required) -->
       <div id="p0-banner" class="p0-banner hidden" role="alert">
@@ -212,13 +322,21 @@
               <button type="button" id="btn-refresh-markets" class="btn-secondary">Refresh</button>
             </form>
             <div class="cmd-chips" id="terminal-cmd-chips">
+              <button type="button" class="cmd-chip" data-cmd="NSE">NSE KENYA</button>
+              <button type="button" class="cmd-chip" data-cmd="MOST">MOVERS</button>
+              <button type="button" class="cmd-chip" data-cmd="POLY">PREDICTIONS</button>
+              <button type="button" class="cmd-chip" data-cmd="SCOM FA">SCOM FA</button>
+              <button type="button" class="cmd-chip" data-cmd="BI">BI RESEARCH</button>
+              <button type="button" class="cmd-chip" data-cmd="BQNT">BQUANT</button>
+              <button type="button" class="cmd-chip" data-cmd="IMAP">IMAP HEAT</button>
+              <button type="button" class="cmd-chip" data-cmd="BECO">BECO / WIRP</button>
+              <button type="button" class="cmd-chip" data-cmd="INDX">INDICES</button>
               <button type="button" class="cmd-chip" data-cmd="MACRO">MACRO</button>
               <button type="button" class="cmd-chip" data-cmd="VOL">VOLATILITY</button>
               <button type="button" class="cmd-chip" data-cmd="HRP">RISK PARITY</button>
               <button type="button" class="cmd-chip" data-cmd="ALPHA">SIGNALS</button>
               <button type="button" class="cmd-chip" data-cmd="FXC">FOREX</button>
               <button type="button" class="cmd-chip" data-cmd="CRYP">CRYPTO</button>
-              <button type="button" class="cmd-chip" data-cmd="NSE">NSE</button>
               <button type="button" class="cmd-chip" data-cmd="PORT">PORTFOLIO</button>
               <button type="button" class="cmd-chip" data-cmd="CORR">CORRELATION</button>
               <button type="button" class="cmd-chip" data-cmd="TOP">NEWS</button>
@@ -229,13 +347,92 @@
           <!-- Macro & Risk Posture Ribbon -->
           <section class="kpi-ribbon-5" id="obs-macro-ribbon" aria-label="Macro Posture"></section>
 
-          <!-- 3-Market Charts & Quotes: Forex | Crypto | Stock Market (NSE Kenya & Global) -->
-          <section class="grid-3">
-            <!-- FOREX MARKET + CHART -->
-            <div class="card">
+          <!-- Gloomberb-Style High-Density Desk: Live NSE & Global Market Movers | Prediction Markets (POLY) -->
+          <section class="grid-movers-poly">
+            <div class="card gloom-pane">
               <div class="card-head">
                 <div class="title-row">
-                  <h2 class="card-title">Forex Market</h2>
+                  <h2 class="card-title gloom-title">:: Market Movers (NSE Kenya &amp; Global)</h2>
+                  <span class="card-sub mono" id="obs-movers-meta">Live NSE Board</span>
+                </div>
+                <div class="head-actions">
+                  <div class="seg-group" id="movers-scope-group" role="group" aria-label="Movers market scope">
+                    <button type="button" class="seg-btn active" data-scope="NSE">NSE Kenya</button>
+                    <button type="button" class="seg-btn" data-scope="FOREX">FX &amp; Gold</button>
+                    <button type="button" class="seg-btn" data-scope="CRYPTO">Crypto</button>
+                    <button type="button" class="seg-btn" data-scope="ALL">All</button>
+                  </div>
+                  <div class="seg-group" id="movers-tab-group" role="group" aria-label="Movers ranking tab">
+                    <button type="button" class="seg-btn active" data-tab="gainers">Gainers</button>
+                    <button type="button" class="seg-btn" data-tab="losers">Losers</button>
+                    <button type="button" class="seg-btn" data-tab="active">Most Active</button>
+                    <button type="button" class="seg-btn" data-tab="yield">Div Yield</button>
+                  </div>
+                </div>
+              </div>
+              <div id="obs-nse-breadth-bar" class="breadth-strip"></div>
+              <div class="table-wrap" style="max-height:310px;overflow-y:auto">
+                <table class="data-table compact-tbl">
+                  <thead>
+                    <tr>
+                      <th class="num">#</th><th>Ticker</th><th>Name</th><th class="num">Last</th>
+                      <th class="num">Chg %</th><th class="num">Vol</th><th class="num">V/Avg</th>
+                      <th class="num">Yield / PE</th>
+                    </tr>
+                  </thead>
+                  <tbody id="obs-movers-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card gloom-pane">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title gloom-title">:: Prediction Markets (POLY)</h2>
+                  <span class="card-sub mono" id="obs-poly-meta">Live Odds</span>
+                </div>
+                <button type="button" id="btn-refresh-poly" class="btn-secondary">Refresh</button>
+              </div>
+              <div id="obs-poly-detail" class="poly-focus-box"></div>
+              <div id="obs-poly-list" class="stack-list scroll-list" style="max-height:220px"></div>
+            </div>
+          </section>
+
+          <!-- 3-Market Charts & Quotes: Kenyan Stock Market (NSE) | Forex Market | Crypto Market -->
+          <section class="grid-3">
+            <!-- KENYAN STOCK MARKET (NSE) PRIMARY PANEL -->
+            <div class="card gloom-pane">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title gloom-title">:: Kenyan Stock Market (NSE)</h2>
+                </div>
+                <span class="card-sub" id="obs-nse-sub"></span>
+              </div>
+              <div class="mkt-tabs" id="stock-chart-tabs">
+                <button type="button" class="mkt-tab active" data-sym="SCOM">SCOM</button>
+                <button type="button" class="mkt-tab" data-sym="EQTY">EQTY</button>
+                <button type="button" class="mkt-tab" data-sym="KCB">KCB</button>
+                <button type="button" class="mkt-tab" data-sym="EABL">EABL</button>
+                <button type="button" class="mkt-tab" data-sym="SCBK">SCBK</button>
+                <button type="button" class="mkt-tab" data-sym="NASI">NASI</button>
+                <button type="button" class="mkt-tab" data-sym="NAS100">NAS100</button>
+              </div>
+              <div class="mkt-chart-head" id="stock-chart-head"></div>
+              <div class="mkt-chart-wrap"><svg id="stock-chart-svg" class="mkt-chart-svg" preserveAspectRatio="none"></svg></div>
+              <div id="obs-nse-macro" class="muted mono" style="font-size:11px;margin-bottom:6px"></div>
+              <div class="table-wrap">
+                <table class="data-table compact-tbl">
+                  <thead><tr><th>Counter</th><th class="num">KES</th><th class="num">Chg %</th><th class="num">Yield</th></tr></thead>
+                  <tbody id="obs-nse-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- FOREX MARKET + CHART -->
+            <div class="card gloom-pane">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title gloom-title">:: Forex &amp; Metals</h2>
                 </div>
                 <span class="card-sub" id="obs-fx-sub"></span>
               </div>
@@ -249,7 +446,7 @@
               <div class="mkt-chart-head" id="fx-chart-head"></div>
               <div class="mkt-chart-wrap"><svg id="fx-chart-svg" class="mkt-chart-svg" preserveAspectRatio="none"></svg></div>
               <div class="table-wrap">
-                <table class="data-table">
+                <table class="data-table compact-tbl">
                   <thead><tr><th>Pair</th><th class="num">Price</th><th class="num">24h %</th></tr></thead>
                   <tbody id="obs-fx-body"></tbody>
                 </table>
@@ -257,10 +454,10 @@
             </div>
 
             <!-- CRYPTO MARKET + CHART -->
-            <div class="card">
+            <div class="card gloom-pane">
               <div class="card-head">
                 <div class="title-row">
-                  <h2 class="card-title">Crypto Market</h2>
+                  <h2 class="card-title gloom-title">:: Crypto Market (24/7)</h2>
                 </div>
                 <span class="card-sub" id="obs-crypto-sub"></span>
               </div>
@@ -274,36 +471,9 @@
               <div class="mkt-chart-head" id="crypto-chart-head"></div>
               <div class="mkt-chart-wrap"><svg id="crypto-chart-svg" class="mkt-chart-svg" preserveAspectRatio="none"></svg></div>
               <div class="table-wrap">
-                <table class="data-table">
+                <table class="data-table compact-tbl">
                   <thead><tr><th>Asset</th><th class="num">Price</th><th class="num">24h %</th></tr></thead>
                   <tbody id="obs-crypto-body"></tbody>
-                </table>
-              </div>
-            </div>
-
-            <!-- KENYAN STOCK MARKET (NSE) & STOCKS + CHART -->
-            <div class="card">
-              <div class="card-head">
-                <div class="title-row">
-                  <h2 class="card-title">Kenyan Stock Market (NSE)</h2>
-                </div>
-                <span class="card-sub" id="obs-nse-sub"></span>
-              </div>
-              <div class="mkt-tabs" id="stock-chart-tabs">
-                <button type="button" class="mkt-tab active" data-sym="NAS100">NAS100</button>
-                <button type="button" class="mkt-tab" data-sym="SPX500">SPX500</button>
-                <button type="button" class="mkt-tab" data-sym="SCOM">SCOM</button>
-                <button type="button" class="mkt-tab" data-sym="EQTY">EQTY</button>
-                <button type="button" class="mkt-tab" data-sym="KCB">KCB</button>
-                <button type="button" class="mkt-tab" data-sym="NASI">NASI</button>
-              </div>
-              <div class="mkt-chart-head" id="stock-chart-head"></div>
-              <div class="mkt-chart-wrap"><svg id="stock-chart-svg" class="mkt-chart-svg" preserveAspectRatio="none"></svg></div>
-              <div id="obs-nse-macro" class="muted" style="font-size:11px;margin-bottom:6px"></div>
-              <div class="table-wrap">
-                <table class="data-table">
-                  <thead><tr><th>Counter</th><th class="num">KES</th><th class="num">Chg %</th><th class="num">Yield</th></tr></thead>
-                  <tbody id="obs-nse-body"></tbody>
                 </table>
               </div>
             </div>
@@ -328,6 +498,7 @@
                 <div class="title-row">
                   <h2 class="card-title">Portfolio &amp; FX Carry (USD / KES)</h2>
                 </div>
+                <button type="button" id="btn-open-holding-dlg" class="btn-secondary">+ Holding</button>
               </div>
               <div id="obs-port-summary" class="stack-list"></div>
               <div class="sub-head">FX Carry Differentials</div>
@@ -394,24 +565,610 @@
             </div>
           </section>
 
-          <!-- News Wire & Global Benchmarks -->
+          <!-- Live Kenyan Market News & Dividends | Global Macro Wire & Benchmarks -->
+          <section class="grid-2">
+            <div class="card gloom-pane">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title gloom-title">:: Kenya NSE Live News &amp; Corporate Actions</h2>
+                </div>
+                <span class="subtle-pill" id="obs-ke-news-badge">NSE Wire</span>
+              </div>
+              <div id="obs-nse-corp-actions" class="corp-strip"></div>
+              <div id="obs-kenya-news-wire" class="stack-list scroll-list"></div>
+            </div>
+
+            <div class="card gloom-pane">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title gloom-title">:: Global Macro Wire &amp; Benchmarks</h2>
+                </div>
+              </div>
+              <div id="obs-news-wire" class="stack-list scroll-list" style="max-height:220px;margin-bottom:10px"></div>
+              <div class="sub-head">Macro Indices &amp; Commodities</div>
+              <div id="obs-indices-strip" class="stack-list scroll-list" style="max-height:150px"></div>
+            </div>
+          </section>
+        </section>
+
+        <!-- ================= VIEW 2B: PRO CHARTS (G) & IMAP HEAT-GRID ================= -->
+        <section id="view-charts" class="view">
+          <section class="card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Pro Multi-Chart Workbench (G / GP / COMP)</h2>
+                <span class="card-sub mono" id="pro-chart-meta">EURUSD · H1</span>
+              </div>
+              <div class="head-actions">
+                <div class="seg-group" id="pro-layout-group" role="group" aria-label="Chart layout">
+                  <button type="button" class="seg-btn active" data-layout="single">Single</button>
+                  <button type="button" class="seg-btn" data-layout="quad">2×2 Quad</button>
+                  <button type="button" class="seg-btn" data-layout="comp">COMP Overlay</button>
+                </div>
+                <div class="seg-group" id="pro-style-group" role="group" aria-label="Chart style">
+                  <button type="button" class="seg-btn active" data-cstyle="candles">Candles</button>
+                  <button type="button" class="seg-btn" data-cstyle="ohlc">OHLC</button>
+                  <button type="button" class="seg-btn" data-cstyle="line">Line</button>
+                </div>
+                <div class="seg-group" id="pro-tf-group" role="group" aria-label="Timeframe">
+                  <button type="button" class="seg-btn" data-tf="M15">M15</button>
+                  <button type="button" class="seg-btn active" data-tf="H1">H1</button>
+                  <button type="button" class="seg-btn" data-tf="H4">H4</button>
+                  <button type="button" class="seg-btn" data-tf="D1">D1</button>
+                  <button type="button" class="seg-btn" data-tf="W1">W1</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="filter-bar">
+              <select id="pro-sym-select" class="ctrl-select mono" style="min-width:142px">
+                <optgroup label="NSE Kenya Stocks">
+                  <option value="SCOM">SCOM (Safaricom)</option>
+                  <option value="EQTY">EQTY (Equity)</option>
+                  <option value="KCB">KCB (KCB Group)</option>
+                  <option value="EABL">EABL (Breweries)</option>
+                  <option value="SCBK">SCBK (StanChart)</option>
+                  <option value="COOP">COOP (Co-op Bank)</option>
+                  <option value="ABSA">ABSA (Absa KE)</option>
+                  <option value="NCBA">NCBA (NCBA)</option>
+                  <option value="KEGN">KEGN (KenGen)</option>
+                  <option value="KPLC">KPLC (Kenya Power)</option>
+                  <option value="NASI">NASI (NSE Index)</option>
+                </optgroup>
+                <optgroup label="Forex, Metals &amp; Indices">
+                  <option value="EURUSD" selected>EURUSD</option>
+                  <option value="GBPUSD">GBPUSD</option>
+                  <option value="USDJPY">USDJPY</option>
+                  <option value="USDCAD">USDCAD</option>
+                  <option value="XAUUSD">XAUUSD</option>
+                  <option value="USDKES">USDKES</option>
+                  <option value="NAS100">NAS100</option>
+                  <option value="SPX500">SPX500</option>
+                  <option value="DXY">DXY</option>
+                </optgroup>
+                <optgroup label="Crypto (24/7)">
+                  <option value="BTCUSDT">BTCUSDT</option>
+                  <option value="ETHUSDT">ETHUSDT</option>
+                  <option value="SOLUSDT">SOLUSDT</option>
+                </optgroup>
+              </select>
+              <label class="inline-check"><input type="checkbox" class="cb-study" data-study="ema20" checked /> EMA 20</label>
+              <label class="inline-check"><input type="checkbox" class="cb-study" data-study="ema50" checked /> EMA 50</label>
+              <label class="inline-check"><input type="checkbox" class="cb-study" data-study="ema200" /> EMA 200</label>
+              <label class="inline-check"><input type="checkbox" class="cb-study" data-study="donchian" checked /> Donchian 20</label>
+              <label class="inline-check"><input type="checkbox" class="cb-study" data-study="bb" /> Bollinger</label>
+              <label class="inline-check"><input type="checkbox" class="cb-study" data-study="sr" checked /> PWH/PWL/WO</label>
+              <label class="inline-check"><input type="checkbox" class="cb-study" data-study="positions" checked /> MT5 Entry/SL/TP</label>
+              <div class="seg-group" id="pro-subpanel-group" style="margin-left:auto">
+                <button type="button" class="seg-btn active" data-sub="volume">Vol</button>
+                <button type="button" class="seg-btn" data-sub="rsi">RSI 14</button>
+                <button type="button" class="seg-btn" data-sub="macd">MACD</button>
+                <button type="button" class="seg-btn" data-sub="ret">1D Hist</button>
+              </div>
+            </div>
+
+            <!-- Quick Kenya NSE / Core FX Switcher + Zoom Controls -->
+            <div class="cmd-chips" id="pro-quick-syms" style="margin-top:-2px;margin-bottom:8px">
+              <button type="button" class="cmd-chip" data-psym="SCOM">SCOM</button>
+              <button type="button" class="cmd-chip" data-psym="EQTY">EQTY</button>
+              <button type="button" class="cmd-chip" data-psym="KCB">KCB</button>
+              <button type="button" class="cmd-chip" data-psym="EABL">EABL</button>
+              <button type="button" class="cmd-chip" data-psym="SCBK">SCBK</button>
+              <button type="button" class="cmd-chip" data-psym="NASI">NASI</button>
+              <button type="button" class="cmd-chip" data-psym="USDKES">USDKES</button>
+              <button type="button" class="cmd-chip" data-psym="EURUSD">EURUSD</button>
+              <button type="button" class="cmd-chip" data-psym="XAUUSD">XAUUSD</button>
+              <button type="button" class="cmd-chip" data-psym="NAS100">NAS100</button>
+              <button type="button" class="cmd-chip" data-psym="BTCUSDT">BTCUSDT</button>
+              <span style="margin-left:auto;display:inline-flex;gap:4px;align-items:center">
+                <button type="button" id="btn-pro-zoom-in" class="btn-secondary" style="padding:2px 7px" title="Zoom In (+)">+</button>
+                <button type="button" id="btn-pro-zoom-out" class="btn-secondary" style="padding:2px 7px" title="Zoom Out (-)">−</button>
+                <button type="button" id="btn-pro-zoom-reset" class="btn-secondary" style="padding:2px 7px" title="Reset Zoom (0)">Reset</button>
+              </span>
+            </div>
+
+            <!-- Stage 4 & 6 Drawing Toolbar, Study Templates (G1/G2/G3), GIP Live Tick & EMSX Order Ticket -->
+            <div class="filter-bar draw-toolbar" style="margin-top:-4px">
+              <div class="seg-group" id="pro-draw-group" role="group" aria-label="Drawing tools">
+                <button type="button" class="seg-btn active" data-tool="cursor">Cursor</button>
+                <button type="button" class="seg-btn" data-tool="HLINE">H-Line</button>
+                <button type="button" class="seg-btn" data-tool="TRENDLINE">Trendline</button>
+                <button type="button" class="seg-btn" data-tool="FIB">Fib</button>
+                <button type="button" class="seg-btn" data-tool="MEASURE">Ruler %</button>
+              </div>
+              <button type="button" id="btn-clear-drawings" class="btn-secondary">Clear Drawings</button>
+              <div class="seg-group" id="pro-tpl-group" role="group" aria-label="Study templates">
+                <button type="button" class="seg-btn" data-tpl="G1">G1</button>
+                <button type="button" class="seg-btn" data-tpl="G2">G2</button>
+                <button type="button" class="seg-btn" data-tpl="G3">G3</button>
+              </div>
+              <button type="button" id="btn-toggle-gip" class="btn-secondary" aria-pressed="false">GIP Live: OFF</button>
+              <span id="draw-status-hint" class="muted mono" style="font-size:10.5px"></span>
+              <button type="button" id="btn-open-emsx" class="askb-pill" style="margin-left:auto">EMSX Order Ticket</button>
+            </div>
+
+            <!-- Single Focus Chart Pane -->
+            <div id="pro-single-pane">
+              <div class="ts-chart-hud mono" id="pro-chart-hud"></div>
+              <div class="pro-chart-wrap" style="position:relative">
+                <svg id="pro-chart-svg" class="pro-svg" preserveAspectRatio="none"></svg>
+                <div id="pro-chart-tooltip" class="chart-tooltip hidden"></div>
+              </div>
+              <div class="pro-sub-wrap"><svg id="pro-sub-svg" class="pro-svg" preserveAspectRatio="none"></svg></div>
+            </div>
+
+            <!-- 2x2 Quad Multi-Chart Pane -->
+            <div id="pro-quad-pane" class="quad-grid hidden">
+              <div class="quad-cell"><div class="mkt-chart-head" id="quad-head-0"></div><svg id="quad-svg-0" class="quad-svg" preserveAspectRatio="none"></svg></div>
+              <div class="quad-cell"><div class="mkt-chart-head" id="quad-head-1"></div><svg id="quad-svg-1" class="quad-svg" preserveAspectRatio="none"></svg></div>
+              <div class="quad-cell"><div class="mkt-chart-head" id="quad-head-2"></div><svg id="quad-svg-2" class="quad-svg" preserveAspectRatio="none"></svg></div>
+              <div class="quad-cell"><div class="mkt-chart-head" id="quad-head-3"></div><svg id="quad-svg-3" class="quad-svg" preserveAspectRatio="none"></svg></div>
+            </div>
+
+            <!-- COMP Multi-Instrument Relative Return Pane -->
+            <div id="pro-comp-pane" class="hidden">
+              <div class="filter-bar" style="margin-top:4px">
+                <input type="text" id="pro-comp-input" class="ctrl-input mono" style="flex:1" value="SCOM,EQTY,KCB,EABL" placeholder="Comma-separated tickers (e.g. SCOM,EQTY,KCB,EABL or EURUSD,XAUUSD,NAS100)" />
+                <button type="button" class="btn-secondary comp-preset-btn" data-syms="SCOM,EQTY,KCB,EABL">NSE Blue Chips</button>
+                <button type="button" class="btn-secondary comp-preset-btn" data-syms="EQTY,KCB,COOP,SCBK,ABSA">KE Banks</button>
+                <button type="button" class="btn-secondary comp-preset-btn" data-syms="EURUSD,XAUUSD,NAS100,BTCUSDT">Global Macro</button>
+                <button type="button" id="btn-run-comp" class="btn-primary">Compare (%)</button>
+              </div>
+              <div class="ts-chart-hud mono" id="pro-comp-legend"></div>
+              <div class="pro-chart-wrap"><svg id="pro-comp-svg" class="pro-svg" preserveAspectRatio="none"></svg></div>
+            </div>
+          </section>
+
+          <!-- IMAP Intraday Multi-Asset Heat-Grid -->
+          <section class="card contain-region">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Intraday Multi-Asset Heat-Grid (IMAP)</h2>
+                <span class="card-sub">Click any tile to load Candlestick Chart</span>
+              </div>
+              <button type="button" id="btn-refresh-imap" class="btn-secondary">Refresh Heat-Grid</button>
+            </div>
+            <div id="imap-groups-container" class="imap-groups"></div>
+          </section>
+        </section>
+
+        <!-- ================= VIEW 2C: RESEARCH & BI + ECONOMICS + RMS NOTES ================= -->
+        <section id="view-research" class="view">
+          <section class="bi-shell">
+            <!-- Left BI Browse Tree -->
+            <aside class="bi-tree">
+              <div class="bi-tree-head">BI Research Tree</div>
+              <div id="bi-category-list" class="bi-cat-list"></div>
+              <div class="bi-tree-head" style="margin-top:14px">Central Bank NLP</div>
+              <div id="bi-cb-nlp-list" class="stack-list"></div>
+            </aside>
+
+            <!-- Center Numbered Research Briefs & Thematic Indices -->
+            <div class="bi-main">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Featured Intelligence &amp; Strategy Research (BI)</h2>
+                </div>
+                <div class="head-actions">
+                  <button type="button" id="btn-push-daybreak" class="btn-secondary">Push Daybreak</button>
+                  <button type="button" id="btn-refresh-bi" class="btn-secondary">Refresh BI</button>
+                </div>
+              </div>
+              <div id="bi-briefs-list" class="bi-feed"></div>
+
+              <div class="sub-head">Rules-Based Thematic &amp; Transition Indices (INDX / BNEF)</div>
+              <div class="table-wrap">
+                <table class="data-table compact-tbl">
+                  <thead>
+                    <tr><th>Index</th><th>Theme</th><th class="num">Level</th><th class="num">1D %</th></tr>
+                  </thead>
+                  <tbody id="bi-indices-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- Right Spotlight Chart & Sovereign Curves -->
+            <div class="bi-side">
+              <div class="card-head">
+                <h2 class="card-title">Kenya &amp; Africa Spotlight</h2>
+                <span class="card-sub mono" id="bi-spot-sym">SCOM</span>
+              </div>
+              <div class="seg-group" id="bi-spot-chips" style="margin-bottom:8px;flex-wrap:wrap">
+                <button type="button" class="seg-btn active" data-spot="SCOM">SCOM</button>
+                <button type="button" class="seg-btn" data-spot="NASI">NASI</button>
+                <button type="button" class="seg-btn" data-spot="EQTY">EQTY</button>
+                <button type="button" class="seg-btn" data-spot="KCB">KCB</button>
+                <button type="button" class="seg-btn" data-spot="USDKES">USDKES</button>
+              </div>
+              <div class="mkt-chart-head" id="bi-spot-head"></div>
+              <div class="mkt-chart-wrap" style="height:165px"><svg id="bi-spot-svg" class="mkt-chart-svg" preserveAspectRatio="none"></svg></div>
+
+              <div class="sub-head">Kenya &amp; Africa Sovereign Curves (WB)</div>
+              <div id="bi-curves-grid" class="stack-list"></div>
+            </div>
+          </section>
+
+          <!-- WIRP Central Bank Probabilities & RMS Research Notes -->
           <section class="grid-2">
             <div class="card">
               <div class="card-head">
-                <div class="title-row">
-                  <h2 class="card-title">Market News</h2>
-                </div>
+                <h2 class="card-title">World Interest Rate Probabilities (WIRP)</h2>
               </div>
-              <div id="obs-news-wire" class="stack-list scroll-list"></div>
+              <div class="table-wrap">
+                <table class="data-table compact-tbl">
+                  <thead>
+                    <tr><th>Bank</th><th class="num">Rate</th><th>Bias</th><th class="num">Cut</th><th class="num">Hold</th><th class="num">Hike</th><th class="num">6M</th></tr>
+                  </thead>
+                  <tbody id="bi-wirp-body"></tbody>
+                </table>
+              </div>
             </div>
 
             <div class="card">
               <div class="card-head">
                 <div class="title-row">
-                  <h2 class="card-title">Global Indices &amp; Commodities</h2>
+                  <h2 class="card-title">Research Management Notes (RMS / NOTE)</h2>
+                </div>
+                <button type="button" id="btn-open-rms-dlg" class="btn-primary">+ New Thesis</button>
+              </div>
+              <div class="filter-bar">
+                <input type="search" id="rms-search-input" class="ctrl-input" style="flex:1" placeholder="Filter by ticker, stance, or keyword…" />
+                <select id="rms-stance-select" class="ctrl-select">
+                  <option value="">All Stances</option>
+                  <option value="BULLISH">BULLISH</option>
+                  <option value="BEARISH">BEARISH</option>
+                  <option value="NEUTRAL">NEUTRAL</option>
+                  <option value="WATCH">WATCH</option>
+                </select>
+              </div>
+              <div id="rms-notes-list" class="stack-list scroll-list"></div>
+            </div>
+          </section>
+
+          <!-- Upgraded Global Macro & Policy Map (MAPS <GO>) + Region Inspector -->
+          <section class="card contain-region gloom-pane">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title gloom-title">:: Global Macro &amp; Policy Map (MAPS)</h2>
+                <span class="card-sub" id="maps-selected-summary">Kenya (NSE / CBK) highlighted · Click any node to inspect</span>
+              </div>
+              <div class="head-actions">
+                <div class="seg-group" id="maps-layer-group" role="group" aria-label="Map metric layer">
+                  <button type="button" class="seg-btn active" data-layer="policy">Policy Rate</button>
+                  <button type="button" class="seg-btn" data-layer="real">Real Rate</button>
+                  <button type="button" class="seg-btn" data-layer="equity">Equity 1D%</button>
+                  <button type="button" class="seg-btn" data-layer="gdp">GDP %</button>
+                </div>
+                <div class="seg-group" id="maps-region-group" role="group" aria-label="Map region filter">
+                  <button type="button" class="seg-btn active" data-reg="ALL">Global</button>
+                  <button type="button" class="seg-btn" data-reg="Africa">Africa &amp; KE</button>
+                  <button type="button" class="seg-btn" data-reg="Europe">Europe</button>
+                  <button type="button" class="seg-btn" data-reg="Americas">Americas</button>
+                  <button type="button" class="seg-btn" data-reg="Asia-Pacific">Asia</button>
                 </div>
               </div>
-              <div id="obs-indices-strip" class="stack-list scroll-list"></div>
+            </div>
+            <div class="maps-grid">
+              <div class="maps-wrap" style="position:relative">
+                <svg id="global-maps-svg" viewBox="0 0 1000 480" class="maps-svg"></svg>
+                <div id="maps-hover-tip" class="chart-tooltip hidden"></div>
+              </div>
+              <aside class="maps-inspector" id="maps-inspector-card">
+                <div class="muted mono" style="font-size:11px">Click any country marker on the map…</div>
+              </aside>
+            </div>
+          </section>
+
+          <!-- Dedicated Kenya NSE Live News & Corporate Actions Intelligence inside Research & BI -->
+          <section class="card contain-region gloom-pane">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title gloom-title">:: Kenya NSE Market News &amp; Dividend Calendar</h2>
+                <span class="card-sub">Live scraped headlines from Business Daily, Capital FM, Business Today &amp; Soko Directory</span>
+              </div>
+              <button type="button" id="btn-refresh-bi-kenya" class="btn-secondary">Refresh Kenya Feed</button>
+            </div>
+            <div class="grid-2" style="border-bottom:0">
+              <div id="bi-kenya-news-list" class="stack-list scroll-list" style="padding-right:12px;max-height:280px"></div>
+              <div style="padding-left:14px;border-left:1px solid var(--border)">
+                <div class="sub-head" style="margin-top:0">Upcoming &amp; Recent NSE Dividends / Book Closures</div>
+                <div id="bi-kenya-corp-list" class="stack-list scroll-list" style="max-height:245px"></div>
+              </div>
+            </div>
+          </section>
+        </section>
+
+        <!-- ================= VIEW 2E: REARRANGEABLE MULTI-PANE TILING WORKBENCH ================= -->
+        <section id="view-workbench" class="view">
+          <div class="wb-toolbar">
+            <div class="wb-toolbar-left">
+              <span class="wb-badge mono">:: WORKBENCH</span>
+              <div class="seg-group" id="wb-layout-presets" role="group" aria-label="Saved workbench layouts">
+                <button type="button" class="seg-btn active" data-preset="research">Research</button>
+                <button type="button" class="seg-btn" data-preset="kenya_nse">Kenya NSE</button>
+                <button type="button" class="seg-btn" data-preset="macro">Global Macro</button>
+                <button type="button" class="seg-btn" data-preset="monitor">Trading Monitor</button>
+              </div>
+              <span class="wb-link-status mono" id="wb-linked-ticker-pill" title="Active linked security across all Amber-linked panes">🔗 SCOM:NSE</span>
+              <form id="wb-ticker-jump-form" class="wb-jump-form" autocomplete="off">
+                <input type="text" id="wb-ticker-jump-input" class="ctrl-input mono" style="width:126px;padding:3px 7px;font-size:11px" placeholder="Switch ticker…" list="go-command-list" />
+                <button type="submit" class="btn-secondary" style="padding:3px 8px;font-size:11px">Link</button>
+              </form>
+            </div>
+            <div class="wb-toolbar-right">
+              <div class="wb-add-wrap">
+                <button type="button" id="btn-wb-add-widget" class="btn-primary" style="padding:4px 10px;font-size:11px">+ Add Widget</button>
+                <div id="wb-add-menu" class="wb-add-menu hidden"></div>
+              </div>
+              <button type="button" id="btn-wb-refresh" class="btn-secondary" style="padding:4px 9px;font-size:11px">Refresh All</button>
+              <button type="button" id="btn-wb-reset" class="btn-secondary" style="padding:4px 9px;font-size:11px">Reset Layout</button>
+            </div>
+          </div>
+          <div class="wb-hint-bar mono">
+            <span>Drag any widget header (⋮⋮) onto another widget to rearrange</span>
+            <span>·</span>
+            <span>Click width (4/6/8/12) or height (⇕) to resize</span>
+            <span>·</span>
+            <span>Click any ticker in Indices, Sectors, Movers or Peers to sync all 🔗 linked panes</span>
+          </div>
+          <div id="wb-grid" class="wb-grid" aria-label="Rearrangeable multi-pane workspace"></div>
+        </section>
+
+        <!-- ================= VIEW 2D: QUANT LAB (BQNT / DUCKDB / GARCH / MAC3 / BACKTEST) ================= -->
+        <section id="view-quant" class="view">
+          <section class="kpi-ribbon-5" id="quant-warehouse-ribbon" aria-label="Quant Stack Status"></section>
+
+          <!-- Declarative BQL Query Studio -->
+          <section class="card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">BQuant Query Language Studio (BQL)</h2>
+                <span class="card-sub">Cross-asset screening &amp; GARCH volatility sizing over Parquet warehouse</span>
+              </div>
+              <button type="button" id="btn-bql-export-csv" class="btn-secondary">Export CSV</button>
+            </div>
+            <div class="cmd-chips" id="bql-preset-chips"></div>
+            <form id="bql-query-form" class="filter-bar" style="margin-top:8px">
+              <input type="text" id="bql-query-input" class="ctrl-input mono" style="flex:1" value="GET(PRICE, CHG_PCT, GARCH_VOL, VOL_SCALAR, RSI14, TREND) FOR(FOREX) ORDER BY(GARCH_VOL DESC)" />
+              <button type="submit" class="btn-primary">Run BQL</button>
+            </form>
+            <div id="bql-results-wrap" class="table-wrap"></div>
+          </section>
+
+          <!-- GARCH(1,1) Volatility Sizing | MAC3 PCA-Shrinkage Risk -->
+          <section class="grid-2">
+            <div class="card contain-region">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">GARCH(1,1) Volatility Forecast &amp; Sizing</h2>
+                  <span class="card-sub mono">σ²ₜ = ω + α·ε²ₜ₋₁ + β·σ²ₜ₋₁</span>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>Symbol</th><th class="num">Curr Vol</th><th class="num">1-Step</th><th class="num">Long-Run</th><th class="num">α+β</th><th class="num">Scalar</th><th>Regime</th></tr>
+                  </thead>
+                  <tbody id="quant-garch-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card contain-region">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">MAC3 Factor Risk &amp; PCA Shrinkage</h2>
+                  <span class="card-sub mono" id="quant-mac3-pca-meta">PCA Eigenstructure</span>
+                </div>
+              </div>
+              <div id="quant-mac3-term-strip" class="sheet-kpi-strip"></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>Symbol</th><th>Dominant Factor</th><th class="num">Sys %</th><th class="num">Idio %</th><th class="num">USD β</th><th class="num">EQ β</th></tr>
+                  </thead>
+                  <tbody id="quant-mac3-factors-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Interactive Strategy Backtest & Parameter Plateau Runner -->
+          <section class="card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Warehouse Strategy Backtest &amp; Parameter Plateau</h2>
+              </div>
+            </div>
+            <form id="quant-bt-form" class="filter-bar">
+              <select id="bt-symbol" class="ctrl-select mono">
+                <option value="EURUSD">EURUSD</option>
+                <option value="GBPUSD">GBPUSD</option>
+                <option value="USDJPY">USDJPY</option>
+                <option value="XAUUSD">XAUUSD</option>
+                <option value="NAS100">NAS100</option>
+                <option value="BTCUSDT">BTCUSDT</option>
+                <option value="SCOM">SCOM</option>
+              </select>
+              <select id="bt-strategy" class="ctrl-select">
+                <option value="DONCHIAN_BREAKOUT">Donchian Breakout</option>
+                <option value="EMA_CROSS">EMA Trend Cross</option>
+                <option value="RSI_MEAN_REVERSION">RSI Mean Reversion</option>
+              </select>
+              <select id="bt-tf" class="ctrl-select">
+                <option value="H1" selected>H1</option>
+                <option value="H4">H4</option>
+                <option value="D1">D1</option>
+              </select>
+              <input type="number" id="bt-lookback" class="ctrl-input mono" style="width:82px" value="20" min="6" max="60" title="Lookback bars" />
+              <input type="number" id="bt-tp" class="ctrl-input mono" style="width:74px" value="2.5" min="1.0" max="6.0" step="0.1" title="TP R-multiple" />
+              <button type="submit" class="btn-primary">Run Backtest</button>
+            </form>
+            <div id="quant-bt-kpis" class="sheet-kpi-strip"></div>
+            <div class="grid-2" style="border:0">
+              <div class="card" style="padding:10px 0;border:0">
+                <div class="sub-head" style="margin-top:0">Simulated Equity Curve</div>
+                <svg id="quant-bt-svg" class="bar-svg" style="height:170px" viewBox="0 0 480 170"></svg>
+              </div>
+              <div class="card" style="padding:10px 0 10px 14px;border-bottom:0">
+                <div class="sub-head" style="margin-top:0">Parameter Sensitivity Plateau</div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead><tr><th class="num">Lookback</th><th class="num">Trades</th><th class="num">Win %</th><th class="num">PF</th><th class="num">Sharpe</th><th class="num">Ret %</th><th class="num">Max DD</th></tr></thead>
+                    <tbody id="quant-bt-plateau-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Stage 5: Walk-Forward ML Forecaster & Constrained Portfolio Optimizer (OPT) -->
+          <section class="grid-2">
+            <div class="card contain-region">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Walk-Forward ML Forecaster (Layer 4)</h2>
+                </div>
+              </div>
+              <form id="quant-ml-form" class="filter-bar">
+                <select id="ml-symbol" class="ctrl-select mono">
+                  <option value="SCOM">SCOM (NSE)</option><option value="EQTY">EQTY (NSE)</option><option value="KCB">KCB (NSE)</option>
+                  <option value="EURUSD" selected>EURUSD</option><option value="GBPUSD">GBPUSD</option><option value="XAUUSD">XAUUSD</option>
+                  <option value="NAS100">NAS100</option><option value="BTCUSDT">BTCUSDT</option>
+                </select>
+                <select id="ml-tf" class="ctrl-select">
+                  <option value="H1" selected>H1</option><option value="H4">H4</option><option value="D1">D1</option>
+                </select>
+                <button type="submit" class="btn-primary">Train &amp; Forecast</button>
+              </form>
+              <div id="quant-ml-kpis" class="sheet-kpi-strip"></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Feature</th><th class="num">Train Corr to Next Ret</th></tr></thead>
+                  <tbody id="quant-ml-feats-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card contain-region">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Constrained Portfolio Optimizer (OPT)</h2>
+                </div>
+              </div>
+              <form id="quant-opt-form" class="filter-bar">
+                <select id="opt-universe" class="ctrl-select">
+                  <option value="KENYA_NSE">Kenya NSE + Gold/BTC</option>
+                  <option value="GLOBAL_MIX">Global FX + NSE Mix</option>
+                </select>
+                <select id="opt-objective" class="ctrl-select">
+                  <option value="MIN_CVAR">Min 95% CVaR (Tail Risk)</option>
+                  <option value="MAX_SHARPE">Max Sharpe (Tangency)</option>
+                  <option value="BLACK_LITTERMAN">Black-Litterman (+ RMS Views)</option>
+                </select>
+                <input type="number" id="opt-maxw" class="ctrl-input mono" style="width:70px" value="35" min="15" max="100" title="Max single asset weight %" />
+                <button type="submit" class="btn-primary">Optimize</button>
+              </form>
+              <div id="quant-opt-kpis" class="sheet-kpi-strip"></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Asset</th><th class="num">Opt Weight</th><th class="num">Equal Wt</th><th class="num">Ann Vol</th></tr></thead>
+                  <tbody id="quant-opt-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- Stage 5: OVME Option Pricer & YAS Bond / Kenya T-Bill Calculator -->
+          <section class="grid-2">
+            <div class="card contain-region">
+              <div class="card-head"><h2 class="card-title">Option Pricer &amp; Greeks (OVME)</h2></div>
+              <form id="quant-ovme-form" class="filter-bar">
+                <select id="ovme-type" class="ctrl-select"><option value="CALL">CALL</option><option value="PUT">PUT</option></select>
+                <input type="number" id="ovme-spot" class="ctrl-input mono" style="width:88px" value="2645" step="any" title="Spot" />
+                <input type="number" id="ovme-strike" class="ctrl-input mono" style="width:88px" value="2650" step="any" title="Strike" />
+                <input type="number" id="ovme-days" class="ctrl-input mono" style="width:66px" value="30" title="Days to expiry" />
+                <input type="number" id="ovme-vol" class="ctrl-input mono" style="width:66px" value="18" step="0.5" title="Vol %" />
+                <button type="submit" class="btn-primary">Price</button>
+              </form>
+              <div id="quant-ovme-out" class="sheet-kpi-strip"></div>
+            </div>
+
+            <div class="card contain-region">
+              <div class="card-head"><h2 class="card-title">Bond &amp; Kenya T-Bill Yield Pricer (YAS)</h2></div>
+              <form id="quant-yas-form" class="filter-bar">
+                <select id="yas-mode" class="ctrl-select"><option value="KENYA_TBILL">Kenya T-Bill (KES)</option><option value="COUPON_BOND">Coupon Bond</option></select>
+                <input type="number" id="yas-fv" class="ctrl-input mono" style="width:96px" value="500000" step="1000" title="Face Value" />
+                <input type="number" id="yas-yield" class="ctrl-input mono" style="width:68px" value="8.75" step="0.05" title="Yield %" />
+                <select id="yas-tenor" class="ctrl-select"><option value="91">91d</option><option value="182">182d</option><option value="364">364d</option></select>
+                <button type="submit" class="btn-primary">Calculate</button>
+              </form>
+              <div id="quant-yas-out" class="sheet-kpi-strip"></div>
+            </div>
+          </section>
+
+          <!-- Stage 5: Quant Experiment Ledger (Local MLflow) & SEC EDGAR / Crypto Depth -->
+          <section class="grid-2">
+            <div class="card contain-region">
+              <div class="card-head">
+                <h2 class="card-title">Quant Experiment Ledger</h2>
+                <button type="button" id="btn-refresh-ledger" class="btn-secondary">Refresh</button>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead><tr><th>Kind</th><th>Symbol</th><th>Run Label</th><th>Key Metrics</th><th>Time UTC</th></tr></thead>
+                  <tbody id="quant-ledger-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card contain-region gloom-pane">
+              <div class="card-head">
+                <h2 class="card-title gloom-title">:: Kenya NSE Fundamentals (FA) &amp; Crypto Depth</h2>
+              </div>
+              <div class="filter-bar">
+                <select id="edgar-sym" class="ctrl-select mono">
+                  <option value="SCOM" selected>SCOM · Safaricom</option>
+                  <option value="EQTY">EQTY · Equity Group</option>
+                  <option value="KCB">KCB · KCB Group</option>
+                  <option value="EABL">EABL · E.A. Breweries</option>
+                  <option value="SCBK">SCBK · StanChart KE</option>
+                  <option value="COOP">COOP · Co-op Bank</option>
+                  <option value="ABSA">ABSA · Absa Kenya</option>
+                  <option value="NCBA">NCBA · NCBA Group</option>
+                  <option value="BAT">BAT · BAT Kenya</option>
+                  <option value="KEGN">KEGN · KenGen</option>
+                  <option value="KPLC">KPLC · Kenya Power</option>
+                  <option value="CTUM">CTUM · Centum</option>
+                  <option value="CARB">CARB · Carbacid</option>
+                </select>
+                <button type="button" id="btn-load-edgar" class="btn-primary">Load NSE FA</button>
+                <select id="depth-sym" class="ctrl-select mono" style="margin-left:auto">
+                  <option value="BTCUSDT">BTCUSDT</option><option value="ETHUSDT">ETHUSDT</option><option value="SOLUSDT">SOLUSDT</option>
+                </select>
+                <button type="button" id="btn-load-depth" class="btn-secondary">Crypto Depth</button>
+              </div>
+              <div id="quant-l1-output" class="stack-list"></div>
             </div>
           </section>
         </section>
@@ -562,6 +1319,33 @@
 
         <!-- ================= VIEW 6: AUTOPILOT ================= -->
         <section id="view-autopilot" class="view">
+          <!-- Autonomous Risk Governor Guardrails + Live Desk AI Briefing -->
+          <section class="grid-2">
+            <div class="card gloom-pane">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title gloom-title">:: Risk Governor Guardrails &amp; Currency Exposure</h2>
+                </div>
+                <span class="subtle-pill" id="ap-health-badge">HEALTHY</span>
+              </div>
+              <div id="ap-guardrails-grid" class="guardrails-grid"></div>
+              <div class="sub-head">Live Currency Net Exposure</div>
+              <div id="ap-ccy-exposure" class="ccy-exp-grid"></div>
+            </div>
+
+            <div class="card gloom-pane">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title gloom-title">:: Live Scanner Decisions &amp; Desk Analyst</h2>
+                </div>
+                <button type="button" id="btn-gen-desk-briefing" class="btn-primary">Generate AI Briefing</button>
+              </div>
+              <div id="ap-desk-briefing-box" class="item-card" style="margin-bottom:10px"></div>
+              <div class="sub-head">Recent Entry / Filter Evaluations ("Why No Trade?")</div>
+              <div id="ap-scanner-feed" class="stack-list scroll-list" style="max-height:190px"></div>
+            </div>
+          </section>
+
           <section class="grid-2">
             <div class="card">
               <div class="card-head">
@@ -702,6 +1486,28 @@
           </section>
         </section>
       </main>
+
+      <!-- Permanently Sticky Keyboard Workspace, Scroll Position HUD & Shortcut Footer -->
+      <footer class="gloom-footer mono" id="gloom-status-bar" aria-label="Workspace Switcher and Shortcuts">
+        <div class="scroll-progress-rail" id="scroll-progress-rail" aria-hidden="true"></div>
+        <div class="gloom-ws-tabs">
+          <button type="button" class="gloom-ws-btn active" data-ws="dashboard">^1 Dashboard</button>
+          <button type="button" class="gloom-ws-btn" data-ws="observatory">^2 Monitor</button>
+          <button type="button" class="gloom-ws-btn" data-ws="charts">^3 Pro Charts</button>
+          <button type="button" class="gloom-ws-btn" data-ws="research">^4 Research &amp; NSE</button>
+          <button type="button" class="gloom-ws-btn" data-ws="quant">^5 Quant Lab</button>
+          <button type="button" class="gloom-ws-btn" data-ws="autopilot">^6 Autopilot</button>
+          <button type="button" class="gloom-ws-btn" data-ws="workbench">^7 Workbench</button>
+        </div>
+        <div class="gloom-hints">
+          <span id="scroll-pos-pill" class="scroll-pos-pill" title="Current scroll position inside workspace">↕ TOP · 0%</span>
+          <span>[Ctrl+P / `] cmd</span>
+          <span>[Alt+1-7] workspace</span>
+          <span>[+/-] zoom</span>
+          <span>[r] refresh</span>
+          <span>[Alt+A] ASKB</span>
+        </div>
+      </footer>
     </div>
   </div>
 
@@ -816,8 +1622,110 @@
     </div>
   </dialog>
 
+  <!-- ASKB Research Copilot Dialog -->
+  <dialog id="askb-dialog" class="askb-dialog" closedby="any" aria-labelledby="askb-title">
+    <div class="askb-shell">
+      <aside class="askb-side">
+        <div class="askb-brand">
+          <span class="askb-glyph">B</span>
+          <div>
+            <div id="askb-title" class="askb-brand-title">ASKB</div>
+            <div class="askb-brand-sub">Markets &amp; Desk Research</div>
+          </div>
+        </div>
+        <div class="askb-side-head">Workflows</div>
+        <div id="askb-workflows-list" class="askb-list"></div>
+        <div class="askb-side-head">Favorites</div>
+        <div id="askb-favorites-list" class="askb-list"></div>
+        <div class="askb-side-head">History</div>
+        <div id="askb-history-list" class="askb-list"></div>
+      </aside>
+      <div class="askb-main">
+        <div class="askb-head">
+          <span class="muted">Grounded in live quotes, GARCH/MAC3 risk, MT5 positions, PORT VaR, news &amp; RMS notes</span>
+          <form method="dialog"><button type="submit" value="cancel" class="btn-secondary">Close</button></form>
+        </div>
+        <div id="askb-response-area" class="askb-response"></div>
+        <div id="askb-examples-bar" class="cmd-chips" style="margin-top:8px"></div>
+        <form id="askb-form" class="askb-input-row">
+          <input type="text" id="askb-input" class="ctrl-input" style="flex:1" placeholder="Ask Jervis Anything… (e.g. Analyze EURUSD, audit my portfolio VaR, NSE dividend yields)" autocomplete="off" />
+          <label class="inline-check" title="Optionally synthesize grounded facts via Gemini/OpenAI when API key is configured"><input type="checkbox" id="askb-use-llm" /> AI Synth</label>
+          <button type="submit" class="btn-primary">Ask</button>
+        </form>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- RMS Research Note Authoring Dialog -->
+  <dialog id="rms-note-dialog" closedby="any" aria-labelledby="rms-dlg-title">
+    <h1 id="rms-dlg-title" class="dlg-title">New Research Thesis (RMS / NOTE)</h1>
+    <form id="rms-note-form" class="dlg-form">
+      <div class="grid-2" style="border:0;gap:8px">
+        <div class="dlg-field"><label for="rms-ticker">Ticker</label><input type="text" id="rms-ticker" value="EURUSD" required /></div>
+        <div class="dlg-field"><label for="rms-stance">Stance</label><select id="rms-stance"><option value="BULLISH">BULLISH</option><option value="BEARISH">BEARISH</option><option value="NEUTRAL">NEUTRAL</option><option value="WATCH" selected>WATCH</option></select></div>
+        <div class="dlg-field"><label for="rms-conviction">Conviction</label><select id="rms-conviction"><option value="HIGH">HIGH</option><option value="MEDIUM" selected>MEDIUM</option><option value="LOW">LOW</option></select></div>
+        <div class="dlg-field"><label for="rms-horizon">Horizon</label><select id="rms-horizon"><option value="INTRADAY">INTRADAY</option><option value="SWING" selected>SWING</option><option value="CORE_LONG_TERM">CORE_LONG_TERM</option></select></div>
+        <div class="dlg-field"><label for="rms-target">Target Price (optional)</label><input type="number" id="rms-target" step="any" /></div>
+        <div class="dlg-field"><label for="rms-invalidation">Invalidation (optional)</label><input type="number" id="rms-invalidation" step="any" /></div>
+      </div>
+      <div class="dlg-field"><label for="rms-title">Headline / Thesis Title</label><input type="text" id="rms-title" required placeholder="e.g. Gold Donchian breakout above PWH" /></div>
+      <div class="dlg-field"><label for="rms-thesis">Research Analysis &amp; Catalysts</label><textarea id="rms-thesis" rows="4" required placeholder="Key macro drivers, S/R levels, risk/reward, and invalidation triggers…"></textarea></div>
+      <div class="dlg-field"><label for="rms-tags">Tags (comma-separated)</label><input type="text" id="rms-tags" placeholder="macro, breakout, forex_core" /></div>
+      <div class="dlg-actions">
+        <button type="button" class="btn-secondary btn-dlg-close">Cancel</button>
+        <button type="submit" class="btn-primary">Save Thesis</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Add Personal Holding Dialog (PORT) -->
+  <dialog id="holding-dialog" closedby="any" aria-labelledby="hld-dlg-title">
+    <h1 id="hld-dlg-title" class="dlg-title">Add Portfolio Holding (PORT)</h1>
+    <form id="holding-form" class="dlg-form">
+      <div class="grid-2" style="border:0;gap:8px">
+        <div class="dlg-field"><label for="hld-symbol">Symbol</label><input type="text" id="hld-symbol" value="SCOM" required /></div>
+        <div class="dlg-field"><label for="hld-name">Name</label><input type="text" id="hld-name" value="Safaricom PLC" required /></div>
+        <div class="dlg-field"><label for="hld-market">Market</label><select id="hld-market"><option value="NSE_KENYA">NSE_KENYA</option><option value="RATES">RATES (T-Bill/MMF)</option><option value="CRYPTO">CRYPTO</option><option value="FOREX">FOREX</option><option value="INDICES">INDICES</option><option value="COMMODITIES">COMMODITIES</option></select></div>
+        <div class="dlg-field"><label for="hld-currency">Currency</label><select id="hld-currency"><option value="KES">KES</option><option value="USD">USD</option></select></div>
+        <div class="dlg-field"><label for="hld-qty">Quantity</label><input type="number" id="hld-qty" step="any" value="1000" required /></div>
+        <div class="dlg-field"><label for="hld-cost">Avg Cost</label><input type="number" id="hld-cost" step="any" value="17.50" required /></div>
+        <div class="dlg-field"><label for="hld-yield">Annual Yield %</label><input type="number" id="hld-yield" step="0.01" value="6.72" /></div>
+        <div class="dlg-field"><label for="hld-sector">Sector</label><input type="text" id="hld-sector" value="Telecommunication" /></div>
+      </div>
+      <div class="dlg-actions">
+        <button type="button" class="btn-secondary btn-dlg-close">Cancel</button>
+        <button type="submit" class="btn-primary">Save Holding</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Stage 6: EMSX Chart-to-Order Execution Ticket -->
+  <dialog id="emsx-dialog" closedby="any" aria-labelledby="emsx-dlg-title">
+    <h1 id="emsx-dlg-title" class="dlg-title">EMSX Desk Order Ticket (Risk-Governor Gated)</h1>
+    <div id="emsx-quote-banner" class="dlg-meta mono">Pre-trade Risk Governor validation &amp; GARCH(1,1) volatility sizing</div>
+    <form id="emsx-form" class="dlg-form">
+      <div class="grid-2" style="border:0;gap:8px">
+        <div class="dlg-field"><label for="emsx-symbol">Symbol</label><input type="text" id="emsx-symbol" value="EURUSD" required /></div>
+        <div class="dlg-field"><label for="emsx-dir">Direction</label><select id="emsx-dir"><option value="BUY">BUY (Long)</option><option value="SELL">SELL (Short)</option></select></div>
+        <div class="dlg-field"><label for="emsx-risk">Base Risk %</label><input type="number" id="emsx-risk" value="0.50" min="0.05" max="3.0" step="0.05" required /></div>
+        <div class="dlg-field"><label class="inline-check" style="margin-top:18px"><input type="checkbox" id="emsx-garch" checked /> GARCH(1,1) Vol Sizing</label></div>
+        <div class="dlg-field"><label for="emsx-sl">Stop Loss (blank = 1.5× ATR)</label><input type="number" id="emsx-sl" step="any" placeholder="Auto ATR SL" /></div>
+        <div class="dlg-field"><label for="emsx-tp">Take Profit (blank = 2.5R)</label><input type="number" id="emsx-tp" step="any" placeholder="Auto 2.5R TP" /></div>
+      </div>
+      <div class="dlg-field"><label for="emsx-reason">Desk Rationale</label><input type="text" id="emsx-reason" value="Pro Chart breakout setup" /></div>
+      <div id="emsx-preview-box" class="dream-box mono" style="margin:4px 0 0">Click <strong>Preview Risk</strong> to run Constitutional Risk Governor check.</div>
+      <div class="dlg-actions">
+        <button type="button" class="btn-secondary btn-dlg-close">Cancel</button>
+        <button type="button" id="btn-emsx-preview" class="btn-secondary">Preview Risk</button>
+        <button type="submit" class="btn-primary">Submit Order</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <script src="/static/app.js"></script>
+  <script src="/static/terminal_pro.js"></script>
+  <script src="/static/workbench.js"></script>
 </body>
 </html>

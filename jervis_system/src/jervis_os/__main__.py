@@ -1,12 +1,14 @@
-"""CLI entrypoint for Jervis Autonomous Trading System (Phase 1 Control Core)."""
+"""Unified CLI entrypoint for the Jervis Autonomous Trading System."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import threading
 import time
 import webbrowser
 from pathlib import Path
+from types import FrameType
 
 import uvicorn
 
@@ -16,36 +18,62 @@ from .engine.supervisor import JervisSupervisor
 from .web.server import create_app
 
 
+class _JervisServer(uvicorn.Server):
+    """Uvicorn server that tears down active SSE streams immediately on Ctrl+C."""
+
+    def __init__(self, config: uvicorn.Config, supervisor: JervisSupervisor) -> None:
+        super().__init__(config)
+        self._supervisor = supervisor
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        if not self.should_exit:
+            print("\nStopping Jervis Trading System...", flush=True)
+            self._supervisor.request_shutdown()
+        super().handle_exit(sig, frame)
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Jervis Autonomous Trading System — Phase 1 Unified Safety & Control Core"
-    )
+    parser = argparse.ArgumentParser(description="Jervis Autonomous Trading System")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8790, help="Local port (default 8790)")
     parser.add_argument(
         "--mode",
         choices=["sandbox", "mt5_readonly", "mt5_armed"],
         default="mt5_armed",
-        help="Venue mode: mt5_armed (default), mt5_readonly, or sandbox",
+        help="Venue mode (default: mt5_armed)",
     )
     parser.add_argument(
         "--bridge-mode",
         choices=["isolated_sandbox", "live_mt5_common"],
         default="live_mt5_common",
-        help="Two-way control bus mode (default: live_mt5_common)",
+        help="Two-way EA control bus mode (default: live_mt5_common)",
     )
     parser.add_argument(
         "--data-dir",
         default=str(Path(__file__).resolve().parents[2] / "data"),
-        help="Isolated data directory for SQLite audit store and bridge files",
+        help="Data directory for SQLite store and bridge files",
     )
     parser.add_argument(
         "--terminal-path",
         default=None,
-        help="Optional MT5 terminal64.exe path (used in mt5_readonly / mt5_armed modes)",
+        help="Optional MT5 terminal64.exe path",
     )
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open browser")
+    parser.add_argument("--desktop", action="store_true", help="Launch inside native Jervis Desktop App window")
     args = parser.parse_args()
+
+    if args.desktop:
+        from .desktop import run_desktop_app
+
+        run_desktop_app(
+            host=args.host,
+            port=args.port,
+            mode=args.mode,
+            bridge_mode=args.bridge_mode,
+            data_dir=Path(args.data_dir),
+            terminal_path=args.terminal_path,
+        )
+        return
 
     cfg = SystemConfig(
         data_dir=Path(args.data_dir),
@@ -56,24 +84,38 @@ def main() -> None:
     supervisor = JervisSupervisor(cfg)
     app = create_app(supervisor, start_background_loop=True)
 
+    uv_config = uvicorn.Config(
+        app,
+        host=args.host,
+        port=args.port,
+        log_level="warning",
+        timeout_graceful_shutdown=2,
+    )
+    server = _JervisServer(uv_config, supervisor)
+
     url = f"http://{args.host}:{args.port}"
-    print(f"Jervis Autonomous Trading OS & Terminal running at {url}")
-    print(f"  Venue Mode:  {cfg.venue_mode.value}")
-    print(f"  Bridge Mode: {cfg.bridge_mode.value} ({cfg.bridge_dir})")
-    if cfg.bridge_mode is BridgeIsolationMode.LIVE_MT5_COMMON:
-        print("  Live Bot Control: ACTIVE (syncing MT5 history + mirroring jervis_control.cfg)")
-    else:
-        print("  Live Bot Control: ISOLATED SANDBOX")
+    acct = supervisor._last_account
+    acct_label = f"{acct.broker_server} (#{acct.account_login})" if acct.broker_server else acct.account_id
+    print(f"Jervis Trading System running at {url}", flush=True)
+    print(f"  MT5 Account: {acct_label}", flush=True)
+    print("  Press Ctrl+C to stop.", flush=True)
 
     if not args.no_browser:
 
         def _open() -> None:
-            time.sleep(0.9)
-            webbrowser.open(url)
+            time.sleep(0.8)
+            if not supervisor.is_stopping:
+                webbrowser.open(url)
 
         threading.Thread(target=_open, daemon=True).start()
 
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+    try:
+        server.run()
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        pass
+    finally:
+        supervisor.stop()
+        print("Jervis stopped cleanly.", flush=True)
 
 
 if __name__ == "__main__":

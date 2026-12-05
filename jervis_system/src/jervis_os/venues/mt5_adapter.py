@@ -79,6 +79,7 @@ class MT5VenueAdapter(VenueAdapter):
         self._symbol_cache: dict[str, str] = {}
         self._seen_closed_positions: set[str] = set()
         self._excursion_cache: dict[str, tuple[float, float]] = {}  # pos_id -> (peak_fav_r, peak_adv_r)
+        self._cached_server_offset: float | None = None
 
     def _ensure_connected(self) -> Any | None:
         if self._mt5 is None:
@@ -145,16 +146,84 @@ class MT5VenueAdapter(VenueAdapter):
             return "forex_core"
         return "manual"
 
-    def _server_offset_seconds(self, mt5: Any, symbols: list[str]) -> float:
-        """Calibrate broker server time minus UTC (snapped to 15-minute increments)."""
-        now_utc = datetime.now(UTC).timestamp()
-        for sym in symbols:
-            if not sym:
-                continue
-            tick = mt5.symbol_info_tick(sym)
-            if tick is not None and getattr(tick, "time", 0) > 0:
-                raw = float(tick.time) - now_utc
-                return round(raw / 900.0) * 900.0
+    def get_account_login(self) -> str:
+        """Return currently connected MT5 account login ID as string (empty if disconnected)."""
+        with self._lock:
+            mt5 = self._ensure_connected()
+            if mt5 is None:
+                return ""
+            acc = mt5.account_info()
+            login = getattr(acc, "login", 0) if acc is not None else 0
+            return str(login) if login else ""
+
+    @staticmethod
+    def _is_fx_market_open_utc(now_dt: datetime) -> bool:
+        """True during standard Mon-Fri active FX hours (excludes Fri 20:55 UTC -> Sun 22:05 UTC)."""
+        wd = now_dt.weekday()
+        hm = now_dt.hour * 60 + now_dt.minute
+        if wd == 5:
+            return False
+        if wd == 4 and hm >= 20 * 60 + 55:
+            return False
+        if wd == 6 and hm < 22 * 60 + 5:
+            return False
+        return True
+
+    def _server_offset_seconds(
+        self,
+        mt5: Any,
+        symbols: list[str],
+        *,
+        now_dt: datetime | None = None,
+    ) -> float:
+        """Calibrate broker server time minus UTC without being fooled by stale/weekend ticks.
+
+        CRITICAL SAFETY: On weekends or closed market sessions, `symbol_info_tick(EURUSDz).time`
+        returns Friday's closing tick (13-48h stale). Subtracting that negative delta would shift
+        Thursday trades forward onto Friday. We therefore:
+          1. Prefer 24/7 crypto symbols on the broker (e.g. BTCUSDz/BTCUSD) which tick live 24/7.
+          2. Only trust FX/metals ticks during active Mon-Fri FX market hours.
+          3. Require a strict freshness residual (<= 120s from a 30-min timezone boundary) and
+             realistic broker timezone bounds ([-12h, +14h]).
+          4. Fall back to the last verified live offset or 0.0 (UTC, exact for Exness).
+        """
+        dt_now = now_dt or datetime.now(UTC)
+        now_utc = dt_now.timestamp()
+
+        def _try_tick(sym_name: str) -> float | None:
+            if not sym_name:
+                return None
+            tick = mt5.symbol_info_tick(sym_name)
+            if tick is None or float(getattr(tick, "time", 0) or 0) <= 0:
+                return None
+            raw = float(tick.time) - now_utc
+            # Real broker UTC offsets are always within [-12h, +14h]
+            if raw < -12.0 * 3600.0 - 180.0 or raw > 14.0 * 3600.0 + 180.0:
+                return None
+            snapped = round(raw / 1800.0) * 1800.0
+            # Freshness check: a live tick is within 120s of a valid 30-minute timezone multiple
+            if abs(raw - snapped) > 120.0:
+                return None
+            return snapped
+
+        # 1. Check 24/7 crypto ticks first (valid even on Saturday/Sunday)
+        for crypto_cand in ("BTCUSDz", "BTCUSD", "BTCUSDm", "ETHUSDz", "ETHUSD"):
+            off = _try_tick(crypto_cand)
+            if off is not None:
+                self._cached_server_offset = off
+                return off
+
+        # 2. Only calibrate from FX/metals/indices during active weekday FX hours
+        if self._is_fx_market_open_utc(dt_now):
+            for sym in symbols:
+                off = _try_tick(sym)
+                if off is not None:
+                    self._cached_server_offset = off
+                    return off
+
+        # 3. Use last verified live offset if available, otherwise UTC (0.0, exact for Exness)
+        if self._cached_server_offset is not None:
+            return self._cached_server_offset
         return 0.0
 
     def _load_trade_reasons(self) -> dict[int, tuple[str, str]]:

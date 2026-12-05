@@ -5,15 +5,26 @@ Security Tearsheet (DES/GP/FA), Multi-Asset Screener (EQS/MOST), and Watchlists/
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..domain.models import utc_now_iso
 from .analytics_port import PortfolioAnalyticsEngine
+from .askb import AskBCopilotEngine
+from .bquant import BQuantLabEngine
+from .charts_studio import ChartStudioEngine
 from .deep_engines import BloombergDeepIntelligence
-from .market_hub import MarketDataHub
+from .emsx import EmsxExecutionDesk
+from .gloom_engines import GloomberbAnalyticsEngine
+from .intelligence_bi import TerminalIntelligenceEngine
+from .market_hub import MarketDataHub, compute_chart_studies, world_market_clocks
 from .models import MarketQuote, MarketSegment, TerminalAlert
 from .news_wire import TerminalNewsWire
+from .prediction_markets import PredictionMarketsFeed
+from .quant_stack import QuantStackEngine, price_bond_yas, price_option_ovme
+from .rms import ResearchManagementStore
+from .warehouse import ParquetMarketWarehouse
 
 if TYPE_CHECKING:
     from ..engine.supervisor import JervisSupervisor
@@ -54,6 +65,15 @@ class TerminalFunctionsEngine:
         news_wire: TerminalNewsWire,
         port_engine: PortfolioAnalyticsEngine,
         deep_intel: BloombergDeepIntelligence | None = None,
+        warehouse: ParquetMarketWarehouse | None = None,
+        bquant: BQuantLabEngine | None = None,
+        bi_engine: TerminalIntelligenceEngine | None = None,
+        rms: ResearchManagementStore | None = None,
+        askb: AskBCopilotEngine | None = None,
+        chart_studio: ChartStudioEngine | None = None,
+        quant_stack: QuantStackEngine | None = None,
+        emsx: EmsxExecutionDesk | None = None,
+        gloom: GloomberbAnalyticsEngine | None = None,
     ) -> None:
         self.supervisor = supervisor
         self.market_hub = market_hub
@@ -62,10 +82,35 @@ class TerminalFunctionsEngine:
         self.deep_intel = deep_intel or BloombergDeepIntelligence(
             market_hub=market_hub, news_wire=news_wire
         )
+        self.warehouse = warehouse or market_hub.warehouse or ParquetMarketWarehouse(
+            supervisor.config.data_dir / "warehouse"
+        )
+        self.bquant = bquant or BQuantLabEngine(market_hub=market_hub)
+        self.bi_engine = bi_engine or TerminalIntelligenceEngine(
+            market_hub=market_hub, news_wire=news_wire
+        )
+        self.rms = rms or ResearchManagementStore(
+            supervisor.config.db_path, market_hub=market_hub
+        )
+        self.askb = askb or AskBCopilotEngine(supervisor=supervisor)
+        self.chart_studio = chart_studio or ChartStudioEngine(
+            supervisor.config.db_path, market_hub=market_hub
+        )
+        self.quant_stack = quant_stack or QuantStackEngine(
+            market_hub=market_hub, db_path=supervisor.config.db_path
+        )
+        self.emsx = emsx or EmsxExecutionDesk(supervisor=supervisor)
+        self.gloom = gloom or GloomberbAnalyticsEngine(
+            market_hub=market_hub,
+            news_wire=news_wire,
+            rms=self.rms,
+        )
+        self.predictions = PredictionMarketsFeed(allow_network=market_hub.allow_network)
         self._lock = threading.RLock()
+        self._deep_intel_cache: tuple[float, dict[str, Any]] | None = None
         self._watchlists: dict[str, list[str]] = {
+            "Kenya NSE Blue Chips": ["NASI", "SCOM", "EQTY", "KCB", "EABL", "COOP", "SCBK", "ABSA", "NCBA", "KEGN"],
             "Core Macro & FX": ["EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "NAS100", "USDKES"],
-            "Kenya NSE Blue Chips": ["NASI", "NSE20", "SCOM", "EQTY", "KCB", "EABL", "COOP", "SCBK"],
             "Crypto Leaders": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"],
         }
         self._alerts: dict[str, TerminalAlert] = {}
@@ -229,6 +274,8 @@ class TerminalFunctionsEngine:
                 "regime": reg_state.to_dict() if reg_state is not None else None,
             },
             "bars": bars,
+            "studies": compute_chart_studies(bars, digits=q.digits),
+            "rms_notes": self.rms.list_notes(ticker=sym, limit=6),
             "jervis_context": {
                 "open_positions": open_pos,
                 "closed_trades_count": len(hist_trades),
@@ -347,6 +394,101 @@ class TerminalFunctionsEngine:
             "ALPHA": "ALPHA",
             "SIGNALS": "ALPHA",
             "SCAN": "ALPHA",
+            "BI": "BI",
+            "RESEARCH": "BI",
+            "BECO": "BECO",
+            "WB": "BECO",
+            "CURVES": "BECO",
+            "INDX": "INDX",
+            "BNEF": "INDX",
+            "INDICES": "INDX",
+            "IMAP": "IMAP",
+            "HEATMAP": "IMAP",
+            "BQNT": "BQNT",
+            "BQUANT": "BQNT",
+            "GARCH": "BQNT",
+            "BQL": "BQL",
+            "RMS": "RMS",
+            "NOTE": "RMS",
+            "NOTES": "RMS",
+            "TREN": "TREN",
+            "ASKB": "ASKB",
+            "ASK": "ASKB",
+            "G": "G",
+            "G1": "G1",
+            "G2": "G2",
+            "G3": "G3",
+            "GIP": "GIP",
+            "CHARTS": "G",
+            "MAPS": "MAPS",
+            "MAP": "MAPS",
+            "OPT": "OPT",
+            "OPTIMIZE": "OPT",
+            "ML": "ML",
+            "FORECAST": "ML",
+            "OVME": "OVME",
+            "OPTIONS": "OVME",
+            "YAS": "YAS",
+            "BONDS": "YAS",
+            "LEDGER": "LEDGER",
+            "MLFLOW": "LEDGER",
+            "EMSX": "EMSX",
+            "ORDER": "EMSX",
+            "POLY": "POLY",
+            "PREDICT": "POLY",
+            "WAREHOUSE": "WAREHOUSE",
+            "DUCKDB": "WAREHOUSE",
+            "WORKBENCH": "WORKBENCH",
+            "GRID": "WORKBENCH",
+            "LAY": "WORKBENCH",
+            "LAYOUT": "WORKBENCH",
+            "SECP": "SECP",
+            "SECTORS": "SECP",
+            "THEMES": "SECP",
+            "ANR": "ANR",
+            "ANALYSTS": "ANR",
+            "OMON": "OMON",
+            "CHAIN": "OMON",
+            "RV": "RV",
+            "PEERS": "RV",
+            "ERN": "ERN",
+            "CATL": "ERN",
+            "DIVIDENDS": "ERN",
+            "FIL": "FIL",
+            "DISC": "FIL",
+            "FILINGS": "FIL",
+            "FG": "FG",
+            "FEAR": "FG",
+            "SENTIMENT": "FG",
+            "MMF": "MMF",
+            "AUCT": "MMF",
+            "TBILLS": "MMF",
+            "RRG": "RRG",
+            "ROTATION": "RRG",
+            "KELLY": "KELLY",
+            "SIZER": "KELLY",
+            "RDCF": "RDCF",
+            "DCF": "RDCF",
+            "FNG": "FG",
+            "FI": "FI",
+            "SOVR": "FI",
+            "CDS": "FI",
+            "CDX": "FI",
+            "CRD": "FI",
+            "CHOKE": "CHOKE",
+            "FUT": "CHOKE",
+            "HDS": "HDS",
+            "SPLC": "HDS",
+            "EXPO": "HDS",
+            "SEAS": "HDS",
+            "DOCS": "DOCS",
+            "HELP": "DOCS",
+            "WL": "ALRT",
+            "HM": "IMAP",
+            "PF": "PORT",
+            "BT": "BQNT",
+            "CBR": "BECO",
+            "GC": "BECO",
         }
 
         if len(tokens) == 1:
@@ -361,7 +503,7 @@ class TerminalFunctionsEngine:
                     "raw_command": cleaned,
                     "ticker": t0,
                     "function": "DES",
-                    "title": f"{t0} — Security Tearsheet (DES / GP / FA)",
+                    "title": f"{t0} — Security Tearsheet",
                     "payload": self.security_tearsheet(t0),
                     "timestamp": utc_now_iso(),
                 }
@@ -369,8 +511,71 @@ class TerminalFunctionsEngine:
 
         # Two+ tokens: `<TICKER> <FUNC>` (or `<FUNC> <ARG>`)
         first, second = tokens[0], tokens[1]
+        if first == "BQL":
+            bql_q = raw_command.strip()[3:].strip()
+            return {
+                "ok": True,
+                "raw_command": cleaned,
+                "ticker": None,
+                "function": "BQL",
+                "title": "BQuant Declarative Query (BQL)",
+                "payload": self.bquant.execute_bql(bql_q),
+                "timestamp": utc_now_iso(),
+            }
+        if first in ("ASKB", "ASK"):
+            ask_q = raw_command.strip()[len(first) :].strip()
+            return {
+                "ok": True,
+                "raw_command": cleaned,
+                "ticker": None,
+                "function": "ASKB",
+                "title": "ASKB Terminal Copilot",
+                "payload": self.askb.ask(ask_q),
+                "timestamp": utc_now_iso(),
+            }
         if self.market_hub.get_quote(first) is not None:
-            fn = second if second in ("DES", "GP", "FA", "CN") else "DES"
+            fn = (
+                second
+                if second
+                in (
+                    "DES",
+                    "GP",
+                    "FA",
+                    "CN",
+                    "G",
+                    "G1",
+                    "G2",
+                    "G3",
+                    "GIP",
+                    "COMP",
+                    "ML",
+                    "DEPTH",
+                    "ANR",
+                    "OMON",
+                    "RV",
+                    "ERN",
+                    "CATL",
+                    "FIL",
+                    "DISC",
+                    "RDCF",
+                    "HDS",
+                    "SPLC",
+                    "EXPO",
+                    "SEAS",
+                )
+                else "DES"
+            )
+            if fn in ("ANR", "OMON", "RV", "ERN", "CATL", "FIL", "DISC", "RDCF", "HDS", "SPLC", "EXPO", "SEAS"):
+                norm_fn = "ERN" if fn == "CATL" else ("FIL" if fn == "DISC" else ("HDS" if fn in ("SPLC", "EXPO", "SEAS") else fn))
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": norm_fn,
+                    "title": f"{first} — Research Pack ({norm_fn})",
+                    "payload": self.gloom.build_security_research(first),
+                    "timestamp": utc_now_iso(),
+                }
             if fn == "CN":
                 return {
                     "ok": True,
@@ -379,6 +584,51 @@ class TerminalFunctionsEngine:
                     "function": "CN",
                     "title": f"{first} — Company / Asset News (CN)",
                     "payload": {"ticker": first, "news": self.news_wire.query(ticker=first, limit=20)},
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "ML":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "ML",
+                    "title": f"{first} — Walk-Forward ML Forecast",
+                    "payload": self.quant_stack.run_ml_forecast(symbol=first, timeframe="H1", log_experiment=False),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "DEPTH":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "DEPTH",
+                    "title": f"{first} — Crypto Funding & Order-Book Depth",
+                    "payload": self.quant_stack.fetch_crypto_microstructure(first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "FA":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "FA",
+                    "title": f"{first} — Equity Fundamentals (FA)",
+                    "payload": {
+                        **self.security_tearsheet(first),
+                        "gloom_research": self.gloom.build_security_research(first),
+                        "sec_fundamentals": self.quant_stack.fetch_sec_fundamentals(first),
+                    },
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "COMP":
+                peers = [t for t in tokens[2:] if self.market_hub.get_quote(t) is not None]
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "COMP",
+                    "title": f"{first} — Multi-Instrument Comparison (COMP)",
+                    "payload": self.compare_securities([first, *(peers or ["DXY", "XAUUSD", "NAS100"])]),
                     "timestamp": utc_now_iso(),
                 }
             return {
@@ -418,7 +668,7 @@ class TerminalFunctionsEngine:
                 "raw_command": cleaned,
                 "ticker": None,
                 "function": "CONTAGION",
-                "title": f"MAC3 / SPLC Contagion Shock — {shock_id}",
+                "title": f"Macro Shock — {shock_id}",
                 "payload": self.deep_intel.simulate_contagion_shock(
                     shock_id=shock_id,
                     open_positions=self.supervisor._all_open_positions(),
@@ -433,7 +683,7 @@ class TerminalFunctionsEngine:
                 "raw_command": cleaned,
                 "ticker": None,
                 "function": "MEMORY",
-                "title": f"Hermes FTS5 Memory Recall — '{q}'",
+                "title": f"Memory Recall — '{q}'",
                 "payload": {"episodes": self.supervisor.search_memory(q, limit=20)},
                 "timestamp": utc_now_iso(),
             }
@@ -443,49 +693,78 @@ class TerminalFunctionsEngine:
         ov = self.market_hub.market_overview_snapshot()
         if fn == "HOME":
             payload: Any = self.observatory_home_snapshot()
-            title = "Observatory — Bloomberg Multi-Market Home"
+            title = "Observatory — Multi-Market Overview"
         elif fn == "FXC":
             payload = ov["forex"]
-            title = "FXC — Global & East Africa Forex Cross Matrix"
+            title = "Forex — Global & East Africa Cross Matrix"
         elif fn == "CRYP":
             payload = ov["crypto"]
-            title = "CRYP — 24/7 Crypto Market Monitor"
+            title = "Crypto Market Monitor"
         elif fn == "NSE":
             payload = ov["nse_kenya"]
-            title = "NSE — Nairobi Securities Exchange (Kenya) & CBK Macro"
+            title = "Kenyan Stock Market (NSE) & CBK Macro"
         elif fn == "WEI":
+            wei_board = self.gloom.build_world_indices_board()
             payload = {
+                "groups": wei_board["groups"],
                 "global_indices": ov["global_indices"],
                 "nse_indices": ov["nse_kenya"]["indices"],
                 "commodities": ov["commodities"],
                 "rates": ov["rates"],
             }
-            title = "WEI — World Equity Indices, Commodities & Sovereign Rates"
+            title = "World & African Indices (WEI)"
+        elif fn == "WORKBENCH":
+            payload = {
+                "default_symbol": "SCOM",
+                "security": self.gloom.build_security_research("SCOM"),
+                "indices": self.gloom.build_world_indices_board(),
+                "sectors": self.gloom.build_sector_theme_board(),
+                "macro_desk": self.gloom.build_macro_desk_extras(),
+            }
+            title = "Multi-Pane Tiling Workbench (Kenya-First)"
+        elif fn == "SECP":
+            payload = self.gloom.build_sector_theme_board()
+            title = "NSE Kenya Sector & Theme Performance (SECP)"
+        elif fn in ("ANR", "OMON", "RV", "ERN", "FIL", "RDCF", "HDS"):
+            payload = self.gloom.build_security_research("SCOM")
+            title = f"SCOM:NSE — Security Research ({fn})"
+        elif fn in ("FG", "MMF", "RRG", "KELLY"):
+            payload = self.gloom.build_macro_desk_extras()
+            title = f"Macro Desk Analytics ({fn})"
+        elif fn in ("FI", "CHOKE"):
+            payload = self.gloom.build_fixed_income_and_commodities()
+            title = "Kenya & Africa Sovereign CDS, Credit & Chokepoints (FI / CHOKE)"
+        elif fn == "DOCS":
+            payload = {"functions": self.gloom.list_function_directory()}
+            title = "Terminal Function Directory & Shortcuts (DOCS)"
         elif fn == "TOP":
             payload = {"headlines": self.news_wire.query(limit=30)}
-            title = "TOP — Global & Kenyan Financial News Wire"
+            title = "Global & Kenyan Financial News"
         elif fn == "ECO":
             payload = self.supervisor._last_news.to_dict()
-            title = "ECO — Macroeconomic Calendar & News Blackout Engine"
+            title = "Economic Calendar"
         elif fn == "PORT":
             payload = self.port_engine.evaluate_portfolio(
                 trading_account=self.supervisor._last_account,
                 open_positions=self.supervisor._all_open_positions(),
                 closed_trades=self.supervisor.store.list_closed_trades(limit=500),
             )
-            title = "PORT — Multi-Asset Portfolio Risk, VaR & Attribution (USD & KES)"
+            title = "Portfolio Risk, VaR & Attribution (USD & KES)"
         elif fn == "CORR":
             payload = self.port_engine.compute_correlation_matrix()
-            title = "CORR — Cross-Asset Return Correlation Matrix"
+            title = "Cross-Asset Return Correlation Matrix"
         elif fn == "EQS":
             payload = self.screen_markets(market="ALL")
-            title = "EQS — Multi-Asset Market Screener"
+            title = "Multi-Asset Screener"
         elif fn == "MOST":
-            payload = self.screen_markets(market="ALL", sort_by="change_pct", limit=20)
-            title = "MOST — Top Movers Across Forex, Crypto & NSE Kenya"
+            payload = self.build_market_movers(scope="NSE", tab="active")
+            title = "Top Movers — NSE Kenya & Global Markets"
+        elif fn == "POLY":
+            payload = self.predictions.fetch_markets(force=False)
+            title = "Prediction Markets — Live Macro & Crypto Odds (POLY)"
         elif fn == "ALRT":
             payload = {"alerts": self.list_alerts(), "watchlists": self.list_watchlists()}
-            title = "ALRT — Watchlists & Exception-Routed Market Alerts"
+            title = "Watchlists & Market Alerts"
         elif fn == "BOTS":
             st = self.supervisor.get_dashboard_state()
             payload = {
@@ -493,33 +772,98 @@ class TerminalFunctionsEngine:
                 "positions": st["positions"],
                 "autopilot": st["autopilot"],
             }
-            title = "BOTS — Autonomous Trading Fleet Status"
+            title = "Trading Fleet Status"
         elif fn == "RISK":
             st = self.supervisor.get_dashboard_state()
             payload = {"health": st["health"], "policy": st["policy"], "accounts": st["accounts"]}
-            title = "RISK — Constitutional Portfolio Risk Governor"
+            title = "Portfolio Risk Governor"
         elif fn == "MACRO":
             payload = self.deep_intel.compute_macro_and_carry()
-            title = "MACRO / WIRP — Sovereign Yield Curves, Risk Regime & FX Carry Matrix"
+            title = "Macro Regime, Yield Curves & FX Carry"
         elif fn == "CONTAGION":
             payload = self.deep_intel.simulate_contagion_shock(
                 shock_id="US_CPI_HOT",
                 open_positions=self.supervisor._all_open_positions(),
                 holdings=self.port_engine.list_holdings(),
             )
-            title = "MAC3 / SPLC — Cross-Asset Macro Contagion & Portfolio Impact Graph"
+            title = "Cross-Asset Macro Shock & Portfolio Impact"
         elif fn == "VOL":
             payload = {"volatility_cones": self.deep_intel.compute_volatility_cones()}
-            title = "BVOL / HVG — Garman-Klass Realized Volatility Cones & Squeezes"
+            title = "Realized Volatility & Squeeze Analysis"
         elif fn == "HRP":
             payload = self.deep_intel.compute_hrp_and_mctr()
-            title = "HRP / MCTR — Hierarchical Risk Parity & Marginal Risk Contributions"
+            title = "Risk Parity Allocation (HRP / MCTR)"
         elif fn == "ALPHA":
             payload = self.deep_intel.scan_institutional_signals()
-            title = "ALPHA — Institutional Cross-Asset Signals, Vol Cones, Carry & NLP Pulse"
+            title = "Cross-Asset Signals & Sentiment Pulse"
+        elif fn == "BI":
+            payload = self.bi_engine.bi_dashboard()
+            title = "Intelligence Research Hub (BI)"
+        elif fn == "BECO":
+            payload = self.bi_engine.compute_economics_and_curves()
+            title = "Economics, Central Bank NLP (WIRP) & Sovereign Yield Curves (WB)"
+        elif fn == "INDX":
+            payload = self.bi_engine.compute_thematic_indices()
+            title = "Rules-Based Multi-Asset & Transition Indices (INDX)"
+        elif fn == "IMAP":
+            payload = self.market_hub.build_imap_heatgrid()
+            title = "Intraday Multi-Asset Heat-Grid (IMAP)"
+        elif fn == "BQNT":
+            payload = {
+                "garch": self.bquant.compute_garch_board(),
+                "mac3": self.bquant.compute_mac3_factor_risk(),
+                "warehouse": self.warehouse.status(),
+            }
+            title = "BQuant Quantitative Lab (GARCH / MAC3 / Parquet)"
+        elif fn == "BQL":
+            payload = self.bquant.execute_bql("")
+            title = "BQuant Declarative Query (BQL)"
+        elif fn == "RMS":
+            payload = {"notes": self.rms.list_notes(limit=30)}
+            title = "Research Management & Investment Theses (RMS / NOTE)"
+        elif fn == "TREN":
+            payload = self.news_wire.trending_analytics()
+            title = "News Attention Velocity & NLP Trends (TREN)"
+        elif fn == "ASKB":
+            payload = self.askb.ask("", workflow_id="morning_daybreak")
+            title = "ASKB Terminal Research Copilot"
+        elif fn in ("G", "G1", "G2", "G3", "GIP"):
+            payload = self.security_tearsheet("EURUSD")
+            title = f"Pro Multi-Chart Workbench ({fn})"
+        elif fn == "MAPS":
+            payload = self.chart_studio.build_global_maps()
+            title = "Global Macro & Policy Map (MAPS)"
+        elif fn == "OPT":
+            payload = self.quant_stack.optimize_portfolio(
+                objective="MIN_CVAR", rms_notes=self.rms.list_notes(limit=20), log_experiment=False
+            )
+            title = "Constrained Portfolio Optimization (OPT · MIN_CVAR)"
+        elif fn == "ML":
+            payload = self.quant_stack.run_ml_forecast(symbol="EURUSD", timeframe="H1", log_experiment=False)
+            title = "Walk-Forward ML Return Forecaster (EURUSD)"
+        elif fn == "OVME":
+            q_xau = self.market_hub.get_quote("XAUUSD")
+            spot = q_xau.price if q_xau else 2645.0
+            payload = price_option_ovme(spot=spot, strike=round(spot, 0), days_to_expiry=30, vol_pct=16.5)
+            title = "Option Pricer & Greeks (OVME · XAUUSD 30D ATM)"
+        elif fn == "YAS":
+            payload = price_bond_yas(mode="KENYA_TBILL", face_value=500_000.0, yield_pct=8.75, tbill_tenor_days=91)
+            title = "Yield & Spread Pricer (YAS · Kenya 91d T-Bill)"
+        elif fn == "LEDGER":
+            payload = {"experiments": self.quant_stack.ledger.list_runs(limit=25)}
+            title = "Quant Experiment Ledger (MLflow Local)"
+        elif fn == "EMSX":
+            payload = self.emsx.preview_order(symbol="EURUSD", direction="BUY", requested_risk_pct=0.50)
+            title = "EMSX Desk Execution Preview (EURUSD)"
+        elif fn == "WAREHOUSE":
+            payload = {
+                "status": self.warehouse.status(),
+                "universe_h1": self.warehouse.query_universe_stats("H1"),
+            }
+            title = "DuckDB + Parquet Market Warehouse"
         else:
             payload = {"episodes": self.supervisor.search_memory("", limit=25)}
-            title = "MEMORY — Hermes FTS5 Episodic Market Memory"
+            title = "Episodic Market Memory"
 
         return {
             "ok": True,
@@ -531,9 +875,131 @@ class TerminalFunctionsEngine:
             "timestamp": utc_now_iso(),
         }
 
+    def compare_securities(
+        self,
+        symbols: Sequence[str],
+        *,
+        timeframe: str = "H1",
+        count: int = 60,
+    ) -> dict[str, Any]:
+        """COMP <GO>: Normalized percentage return comparison across 2-5 instruments."""
+        series: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw_s in symbols:
+            sym = raw_s.upper().strip()
+            if not sym or sym in seen:
+                continue
+            q = self.market_hub.get_quote(sym)
+            if q is None:
+                continue
+            seen.add(sym)
+            bars = self.market_hub.get_historical_bars(sym, count=count, timeframe=timeframe)
+            if len(bars) < 2:
+                continue
+            base = float(bars[0]["close"]) or 1.0
+            pts = [
+                {
+                    "ts": float(b["ts"]),
+                    "close": float(b["close"]),
+                    "pct": round(((float(b["close"]) - base) / base) * 100.0, 3),
+                }
+                for b in bars
+            ]
+            series.append(
+                {
+                    "symbol": sym,
+                    "name": q.name,
+                    "market": q.market.value,
+                    "last_price": round(q.price, q.digits),
+                    "period_pct": pts[-1]["pct"] if pts else 0.0,
+                    "points": pts,
+                }
+            )
+            if len(series) >= 5:
+                break
+        return {
+            "timeframe": timeframe.upper(),
+            "series": series,
+            "updated_at": utc_now_iso(),
+        }
+
+    def build_market_movers(
+        self,
+        *,
+        scope: str = "NSE",
+        tab: str = "gainers",
+        limit: int = 18,
+    ) -> dict[str, Any]:
+        """Gloomberb-style Market Movers board (Gainers | Losers | Most Active | High Yield)."""
+        sc = scope.upper().strip()
+        tb = tab.lower().strip()
+        us_single = {"AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META"}
+        if sc == "NSE":
+            qs = [q for q in self.market_hub.list_quotes(market=MarketSegment.NSE_KENYA) if q.sector != "Index"]
+        elif sc == "FOREX":
+            qs = self.market_hub.list_quotes(market=MarketSegment.FOREX) + self.market_hub.list_quotes(market=MarketSegment.COMMODITIES)
+        elif sc == "CRYPTO":
+            qs = self.market_hub.list_quotes(market=MarketSegment.CRYPTO)
+        else:
+            qs = [
+                q for q in self.market_hub.list_quotes()
+                if q.sector != "Index" and q.symbol not in us_single
+            ]
+
+        if tb == "losers":
+            qs.sort(key=lambda x: x.change_pct)
+        elif tb in ("active", "most_active", "volume"):
+            qs.sort(key=lambda x: x.volume, reverse=True)
+        elif tb in ("yield", "dividend", "trending"):
+            qs.sort(key=lambda x: (x.dividend_yield_pct or 0.0, abs(x.change_pct)), reverse=True)
+        else:
+            qs.sort(key=lambda x: x.change_pct, reverse=True)
+
+        avg_vol = (sum(q.volume for q in qs) / max(1, len(qs))) if qs else 1.0
+        rows: list[dict[str, Any]] = []
+        for idx, q in enumerate(qs[: max(1, min(limit, 40))], start=1):
+            v_ratio = (q.volume / avg_vol) if avg_vol > 0 and q.volume > 0 else 1.0
+            rows.append(
+                {
+                    "rank": idx,
+                    "symbol": q.symbol,
+                    "name": q.name,
+                    "market": q.market.value,
+                    "sector": q.sector,
+                    "currency": q.currency,
+                    "price": round(q.price, q.digits),
+                    "digits": q.digits,
+                    "change": round(q.change, q.digits),
+                    "change_pct": round(q.change_pct, 2),
+                    "volume": round(q.volume, 0),
+                    "vol_ratio": round(v_ratio, 1),
+                    "pe_ratio": q.pe_ratio,
+                    "dividend_yield_pct": q.dividend_yield_pct,
+                    "market_cap_usd": q.market_cap_usd,
+                    "source": q.source,
+                }
+            )
+        return {
+            "scope": sc,
+            "tab": tb,
+            "count": len(rows),
+            "rows": rows,
+            "updated_at": utc_now_iso(),
+        }
+
+    def _cached_deep_intel(self) -> dict[str, Any]:
+        now_m = time.monotonic()
+        with self._lock:
+            if self._deep_intel_cache is not None and (now_m - self._deep_intel_cache[0]) < 12.0:
+                return self._deep_intel_cache[1]
+        data = self.deep_intel.scan_institutional_signals()
+        with self._lock:
+            self._deep_intel_cache = (now_m, data)
+        return data
+
     # ------------------------------------------------------------------ Observatory Bloomberg Home Snapshot
     def observatory_home_snapshot(self) -> dict[str, Any]:
-        """Executive Bloomberg Home Page summary: Bot Performance + FX + Crypto + NSE Kenya + News + PORT."""
+        """Executive Home Page summary: Bot Performance + FX + Crypto + NSE Kenya + Movers + POLY + News + PORT."""
         ov = self.market_hub.market_overview_snapshot()
         acct = self.supervisor._last_account
         open_pos = self.supervisor._all_open_positions()
@@ -544,7 +1010,6 @@ class TerminalFunctionsEngine:
             closed_trades=closed,
         )
 
-        # Compact bot performance summary + mini sparkline series for the Observatory Home
         ordered = sorted(closed, key=lambda t: str(t.get("close_time", "")))
         cum = 0.0
         sparkline: list[dict[str, Any]] = []
@@ -590,16 +1055,22 @@ class TerminalFunctionsEngine:
             "market_charts": {
                 "forex": _chart_pack("EURUSD"),
                 "crypto": _chart_pack("BTCUSDT"),
-                "stocks": _chart_pack("NAS100"),
+                "stocks": _chart_pack("SCOM"),
                 "nse": _chart_pack("SCOM"),
             },
-            "deep_intelligence": self.deep_intel.scan_institutional_signals(),
+            "nse_movers": self.build_market_movers(scope="NSE", tab="gainers", limit=14),
+            "prediction_markets": self.predictions.fetch_markets(force=False),
+            "kenya_news": self.news_wire.query(category="NSE_KENYA", limit=14),
+            "deep_intelligence": self._cached_deep_intel(),
             "portfolio_summary": port["summary"],
             "portfolio_risk": port["risk_metrics"],
             "market_allocation": port["market_allocation"],
-            "top_news": self.news_wire.query(limit=10),
+            "top_news": self.news_wire.query(limit=12),
             "upcoming_events": self.supervisor._last_news.to_dict().get("upcoming_events", [])[:8],
             "watchlists": self.list_watchlists(),
             "alerts_active": sum(1 for a in self.list_alerts() if a["active"]),
+            "clocks": world_market_clocks(),
+            "imap": self.market_hub.build_imap_heatgrid(),
+            "warehouse": self.warehouse.status(),
             "updated_at": utc_now_iso(),
         }

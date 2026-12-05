@@ -11,11 +11,13 @@ import hashlib
 import threading
 import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import httpx
 
 from ..domain.models import utc_now_iso
+from .kenya_nse_scraper import KenyaNSEScraper
 from .models import NewsHeadline
 
 _RSS_FEEDS: tuple[tuple[str, str, str], ...] = (
@@ -25,7 +27,6 @@ _RSS_FEEDS: tuple[tuple[str, str, str], ...] = (
     ("Yahoo Finance", "MACRO", "https://finance.yahoo.com/news/rssindex"),
     ("CoinDesk", "CRYPTO", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
     ("CoinTelegraph", "CRYPTO", "https://cointelegraph.com/rss"),
-    ("Kenyan Wall Street", "NSE_KENYA", "https://kenyanwallstreet.com/feed/"),
 )
 
 _BULLISH_WORDS = frozenset(
@@ -202,12 +203,13 @@ def _baseline_headlines() -> list[NewsHeadline]:
 class TerminalNewsWire:
     """Multi-source keyless financial news aggregator feeding TOP / CN & ALRT keyword rules."""
 
-    def __init__(self, *, allow_network: bool = False, cache_ttl_seconds: float = 300.0) -> None:
+    def __init__(self, *, allow_network: bool = False, cache_ttl_seconds: float = 240.0) -> None:
         self.allow_network = allow_network
         self.cache_ttl_seconds = cache_ttl_seconds
         self._lock = threading.RLock()
         self._headlines: list[NewsHeadline] = _baseline_headlines()
         self._last_fetch_mono: float = 0.0
+        self.kenya_scraper = KenyaNSEScraper(allow_network=allow_network)
 
     def refresh(self, *, force: bool = False) -> dict[str, Any]:
         if not self.allow_network and not force:
@@ -218,14 +220,17 @@ class TerminalNewsWire:
 
         fetched: list[NewsHeadline] = []
         sources_ok: list[str] = []
-        for src_name, default_cat, url in _RSS_FEEDS:
+
+        def _pull_feed(spec: tuple[str, str, str]) -> tuple[str | None, list[NewsHeadline]]:
+            src_name, default_cat, url = spec
+            out_items: list[NewsHeadline] = []
             try:
-                resp = httpx.get(url, timeout=4.0, follow_redirects=True)
+                resp = httpx.get(url, timeout=3.5, follow_redirects=True)
                 if resp.status_code != 200:
-                    continue
+                    return None, out_items
                 root = ET.fromstring(resp.text)
                 items = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
-                for item in items[:8]:
+                for item in items[:7]:
                     title_el = item.find("title")
                     if title_el is None:
                         title_el = item.find("{http://www.w3.org/2005/Atom}title")
@@ -235,17 +240,14 @@ class TerminalNewsWire:
                     link_el = item.find("link")
                     if link_el is None:
                         link_el = item.find("{http://www.w3.org/2005/Atom}link")
-                    link = ""
-                    if link_el is not None:
-                        link = (link_el.text or link_el.attrib.get("href", "")).strip()
+                    link = (link_el.text or link_el.attrib.get("href", "")).strip() if link_el is not None else ""
                     pub_el = item.find("pubDate")
                     if pub_el is None:
                         pub_el = item.find("{http://www.w3.org/2005/Atom}updated")
                     pub = (pub_el.text or utc_now_iso()).strip() if pub_el is not None else utc_now_iso()
-
                     cat, tks, sent, imp = _classify_headline(title, default_cat)
                     hid = f"nw_{hashlib.sha256(f'{src_name}:{title}'.encode()).hexdigest()[:10]}"
-                    fetched.append(
+                    out_items.append(
                         NewsHeadline(
                             headline_id=hid,
                             title=title,
@@ -258,9 +260,50 @@ class TerminalNewsWire:
                             impact=imp,
                         )
                     )
-                sources_ok.append(src_name)
+                return src_name, out_items
             except Exception:
-                continue
+                return None, out_items
+
+        def _pull_kenya() -> tuple[list[str], list[NewsHeadline]]:
+            ke_rows = self.kenya_scraper.scrape_kenya_news(force=force)
+            ke_heads: list[NewsHeadline] = []
+            ke_srcs: list[str] = []
+            for row in ke_rows:
+                src = str(row.get("source", "Kenya Markets"))
+                if src not in ke_srcs:
+                    ke_srcs.append(src)
+                tags = row.get("tags") or []
+                summ = str(row.get("summary", ""))
+                if tags and not summ:
+                    summ = " · ".join(str(t) for t in tags)
+                ke_heads.append(
+                    NewsHeadline(
+                        headline_id=str(row["headline_id"]),
+                        title=str(row["title"]),
+                        source=src,
+                        url=str(row.get("url", "")),
+                        published_at=str(row.get("published_at", utc_now_iso())),
+                        category="NSE_KENYA",
+                        tickers=list(row.get("tickers", ["NASI"])),
+                        sentiment=str(row.get("sentiment", "NEUTRAL")),
+                        impact=str(row.get("impact", "MEDIUM")),
+                        summary=summ,
+                    )
+                )
+            return ke_srcs, ke_heads
+
+        # Parallel fetch of Kenya NSE news + global macro/FX/crypto RSS feeds (5x faster)
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            ke_fut = pool.submit(_pull_kenya)
+            rss_futs = [pool.submit(_pull_feed, s) for s in _RSS_FEEDS]
+            ke_srcs, ke_items = ke_fut.result()
+            fetched.extend(ke_items)
+            sources_ok.extend(ke_srcs)
+            for fut in rss_futs:
+                ok_src, items = fut.result()
+                if ok_src:
+                    sources_ok.append(ok_src)
+                    fetched.extend(items)
 
         with self._lock:
             self._last_fetch_mono = now_mono
@@ -271,7 +314,7 @@ class TerminalNewsWire:
                     if h.headline_id not in seen:
                         seen.add(h.headline_id)
                         merged.append(h)
-                self._headlines = merged[:100]
+                self._headlines = merged[:140]
         return {
             "status": "live" if sources_ok else "fallback",
             "sources_ok": sources_ok,
@@ -308,3 +351,58 @@ class TerminalNewsWire:
                 if len(out) >= limit:
                     break
             return out
+
+    def trending_analytics(self) -> dict[str, Any]:
+        """Compute News Trends (TREN <GO>) attention volume and numeric NLP sentiment [-1, +1]."""
+        with self._lock:
+            items = list(self._headlines)
+        ticker_stats: dict[str, dict[str, Any]] = {}
+        cat_stats: dict[str, dict[str, Any]] = {}
+        for h in items:
+            pol = 1.0 if h.sentiment == "BULLISH" else (-1.0 if h.sentiment == "BEARISH" else 0.0)
+            c = h.category.upper()
+            cs = cat_stats.setdefault(c, {"category": c, "mentions": 0, "sum_pol": 0.0, "high_impact": 0})
+            cs["mentions"] += 1
+            cs["sum_pol"] += pol
+            if h.impact == "HIGH":
+                cs["high_impact"] += 1
+            for tk in h.tickers:
+                ts = ticker_stats.setdefault(tk, {"ticker": tk, "mentions": 0, "sum_pol": 0.0, "high_impact": 0})
+                ts["mentions"] += 1
+                ts["sum_pol"] += pol
+                if h.impact == "HIGH":
+                    ts["high_impact"] += 1
+
+        trending_tickers = sorted(
+            [
+                {
+                    "ticker": v["ticker"],
+                    "mentions": v["mentions"],
+                    "high_impact": v["high_impact"],
+                    "sentiment_score": round(v["sum_pol"] / max(1, v["mentions"]), 2),
+                    "bias": (
+                        "BULLISH"
+                        if v["sum_pol"] > 0.1
+                        else ("BEARISH" if v["sum_pol"] < -0.1 else "NEUTRAL")
+                    ),
+                }
+                for v in ticker_stats.values()
+            ],
+            key=lambda x: (int(x["mentions"]), abs(float(x["sentiment_score"]))),
+            reverse=True,
+        )[:12]
+        trending_categories = [
+            {
+                "category": v["category"],
+                "mentions": v["mentions"],
+                "high_impact": v["high_impact"],
+                "sentiment_score": round(v["sum_pol"] / max(1, v["mentions"]), 2),
+            }
+            for v in sorted(cat_stats.values(), key=lambda x: int(x["mentions"]), reverse=True)
+        ]
+        return {
+            "total_headlines": len(items),
+            "trending_tickers": trending_tickers,
+            "trending_categories": trending_categories,
+            "updated_at": utc_now_iso(),
+        }

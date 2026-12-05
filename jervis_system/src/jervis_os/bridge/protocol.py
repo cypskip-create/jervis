@@ -216,7 +216,12 @@ class ControlPacket:
             for sym, on in sorted(sc.symbols.items()):
                 lines.append(f"scalper_pair_{sym.upper()}={1 if on else 0}")
             for eng, on in sorted(sc.engines.items()):
-                lines.append(f"scalper_engine_{eng.lower()}={1 if on else 0}")
+                low = eng.lower()
+                lines.append(f"scalper_engine_{low}={1 if on else 0}")
+                if low == "sweep_engulf":
+                    lines.append(f"scalper_engine_sweep={1 if on else 0}")
+                elif low == "pullback_bos":
+                    lines.append(f"scalper_engine_pullback={1 if on else 0}")
         return "\n".join(lines) + "\n"
 
 

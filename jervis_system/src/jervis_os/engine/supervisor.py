@@ -71,12 +71,20 @@ from ..ops.watchdog import SystemWatchdog, WatchdogConfig, WatchdogSnapshot, Wat
 from ..risk.governor import PortfolioHealthReport, PortfolioRiskGovernor
 from ..risk.throttle import DrawdownThrottler
 from ..storage.audit_store import AuditStore
-from ..storage.legacy_migrator import migrate_legacy_dashboard_db
 from ..terminal.analytics_port import PortfolioAnalyticsEngine
+from ..terminal.askb import AskBCopilotEngine
+from ..terminal.bquant import BQuantLabEngine
+from ..terminal.charts_studio import ChartStudioEngine
 from ..terminal.deep_engines import BloombergDeepIntelligence
+from ..terminal.emsx import EmsxExecutionDesk
 from ..terminal.functions import TerminalFunctionsEngine
+from ..terminal.gloom_engines import GloomberbAnalyticsEngine
+from ..terminal.intelligence_bi import TerminalIntelligenceEngine
 from ..terminal.market_hub import MarketDataHub
 from ..terminal.news_wire import TerminalNewsWire
+from ..terminal.quant_stack import QuantStackEngine
+from ..terminal.rms import ResearchManagementStore, ResearchNote
+from ..terminal.warehouse import ParquetMarketWarehouse
 from ..venues.base import VenueAdapter
 from ..venues.crypto_adapter import BinanceCryptoAdapter
 from ..venues.equities_adapter import AlpacaEquitiesAdapter
@@ -271,10 +279,11 @@ class JervisSupervisor:
             self.account_manager = AccountManager(default_account_profiles())
 
         saved_stages = self.store.get_kv("promotion_stages")
+        live_default = PromotionStage.FULL_LIVE if self.sim_venue is None else PromotionStage.SHADOW
         default_stages: dict[str, PromotionStage] = {
-            "forex_core": PromotionStage.SHADOW,
-            "forex_scalper": PromotionStage.SHADOW,
-            "nasdaq_core": PromotionStage.SHADOW,
+            "forex_core": live_default,
+            "forex_scalper": live_default,
+            "nasdaq_core": live_default,
             "crypto_desk": PromotionStage.RESEARCH,
             "equities_desk": PromotionStage.RESEARCH,
         }
@@ -324,10 +333,12 @@ class JervisSupervisor:
         self.autopilot.on_trade_closed_hooks.append(self._on_closed_trade_memory)
         self.autopilot.on_daily_rollover_hooks.append(self._on_daily_rollover_dream)
 
-        # Personal Autonomous Bloomberg Terminal Subsystem (FX, Crypto, NSE Kenya, PORT, CORR, TOP, EQS, ALRT)
+        # Personal Autonomous Bloomberg Terminal Subsystem (FX, Crypto, NSE Kenya, PORT, CORR, TOP, EQS, ALRT, BI, BQNT, RMS, ASKB)
         allow_live_net = self.config.venue_mode is not VenueMode.SANDBOX
+        self.warehouse = ParquetMarketWarehouse(self.config.data_dir / "warehouse")
         self.market_hub = MarketDataHub(
             primary_venue=self.primary_venue,
+            warehouse=self.warehouse,
             allow_network=allow_live_net,
         )
         self.news_wire = TerminalNewsWire(allow_network=allow_live_net)
@@ -337,12 +348,63 @@ class JervisSupervisor:
             market_hub=self.market_hub,
             news_wire=self.news_wire,
         )
+        self.bquant = BQuantLabEngine(market_hub=self.market_hub)
+        self.bi_engine = TerminalIntelligenceEngine(
+            market_hub=self.market_hub,
+            news_wire=self.news_wire,
+        )
+
+        def _index_rms_note(note: ResearchNote) -> None:
+            self.memory.record(
+                MemoryEpisode(
+                    episode_id=f"ep_{note.note_id}",
+                    kind="RESEARCH_NOTE",
+                    bot_id="terminal_rms",
+                    canonical_symbol=note.ticker,
+                    regime=note.stance,
+                    title=f"RMS [{note.stance}] {note.ticker}: {note.title}",
+                    content=note.thesis,
+                    lesson=note.thesis[:240],
+                    tags=list(note.tags),
+                    importance=0.85 if note.conviction == "HIGH" else 0.65,
+                )
+            )
+
+        self.rms = ResearchManagementStore(
+            self.config.db_path,
+            market_hub=self.market_hub,
+            on_note_saved=_index_rms_note,
+        )
+        self.askb = AskBCopilotEngine(supervisor=self)
+        self.chart_studio = ChartStudioEngine(
+            self.config.db_path,
+            market_hub=self.market_hub,
+        )
+        self.quant_stack = QuantStackEngine(
+            market_hub=self.market_hub,
+            db_path=self.config.db_path,
+        )
+        self.emsx = EmsxExecutionDesk(supervisor=self)
+        self.gloom = GloomberbAnalyticsEngine(
+            market_hub=self.market_hub,
+            news_wire=self.news_wire,
+            rms=self.rms,
+        )
         self.terminal = TerminalFunctionsEngine(
             supervisor=self,
             market_hub=self.market_hub,
             news_wire=self.news_wire,
             port_engine=self.port_engine,
             deep_intel=self.deep_intel,
+            warehouse=self.warehouse,
+            bquant=self.bquant,
+            bi_engine=self.bi_engine,
+            rms=self.rms,
+            askb=self.askb,
+            chart_studio=self.chart_studio,
+            quant_stack=self.quant_stack,
+            emsx=self.emsx,
+            gloom=self.gloom,
         )
         self.terminal.load_state(self.store.get_kv("terminal_state"))
 
@@ -362,24 +424,24 @@ class JervisSupervisor:
         self._bg_thread: threading.Thread | None = None
         self._last_published_sig: tuple[Any, ...] = ()
         self._last_snapshot_ts: float = 0.0
+        self._last_auto_sync_at: str = ""
+        self._last_feed_refresh_at: str = ""
+        self._feed_refresh_inflight: bool = False
         self._tick_counter: int = 0
-        self._subscribers: set[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = (
-            set()
-        )
+        self._subscribers: set[
+            tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any] | None]]
+        ] = set()
 
         self._last_health: PortfolioHealthReport | None = None
         self._last_news: NewsHubSnapshot = self.news_hub.evaluate()
         self._last_watchdog: WatchdogSnapshot | None = None
         self._last_account: AccountState = self.primary_venue.get_account_state()
 
-        # When operating on real MT5, purge any old sandbox rows, migrate legacy dashboard
-        # history/journals read-only, and pull full 180d MT5 history immediately!
+        # Connect directly to MT5: clear any stale synthetic rows, verify account login, and sync full 180d history
         if self.sim_venue is None:
             self.store.purge_sandbox_records()
-            migrate_legacy_dashboard_db(self.store, self.registry)
             if isinstance(self.primary_venue, MT5VenueAdapter):
-                for tr in self.primary_venue.force_resync_history():
-                    self.store.save_closed_trade(tr)
+                self._reconcile_mt5_history_unlocked(full=True)
 
         # Persist initial baseline and publish initial ControlPacket immediately
         self._persist_control_state()
@@ -414,63 +476,143 @@ class JervisSupervisor:
         self._bg_thread.start()
         self.telegram_gateway.start_polling()
 
-    def stop(self) -> None:
+    @property
+    def is_stopping(self) -> bool:
+        return self._stop_event.is_set()
+
+    def request_shutdown(self) -> None:
+        """Signal immediate non-blocking shutdown and terminate all open SSE client streams."""
         self._stop_event.set()
+        for loop, q in list(self._subscribers):
+            if loop.is_closed():
+                continue
+
+            def _wake(queue: asyncio.Queue[dict[str, Any] | None] = q) -> None:
+                while queue.full():
+                    try:
+                        queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                try:
+                    queue.put_nowait(None)
+                except asyncio.QueueFull:
+                    pass
+
+            try:
+                loop.call_soon_threadsafe(_wake)
+            except RuntimeError:
+                pass
+
+    def stop(self) -> None:
+        self.request_shutdown()
         self.telegram_gateway.stop()
         if self._bg_thread is not None and self._bg_thread.is_alive():
-            self._bg_thread.join(timeout=3.0)
+            self._bg_thread.join(timeout=2.0)
         for v in self.venues.values():
             v.shutdown()
 
+    def _reconcile_mt5_history_unlocked(self, *, full: bool = False) -> int:
+        """Reconcile MT5 closed trades accurately against the connected MT5 login."""
+        if not isinstance(self.primary_venue, MT5VenueAdapter):
+            return 0
+        live_login = self.primary_venue.get_account_login()
+        if live_login:
+            saved_login = str(self.store.get_kv("mt5_account_login", "") or "")
+            if saved_login and saved_login != live_login:
+                self.store.clear_venue_closed_trades(self.primary_venue.venue_id)
+                self.store.clear_trade_outcomes()
+                full = True
+            self.store.set_kv("mt5_account_login", live_login)
+
+        trades = (
+            self.primary_venue.force_resync_history()
+            if full
+            else self.primary_venue.drain_closed_trades(lookback_days=14)
+        )
+        for tr in trades:
+            self.store.save_closed_trade(tr)
+        if full:
+            self.store.purge_empty_auto_period_journals()
+        self._last_auto_sync_at = utc_now_iso()
+        return len(trades)
+
     def _refresh_market_feeds_bg(self) -> None:
+        if self._feed_refresh_inflight:
+            return
+        self._feed_refresh_inflight = True
         try:
-            self.market_hub.refresh_live_feeds(force=True)
-            self.news_wire.refresh(force=True)
+            self.market_hub.refresh_live_feeds(force=False)
+            self.news_wire.refresh(force=False)
+            self._last_feed_refresh_at = utc_now_iso()
         except Exception:
             pass
+        finally:
+            self._feed_refresh_inflight = False
 
     def _run_loop(self) -> None:
         interval = max(0.3, self.config.supervisor_tick_seconds)
         last_mkt_refresh = 0.0
+        last_mt5_reconcile = time.monotonic()
         while not self._stop_event.is_set():
             try:
                 self.step(advance_sim=True)
-                if self.sim_venue is None and (time.monotonic() - last_mkt_refresh) >= 60.0:
-                    last_mkt_refresh = time.monotonic()
-                    self.market_hub.refresh_live_feeds(force=False)
+                now_m = time.monotonic()
+                # Automatic live market & Kenyan NSE / news refresh every 35s (non-blocking)
+                if self.sim_venue is None and (now_m - last_mkt_refresh) >= 35.0:
+                    last_mkt_refresh = now_m
+                    threading.Thread(
+                        target=self._refresh_market_feeds_bg,
+                        name="jervis-auto-feed-refresh",
+                        daemon=True,
+                    ).start()
+                # Automatic periodic MT5 closed-history + EA trade-reasons reconciliation every 90s
+                if (
+                    self.sim_venue is None
+                    and isinstance(self.primary_venue, MT5VenueAdapter)
+                    and (now_m - last_mt5_reconcile) >= 90.0
+                ):
+                    last_mt5_reconcile = now_m
+                    with self._lock:
+                        synced = self._reconcile_mt5_history_unlocked(full=False)
+                    if synced > 0:
+                        self._broadcast_state()
             except Exception as exc:
-                self.store.append_audit(
-                    category="SYSTEM",
-                    severity=AlertSeverity.CRITICAL,
-                    actor="supervisor",
-                    summary=f"Supervisor loop error: {exc}",
-                )
+                try:
+                    self.store.append_audit(
+                        category="SYSTEM",
+                        severity=AlertSeverity.CRITICAL,
+                        actor="supervisor",
+                        summary=f"Supervisor loop error: {exc}",
+                    )
+                except Exception:
+                    # Never let a transient storage/OneDrive I/O hiccup kill the supervisor thread
+                    print(f"[Jervis Supervisor] transient loop error: {exc}", flush=True)
             self._stop_event.wait(interval)
 
-    def subscribe(self, loop: asyncio.AbstractEventLoop) -> asyncio.Queue[dict[str, Any]]:
-        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=32)
+    def subscribe(self, loop: asyncio.AbstractEventLoop) -> asyncio.Queue[dict[str, Any] | None]:
+        q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=32)
         with self._lock:
             self._subscribers.add((loop, q))
         return q
 
     def unsubscribe(
-        self, loop: asyncio.AbstractEventLoop, q: asyncio.Queue[dict[str, Any]]
+        self, loop: asyncio.AbstractEventLoop, q: asyncio.Queue[dict[str, Any] | None]
     ) -> None:
         with self._lock:
             self._subscribers.discard((loop, q))
 
     def _broadcast_state(self) -> None:
-        if not self._subscribers:
+        if not self._subscribers or self._stop_event.is_set():
             return
         snapshot = self.get_dashboard_state()
-        dead: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = []
+        dead: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any] | None]]] = []
         for loop, q in list(self._subscribers):
             if loop.is_closed():
                 dead.append((loop, q))
                 continue
 
             def _enqueue(
-                queue: asyncio.Queue[dict[str, Any]] = q, data: dict[str, Any] = snapshot
+                queue: asyncio.Queue[dict[str, Any] | None] = q, data: dict[str, Any] = snapshot
             ) -> None:
                 if queue.full():
                     try:
@@ -572,10 +714,7 @@ class JervisSupervisor:
         with self._lock:
             synced_trades = 0
             if isinstance(self.primary_venue, MT5VenueAdapter):
-                trades = self.primary_venue.force_resync_history()
-                for t in trades:
-                    self.store.save_closed_trade(t)
-                    synced_trades += 1
+                synced_trades = self._reconcile_mt5_history_unlocked(full=True)
             else:
                 for v in self.venues.values():
                     for t in v.drain_closed_trades():
@@ -583,12 +722,13 @@ class JervisSupervisor:
                         synced_trades += 1
             self.market_hub.refresh_live_feeds(force=True)
             self.news_wire.refresh(force=True)
+            self._last_feed_refresh_at = utc_now_iso()
             self.step(advance_sim=False)
             self._broadcast_state()
             return {
                 "synced_trades": synced_trades,
                 "account_connected": self._last_account.connected,
-                "total_stored_trades": len(self.store.list_closed_trades(limit=5000)),
+                "total_stored_trades": self.store.count_closed_trades(),
                 "synced_at": utc_now_iso(),
             }
 
@@ -1051,6 +1191,15 @@ class JervisSupervisor:
             cfg = self.bots[bot_id]
             if "enabled" in patch and patch["enabled"] is not None:
                 cfg.enabled = bool(patch["enabled"])
+                # On live MT5, explicitly enabling a bot ensures it isn't silently zeroed by SHADOW stage
+                if cfg.enabled and self.sim_venue is None:
+                    cur_stage = self.promotion_stages.get(bot_id, PromotionStage.FULL_LIVE)
+                    if cur_stage in (PromotionStage.RESEARCH, PromotionStage.BACKTEST, PromotionStage.SHADOW):
+                        self.promotion_stages[bot_id] = PromotionStage.FULL_LIVE
+                        self.store.set_kv(
+                            "promotion_stages",
+                            {k: v.value for k, v in self.promotion_stages.items()},
+                        )
             if "base_risk_pct" in patch and patch["base_risk_pct"] is not None:
                 val = float(patch["base_risk_pct"])
                 if not (0.05 <= val <= 5.0):
@@ -2169,6 +2318,9 @@ class JervisSupervisor:
                     "venue_mode": self.config.venue_mode.value,
                     "config_version": self._config_version,
                     "is_sandbox": self.sim_venue is not None,
+                    "closed_trades_count": self.store.count_closed_trades(),
+                    "last_auto_sync_at": self._last_auto_sync_at or utc_now_iso(),
+                    "last_feed_refresh_at": self._last_feed_refresh_at,
                     "bridge": self.bus.status_summary(),
                     "venues": venues_info,
                 },

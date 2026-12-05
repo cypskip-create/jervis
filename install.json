@@ -1,0 +1,8 @@
+﻿{
+    "version":  "2.0.0",
+    "app_name":  "Jervis Terminal",
+    "pythonw":  "C:\\Users\\cypri\\OneDrive\\Desktop\\Jervis\\.venv\\Scripts\\pythonw.exe",
+    "pythonpath":  "C:\\Users\\cypri\\OneDrive\\Desktop\\Jervis\\jervis_system\\src",
+    "port":  "8790",
+    "workspace_root":  "C:\\Users\\cypri\\OneDrive\\Desktop\\Jervis"
+}
