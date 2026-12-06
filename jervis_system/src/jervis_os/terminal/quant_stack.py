@@ -188,7 +188,8 @@ def price_bond_yas(
             "priced_at": utc_now_iso(),
         }
 
-    # Semi-annual Coupon Bond
+    # Semi-annual Coupon Bond (supports CANADA_GOC with Canadian Actual/365F accrued & CAD convention)
+    is_ca = m in ("CANADA_GOC", "CANADA_BOND", "GOC")
     freq = 2
     n_periods = max(1, int(round(float(years_to_maturity) * freq)))
     c_per = fv * (float(coupon_pct) / 100.0) / freq
@@ -208,13 +209,22 @@ def price_bond_yas(
     mod_dur = mac_dur / (1.0 + r_per)
     convexity = conv_sum / (max(pv, 1e-9) * (freq**2))
     dv01 = pv * mod_dur * 0.0001
+    # Canadian convention: semi-annual coupon, Actual/365F accrued interest
+    accrued = round(fv * (float(coupon_pct) / 100.0) * (45.0 / 365.0), 2) if is_ca else 0.0
+    dirty = round(pv + accrued, 2)
+    eff_annual_yield_pct = round((((1.0 + r_per) ** freq) - 1.0) * 100.0, 3)
     return {
-        "mode": "COUPON_BOND",
+        "mode": "CANADA_GOC" if is_ca else "COUPON_BOND",
+        "currency": "CAD" if is_ca else "USD",
+        "day_count": "Actual/365F (Canadian GoC)" if is_ca else "30/360 Semi-Annual",
         "face_value": round(fv, 2),
         "coupon_pct": round(coupon_pct, 3),
         "yield_pct": round(yield_pct, 3),
+        "effective_annual_yield_pct": eff_annual_yield_pct,
         "years_to_maturity": round(years_to_maturity, 2),
         "clean_price": round(pv, 2),
+        "accrued_interest": accrued,
+        "dirty_price": dirty,
         "price_pct_of_par": round((pv / fv) * 100.0, 3),
         "macaulay_duration_yrs": round(mac_dur, 3),
         "modified_duration_yrs": round(mod_dur, 3),

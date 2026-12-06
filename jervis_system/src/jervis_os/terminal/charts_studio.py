@@ -18,7 +18,9 @@ from typing import Any
 from ..domain.models import utc_now_iso
 from ..storage.sqlite_safe import connect_sqlite
 from .deep_engines import POLICY_RATES_PCT
+from .maritime_map import LiveMaritimeMapEngine
 from .market_hub import MarketDataHub
+from .news_wire import TerminalNewsWire
 
 DEFAULT_STUDY_TEMPLATES: dict[str, dict[str, Any]] = {
     "G1": {
@@ -92,6 +94,29 @@ _WORLD_MACRO_PINS: tuple[dict[str, Any], ...] = (
 )
 
 
+_SOVEREIGN_10Y_BASELINE: dict[str, float] = {
+    "KE": 12.15,
+    "TZ": 12.80,
+    "UG": 15.20,
+    "ZA": 10.45,
+    "NG": 18.90,
+    "EG": 21.50,
+    "MA": 3.85,
+    "GH": 23.40,
+    "US": 4.24,
+    "CA": 3.84,
+    "BR": 13.65,
+    "UK": 4.48,
+    "EU": 2.42,
+    "CH": 0.48,
+    "AE": 4.65,
+    "IN": 6.82,
+    "CN": 1.95,
+    "JP": 1.12,
+    "AU": 4.38,
+}
+
+
 @dataclass(slots=True)
 class ChartAnnotation:
     annotation_id: str
@@ -125,10 +150,18 @@ class ChartAnnotation:
 class ChartStudioEngine:
     """Manages SQLite-backed chart drawings, G1/G2/G3 templates, and MAPS <GO> global macro view."""
 
-    def __init__(self, db_path: Path, *, market_hub: MarketDataHub) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        market_hub: MarketDataHub,
+        news_wire: TerminalNewsWire | None = None,
+    ) -> None:
         self.db_path = db_path.resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.market_hub = market_hub
+        self.news_wire = news_wire
+        self.maritime = LiveMaritimeMapEngine(allow_network=market_hub.allow_network)
         self._lock = threading.RLock()
         self._init_schema()
 
@@ -319,17 +352,34 @@ class ChartStudioEngine:
                 conn.close()
         return payload
 
-    # ------------------------------------------------------------------ MAPS <GO> Global Macro Map
+    # ------------------------------------------------------------------ BMAP / MAPS <GO> Global Macro & Maritime Map
     def build_global_maps(self) -> dict[str, Any]:
-        """Return geolocated global & African macro/rates/FX/equity markers for MAPS <GO>."""
+        """Return geolocated global macro, sovereign yields, FX, equity & live maritime AIS/tanker data for BMAP <GO>."""
         markers: list[dict[str, Any]] = []
+        us10_q = self.market_hub.get_quote("US10Y")
+        ca10_q = self.market_hub.get_quote("CA10Y")
+        ca_pol_q = self.market_hub.get_quote("CA_POL")
+        ke364_q = self.market_hub.get_quote("KE_TB364")
+
         for pin in _WORLD_MACRO_PINS:
             ccy = str(pin["ccy"])
+            iso = str(pin["iso"])
             rate = float(pin.get("policy_override", POLICY_RATES_PCT.get(ccy, 4.50)))
-            if pin["iso"] == "KE":
+            if iso == "KE":
                 q_cbr = self.market_hub.get_quote("KE_CBR")
                 if q_cbr is not None:
                     rate = q_cbr.price
+            elif iso == "CA" and ca_pol_q is not None:
+                rate = ca_pol_q.price
+
+            bond_10y = _SOVEREIGN_10Y_BASELINE.get(iso, round(rate + 0.65, 2))
+            if iso == "US" and us10_q is not None:
+                bond_10y = round(us10_q.price, 3)
+            elif iso == "CA" and ca10_q is not None:
+                bond_10y = round(ca10_q.price, 3)
+            elif iso == "KE" and ke364_q is not None:
+                bond_10y = round(ke364_q.price + 2.30, 2)
+
             idx_q = self.market_hub.get_quote(str(pin["index_sym"]))
             fx_q = self.market_hub.get_quote(str(pin["fx_sym"]))
             infl = float(pin["inflation_pct"])
@@ -341,7 +391,7 @@ class ChartStudioEngine:
             markers.append(
                 {
                     "country": pin["country"],
-                    "iso": pin["iso"],
+                    "iso": iso,
                     "iso3": pin.get("iso3", ""),
                     "region": pin["region"],
                     "central_bank": pin.get("central_bank", ccy),
@@ -352,6 +402,7 @@ class ChartStudioEngine:
                     "y": y_proj,
                     "currency": ccy,
                     "policy_rate_pct": round(rate, 2),
+                    "bond_10y_pct": round(bond_10y, 2),
                     "inflation_pct": infl,
                     "real_rate_pct": real_rate,
                     "gdp_growth_pct": pin["gdp_growth_pct"],
@@ -363,6 +414,11 @@ class ChartStudioEngine:
                     "fx_chg_pct": round(fx_q.change_pct, 2) if fx_q else 0.0,
                 }
             )
+
+        maritime = self.maritime.build_maritime_overlay(
+            market_hub=self.market_hub,
+            news_wire=self.news_wire,
+        )
         return {
             "projection": "natural_earth_1000x480",
             "markers": markers,
@@ -371,8 +427,10 @@ class ChartStudioEngine:
                 {"from": "KE", "to": "AE", "label": "Nairobi ↔ Dubai (East Africa Trade)"},
                 {"from": "KE", "to": "ZA", "label": "Nairobi ↔ Joburg (Pan-African Capital)"},
                 {"from": "UK", "to": "US", "label": "London ↔ New York (G10 Core FX)"},
+                {"from": "CA", "to": "US", "label": "Toronto ↔ New York (NA Energy & Bonds)"},
                 {"from": "US", "to": "JP", "label": "New York ↔ Tokyo (Yield Carry)"},
                 {"from": "AE", "to": "IN", "label": "Dubai ↔ Mumbai (EM Corridor)"},
             ],
+            "maritime": maritime,
             "updated_at": utc_now_iso(),
         }

@@ -21,6 +21,8 @@
       bb: false,
       sr: true,
       positions: true,
+      smc_waves: false,
+      smc_liq: false,
     },
     chartData: null,
     quadSymbols: ["EURUSD", "XAUUSD", "NAS100", "BTCUSDT"],
@@ -40,11 +42,16 @@
     templates: {},
     gipLive: false,
     gipTimer: null,
-    barCount: 90,
+    barCount: 180,
     mapsData: null,
-    mapsLayer: "policy", // policy | real | equity | gdp
+    mapsLayer: "maritime", // maritime | policy | yield10y | fx | equity | real | gdp
     mapsRegion: "ALL",
     mapsSelectedIso: "KE",
+    mapsCustomVb: null, // { x, y, w, h } when user wheel-zooms / drag-pans map
+    goHistory: [],
+    goHistIdx: -1,
+    goAcItems: [],
+    goAcIdx: -1,
   };
 
   // ==================== WORLD CLOCKS & WAREHOUSE STRIP ====================
@@ -77,11 +84,41 @@
   }
 
   // ==================== PRO CANDLESTICK / OHLC / STUDY SVG ENGINE ====================
+  function _sliceStudyArr(arr, start, end, fullLen) {
+    if (!Array.isArray(arr) || arr.length !== fullLen) return arr;
+    return arr.slice(start, end);
+  }
+
+  function _zoomProViewport(factor) {
+    const svg = $("pro-chart-svg");
+    const FX = window.JervisChartFX;
+    if (!svg || !FX || !pro.chartData?.bars?.length) return false;
+    const fullLen = pro.chartData.bars.length;
+    const dataKey = `pro:${pro.chartData.symbol || pro.symbol}:${pro.chartData.timeframe || pro.timeframe}:${fullLen}`;
+    if (factor === "reset") {
+      FX.resetViewport(svg);
+      const vp = FX.getViewport(svg, dataKey, fullLen, Math.min(90, fullLen));
+      drawCandlePanel(svg, $("pro-chart-hud"), pro.chartData);
+      drawSubPanel($("pro-sub-svg"), pro.chartData, vp);
+      A().toast("Chart zoom & pan reset");
+      return true;
+    }
+    const vp = FX.getViewport(svg, dataKey, fullLen, Math.min(90, fullLen));
+    const curSpan = vp.end - vp.start;
+    const nextSpan = Math.max(14, Math.min(fullLen, Math.round(curSpan * factor)));
+    const ns = Math.max(0, vp.end - nextSpan);
+    vp.start = ns;
+    vp.end = Math.min(fullLen, ns + nextSpan);
+    drawCandlePanel(svg, $("pro-chart-hud"), pro.chartData);
+    drawSubPanel($("pro-sub-svg"), pro.chartData, vp);
+    return true;
+  }
+
   function drawCandlePanel(svgEl, hudEl, pack, opts = {}) {
     if (!svgEl || !pack) return;
-    const bars = pack.bars || [];
+    const fullBars = pack.bars || [];
     const q = pack.quote || {};
-    const studies = pack.studies || {};
+    const fullStudies = pack.studies || {};
     const positions = pack.open_positions || [];
     const compact = Boolean(opts.compact);
     const style = opts.cstyle || pro.cstyle;
@@ -89,12 +126,32 @@
 
     const w = Math.max(280, svgEl.parentElement?.clientWidth || (compact ? 420 : 860));
     const h = compact ? 210 : 352;
-    const pad = { l: 58, r: 58, t: 14, b: 22 };
+    const pad = { l: 58, r: 62, t: 14, b: 22 };
     svgEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
 
-    if (bars.length < 2) {
+    if (fullBars.length < 2) {
       svgEl.innerHTML = `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" fill="var(--muted)" font-size="11">Loading OHLCV bars…</text>`;
       return;
+    }
+
+    const FX = window.JervisChartFX;
+    const dataKey = `pro:${pack.symbol || q.symbol || pro.symbol}:${pack.timeframe || pro.timeframe}:${fullBars.length}`;
+    const defaultVis = compact ? Math.min(60, fullBars.length) : Math.min(90, fullBars.length);
+    const vp = FX && fullBars.length >= 16 ? FX.getViewport(svgEl, dataKey, fullBars.length, defaultVis) : { start: 0, end: fullBars.length };
+    const bars = fullBars.slice(vp.start, vp.end);
+    const studies = {
+      ...fullStudies,
+      ema20: _sliceStudyArr(fullStudies.ema20, vp.start, vp.end, fullBars.length),
+      ema50: _sliceStudyArr(fullStudies.ema50, vp.start, vp.end, fullBars.length),
+      ema200: _sliceStudyArr(fullStudies.ema200, vp.start, vp.end, fullBars.length),
+      bb_upper: _sliceStudyArr(fullStudies.bb_upper, vp.start, vp.end, fullBars.length),
+      bb_lower: _sliceStudyArr(fullStudies.bb_lower, vp.start, vp.end, fullBars.length),
+      donchian_high: _sliceStudyArr(fullStudies.donchian_high, vp.start, vp.end, fullBars.length),
+      donchian_low: _sliceStudyArr(fullStudies.donchian_low, vp.start, vp.end, fullBars.length),
+      rsi14: _sliceStudyArr(fullStudies.rsi14, vp.start, vp.end, fullBars.length),
+    };
+    if (!compact && $("pro-chart-meta")) {
+      $("pro-chart-meta").textContent = `${pack.symbol || pro.symbol} · ${pack.timeframe || pro.timeframe} · ${bars.length}/${fullBars.length}b`;
     }
 
     const digs = Number(q.digits != null ? q.digits : 2);
@@ -216,6 +273,70 @@
     if (activeStudies.ema50) body += poly(studies.ema50, "#38bdf8", 1.25);
     if (activeStudies.ema200) body += poly(studies.ema200, "#e879f9", 1.35);
 
+    // Terminal v3 Pro Chart Overlays: Zero-Repaint SMC Waves (2.3x ATR) & Swing Liquidity Pools (computed on fullBars for zero zoom shift)
+    if (activeStudies.smc_waves && fullBars.length > 16) {
+      const trs = fullBars.map((b, i) => {
+        const hi = Number(b.high), lo = Number(b.low);
+        if (i === 0) return hi - lo;
+        const pc = Number(fullBars[i - 1].close);
+        return Math.max(hi - lo, Math.abs(hi - pc), Math.abs(lo - pc));
+      });
+      let atr = trs.slice(0, 14).reduce((a, v) => a + v, 0) / 14;
+      let dir = 1;
+      let band = Number(fullBars[0].close) - 2.3 * atr;
+      const bands = [band];
+      const dirs = [dir];
+      for (let i = 1; i < fullBars.length; i++) {
+        atr = (atr * 13 + trs[i]) / 14;
+        const c = Number(fullBars[i].close);
+        if (dir === 1) {
+          band = Math.max(band, c - 2.3 * atr);
+          if (c < band) { dir = -1; band = c + 2.3 * atr; }
+        } else {
+          band = Math.min(band, c + 2.3 * atr);
+          if (c > band) { dir = 1; band = c - 2.3 * atr; }
+        }
+        bands.push(band);
+        dirs.push(dir);
+      }
+      const visBands = bands.slice(vp.start, vp.end);
+      const visDirs = dirs.slice(vp.start, vp.end);
+      for (let i = 1; i < visBands.length; i++) {
+        const px = xAt(i - 1), py = yAt(Math.max(minV, Math.min(maxV, visBands[i - 1])));
+        const nx = xAt(i), ny = yAt(Math.max(minV, Math.min(maxV, visBands[i])));
+        body += `<line x1="${px.toFixed(1)}" y1="${py.toFixed(1)}" x2="${nx.toFixed(1)}" y2="${ny.toFixed(1)}" stroke="${visDirs[i] === 1 ? "#22c55e" : "#ef4444"}" stroke-width="1.9" opacity="0.92" />`;
+      }
+    }
+    if (activeStudies.smc_liq && fullBars.length > 15) {
+      const sw = 5;
+      for (let i = sw; i < fullBars.length - sw; i++) {
+        const hi = Number(fullBars[i].high), lo = Number(fullBars[i].low);
+        let isSh = true, isSl = true;
+        for (let j = i - sw; j <= i + sw; j++) {
+          if (j !== i && Number(fullBars[j].high) > hi) isSh = false;
+          if (j !== i && Number(fullBars[j].low) < lo) isSl = false;
+        }
+        const localIdx = i - vp.start;
+        if (localIdx < 0 || localIdx >= bars.length) continue;
+        if (isSh && hi >= minV && hi <= maxV) {
+          const swept = fullBars.slice(i + sw).some((b) => Number(b.high) > hi);
+          if (!swept) {
+            const ly = yAt(hi);
+            body += `<line x1="${xAt(localIdx).toFixed(1)}" y1="${ly.toFixed(1)}" x2="${w - pad.r}" y2="${ly.toFixed(1)}" stroke="#f59e0b" stroke-width="1.1" stroke-dasharray="4,3" opacity="0.85" />`;
+            body += `<text x="${(xAt(localIdx) + 3).toFixed(1)}" y="${(ly - 2).toFixed(1)}" fill="#f59e0b" font-size="8" font-family="var(--font-mono)">BSL ${hi.toFixed(digs)}</text>`;
+          }
+        }
+        if (isSl && lo >= minV && lo <= maxV) {
+          const swept = fullBars.slice(i + sw).some((b) => Number(b.low) < lo);
+          if (!swept) {
+            const ly = yAt(lo);
+            body += `<line x1="${xAt(localIdx).toFixed(1)}" y1="${ly.toFixed(1)}" x2="${w - pad.r}" y2="${ly.toFixed(1)}" stroke="#2dd4bf" stroke-width="1.1" stroke-dasharray="4,3" opacity="0.85" />`;
+            body += `<text x="${(xAt(localIdx) + 3).toFixed(1)}" y="${(ly + 9).toFixed(1)}" fill="#2dd4bf" font-size="8" font-family="var(--font-mono)">SSL ${lo.toFixed(digs)}</text>`;
+          }
+        }
+      }
+    }
+
     // Live MT5 Open Position Entry / SL / TP Overlay Lines (anti-collision stacked)
     if (activeStudies.positions && positions.length) {
       positions.forEach((p) => {
@@ -251,8 +372,8 @@
           body += `<line x1="${pad.l}" y1="${y1.toFixed(1)}" x2="${w - pad.r}" y2="${y1.toFixed(1)}" stroke="${col}" stroke-width="1.3" />`;
           body += `<text x="${pad.l + 6}" y="${(y1 - 3).toFixed(1)}" fill="${col}" font-size="9.5" font-family="var(--font-mono)">${A().esc(ann.label || "H-LINE")} ${p1.toFixed(digs)}</text>`;
         } else if (ann.p2_price != null) {
-          const i1 = Math.max(0, Math.min(bars.length - 1, Number(ann.p1_idx || 0)));
-          const i2 = Math.max(0, Math.min(bars.length - 1, Number(ann.p2_idx ?? bars.length - 1)));
+          const i1 = Math.max(0, Math.min(bars.length - 1, Number(ann.p1_idx || 0) - vp.start));
+          const i2 = Math.max(0, Math.min(bars.length - 1, Number(ann.p2_idx ?? fullBars.length - 1) - vp.start));
           const x1 = xAt(i1), x2 = xAt(i2);
           const p2 = Number(ann.p2_price), y2 = yAt(p2);
           if (ann.kind === "TRENDLINE") {
@@ -276,20 +397,17 @@
       });
     }
 
-    // Crosshair elements
-    body += `<line class="pro-vl" x1="0" y1="${pad.t}" x2="0" y2="${h - pad.b}" stroke="var(--amber)" stroke-dasharray="3,3" visibility="hidden" />`;
-    body += `<line class="pro-hl" x1="${pad.l}" y1="0" x2="${w - pad.r}" y2="0" stroke="var(--amber)" stroke-dasharray="3,3" visibility="hidden" />`;
     svgEl.innerHTML = body;
 
     // Interactive click-to-draw handler when a drawing tool is active
     if (!compact) {
-      svgEl.style.cursor = pro.drawTool === "cursor" ? "crosshair" : "cell";
       svgEl.onclick = async (e) => {
-        if (pro.drawTool === "cursor") return;
+        if (pro.drawTool === "cursor" || svgEl.dataset.jtvJustPanned) return;
         const rect = svgEl.getBoundingClientRect();
         const relX = Math.max(0, Math.min(iw, ((e.clientX - rect.left) / Math.max(rect.width, 1)) * w - pad.l));
         const relY = Math.max(0, Math.min(ih, ((e.clientY - rect.top) / Math.max(rect.height, 1)) * h - pad.t));
-        const idx = Math.max(0, Math.min(bars.length - 1, Math.floor((relX / Math.max(iw, 1)) * bars.length)));
+        const localIdx = Math.max(0, Math.min(bars.length - 1, Math.floor((relX / Math.max(iw, 1)) * bars.length)));
+        const idx = vp.start + localIdx;
         const price = maxV - (relY / Math.max(ih, 1)) * (maxV - minV);
         if (pro.drawTool === "HLINE") {
           await A().api("/api/terminal/charts/annotations", {
@@ -329,7 +447,8 @@
     const updateHud = (idx) => {
       if (!hudEl) return;
       const b = bars[idx];
-      const dt = Number(b.ts) > 1e8 ? new Date(b.ts * 1000).toISOString().slice(0, 16).replace("T", " ") : `Bar ${idx + 1}`;
+      if (!b) return;
+      const dt = Number(b.ts) > 1e8 ? new Date(b.ts * 1000).toISOString().slice(0, 16).replace("T", " ") : `Bar ${vp.start + idx + 1}`;
       const r14 = studies.rsi14?.[idx];
       const e20 = studies.ema20?.[idx];
       hudEl.innerHTML =
@@ -344,69 +463,87 @@
     };
     updateHud(bars.length - 1);
 
-    const ttEl = !compact ? $("pro-chart-tooltip") : null;
-    svgEl.onpointermove = (e) => {
-      const rect = svgEl.getBoundingClientRect();
-      const rel = Math.max(0, Math.min(iw, ((e.clientX - rect.left) / Math.max(rect.width, 1)) * w - pad.l));
-      const idx = Math.max(0, Math.min(bars.length - 1, Math.floor((rel / Math.max(iw, 1)) * bars.length)));
-      const b = bars[idx];
-      const cx = xAt(idx);
-      const cy = yAt(b.close);
-      const vl = svgEl.querySelector(".pro-vl");
-      const hl = svgEl.querySelector(".pro-hl");
-      if (vl) { vl.setAttribute("x1", cx); vl.setAttribute("x2", cx); vl.setAttribute("visibility", "visible"); }
-      if (hl) { hl.setAttribute("y1", cy); hl.setAttribute("y2", cy); hl.setAttribute("visibility", "visible"); }
-      updateHud(idx);
-      if (ttEl) {
-        const dt = Number(b.ts) > 1e8 ? new Date(b.ts * 1000).toISOString().slice(0, 16).replace("T", " ") : `Bar #${idx + 1}`;
-        const chg = Number(b.open) > 0 ? ((Number(b.close) - Number(b.open)) / Number(b.open)) * 100 : 0;
-        const r14 = studies.rsi14?.[idx];
-        ttEl.classList.remove("hidden");
-        ttEl.innerHTML = `
-          <div class="tt-head"><span>${A().esc(pack.symbol || q.symbol)}</span><span class="mono muted">${A().esc(dt)}</span></div>
-          <div class="tt-row"><span>Open / Close</span><strong class="${chg >= 0 ? "pos" : "neg"}">${Number(b.open).toFixed(digs)} → ${Number(b.close).toFixed(digs)} (${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%)</strong></div>
-          <div class="tt-row"><span>High / Low</span><strong>${Number(b.high).toFixed(digs)} / ${Number(b.low).toFixed(digs)}</strong></div>
-          <div class="tt-row"><span>Volume${r14 != null ? " · RSI14" : ""}</span><strong>${Math.round(Number(b.volume || 0)).toLocaleString()}${r14 != null ? ` · ${r14}` : ""}</strong></div>`;
-        const leftPx = e.clientX - rect.left > rect.width * 0.62 ? Math.max(12, e.clientX - rect.left - 220) : Math.min(rect.width - 210, e.clientX - rect.left + 16);
-        ttEl.style.left = `${leftPx}px`;
-      }
-    };
-    svgEl.onpointerleave = () => {
-      svgEl.querySelector(".pro-vl")?.setAttribute("visibility", "hidden");
-      svgEl.querySelector(".pro-hl")?.setAttribute("visibility", "hidden");
-      ttEl?.classList.add("hidden");
-      updateHud(bars.length - 1);
-    };
-    if (!compact) {
-      svgEl.onwheel = (e) => {
-        e.preventDefault();
-        const delta = e.deltaY > 0 ? 15 : -15;
-        const nextCount = Math.max(25, Math.min(180, pro.barCount + delta));
-        if (nextCount !== pro.barCount) {
-          pro.barCount = nextCount;
-          loadProChart(pro.symbol, pro.timeframe);
-        }
-      };
+    // Hide legacy static tooltip if present
+    if (!compact) $("pro-chart-tooltip")?.classList.add("hidden");
+
+    if (FX) {
+      FX.attachInteractiveViewport(svgEl, {
+        dataKey,
+        totalLen: fullBars.length,
+        sliceStart: vp.start,
+        sliceLen: bars.length,
+        width: w,
+        height: h,
+        pad,
+        minVal: minV,
+        maxVal: maxV,
+        formatY: (v) => Number(v).toFixed(digs),
+        barCentered: true,
+        getXLabel: (localIdx) => {
+          const b = bars[localIdx];
+          return b && Number(b.ts) > 1e8 ? FX.fmtTs(b.ts) : `Bar #${vp.start + localIdx + 1}`;
+        },
+        canZoomPan: () => compact || pro.drawTool === "cursor",
+        onHover: (localIdx) => updateHud(localIdx),
+        onLeave: () => updateHud(bars.length - 1),
+        getTooltipHtml: (localIdx) => {
+          const b = bars[localIdx];
+          if (!b) return "";
+          const dt = Number(b.ts) > 1e8 ? FX.fmtTs(b.ts) : `Bar #${vp.start + localIdx + 1}`;
+          const chg = Number(b.open) > 0 ? ((Number(b.close) - Number(b.open)) / Number(b.open)) * 100 : 0;
+          const r14 = studies.rsi14?.[localIdx];
+          const e20 = studies.ema20?.[localIdx];
+          const e50 = studies.ema50?.[localIdx];
+          return `
+            <div class="tt-head"><span>${A().esc(pack.symbol || q.symbol)} (${A().esc(pack.timeframe || pro.timeframe)})</span><span class="mono muted">${A().esc(dt)}</span></div>
+            <div class="tt-row"><span>Open → Close</span><strong class="${chg >= 0 ? "pos" : "neg"}">${Number(b.open).toFixed(digs)} → ${Number(b.close).toFixed(digs)} (${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%)</strong></div>
+            <div class="tt-row"><span>High / Low</span><strong>${Number(b.high).toFixed(digs)} / ${Number(b.low).toFixed(digs)}</strong></div>
+            <div class="tt-row"><span>Volume${r14 != null ? " · RSI(14)" : ""}</span><strong>${Math.round(Number(b.volume || 0)).toLocaleString()}${r14 != null ? ` · ${r14}` : ""}</strong></div>
+            ${e20 != null || e50 != null ? `<div class="tt-row"><span>EMA 20 / 50</span><strong>${e20 != null ? Number(e20).toFixed(digs) : "—"} / ${e50 != null ? Number(e50).toFixed(digs) : "—"}</strong></div>` : ""}`;
+        },
+        onViewportChange: (nextVp) => {
+          drawCandlePanel(svgEl, hudEl, pack, opts);
+          if (!compact && svgEl.id === "pro-chart-svg") {
+            drawSubPanel($("pro-sub-svg"), pack, nextVp);
+          }
+        },
+      });
+      if (!compact && pro.drawTool !== "cursor") svgEl.style.cursor = "cell";
     }
   }
 
-  function drawSubPanel(svgEl, pack) {
+  function drawSubPanel(svgEl, pack, vpOverride = null) {
     if (!svgEl || !pack) return;
-    const bars = pack.bars || [];
-    const st = pack.studies || {};
+    const fullBars = pack.bars || [];
+    const fullSt = pack.studies || {};
     const w = Math.max(280, svgEl.parentElement?.clientWidth || 860);
     const h = 94;
-    const pad = { l: 58, r: 58, t: 10, b: 14 };
+    const pad = { l: 58, r: 62, t: 10, b: 16 };
     svgEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
-    if (bars.length < 2) return;
+    if (fullBars.length < 2) return;
+
+    const FX = window.JervisChartFX;
+    const mainSvg = $("pro-chart-svg");
+    const dataKey = `pro:${pack.symbol || pro.symbol}:${pack.timeframe || pro.timeframe}:${fullBars.length}`;
+    const vp = vpOverride || (FX && mainSvg && fullBars.length >= 16 ? FX.getViewport(mainSvg, dataKey, fullBars.length, Math.min(90, fullBars.length)) : { start: 0, end: fullBars.length });
+    const bars = fullBars.slice(vp.start, vp.end);
+    const st = {
+      rsi14: _sliceStudyArr(fullSt.rsi14, vp.start, vp.end, fullBars.length),
+      macd_line: _sliceStudyArr(fullSt.macd_line, vp.start, vp.end, fullBars.length),
+      macd_signal: _sliceStudyArr(fullSt.macd_signal, vp.start, vp.end, fullBars.length),
+      macd_hist: _sliceStudyArr(fullSt.macd_hist, vp.start, vp.end, fullBars.length),
+      ret_pct_hist: _sliceStudyArr(fullSt.ret_pct_hist, vp.start, vp.end, fullBars.length),
+    };
 
     const iw = w - pad.l - pad.r;
     const ih = h - pad.t - pad.b;
     const xAt = (i) => pad.l + ((i + 0.5) / bars.length) * iw;
     const bw = Math.max(1.8, Math.min(9, (iw / bars.length) * 0.62));
     let body = `<text x="${pad.l + 4}" y="12" fill="var(--amber)" font-size="9.5" font-family="var(--font-mono)">${pro.subpanel.toUpperCase()}</text>`;
+    let minVal = 0, maxVal = 100;
 
     if (pro.subpanel === "rsi" && st.rsi14?.length) {
+      minVal = 0; maxVal = 100;
       const yAt = (v) => pad.t + ((100 - v) / 100) * ih;
       [30, 50, 70].forEach((lvl) => {
         body += `<line x1="${pad.l}" y1="${yAt(lvl)}" x2="${w - pad.r}" y2="${yAt(lvl)}" stroke="var(--chart-grid)" stroke-dasharray="2,2" />`;
@@ -417,6 +554,7 @@
     } else if (pro.subpanel === "macd" && st.macd_hist?.length) {
       const vals = [...st.macd_line, ...st.macd_signal, ...st.macd_hist];
       const maxAbs = Math.max(1e-6, ...vals.map((v) => Math.abs(v)));
+      minVal = -maxAbs; maxVal = maxAbs;
       const yAt = (v) => pad.t + ((maxAbs - v) / (2 * maxAbs)) * ih;
       const zY = yAt(0);
       body += `<line x1="${pad.l}" y1="${zY}" x2="${w - pad.r}" y2="${zY}" stroke="var(--border)" />`;
@@ -428,6 +566,7 @@
       body += `<polyline points="${st.macd_signal.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ")}" fill="none" stroke="#ff9900" stroke-width="1.1" />`;
     } else if (pro.subpanel === "ret" && st.ret_pct_hist?.length) {
       const maxAbs = Math.max(0.1, ...st.ret_pct_hist.map((v) => Math.abs(v)));
+      minVal = -maxAbs; maxVal = maxAbs;
       const yAt = (v) => pad.t + ((maxAbs - v) / (2 * maxAbs)) * ih;
       const zY = yAt(0);
       body += `<line x1="${pad.l}" y1="${zY}" x2="${w - pad.r}" y2="${zY}" stroke="var(--border)" />`;
@@ -437,6 +576,7 @@
       });
     } else {
       const maxVol = Math.max(1, ...bars.map((b) => Number(b.volume || 0)));
+      minVal = 0; maxVal = maxVol;
       bars.forEach((b, i) => {
         const vh = (Number(b.volume || 0) / maxVol) * ih;
         const col = Number(b.close) >= Number(b.open) ? "var(--pos)" : "var(--neg)";
@@ -444,6 +584,57 @@
       });
     }
     svgEl.innerHTML = body;
+
+    if (FX) {
+      FX.attachInteractiveViewport(svgEl, {
+        dataKey,
+        totalLen: fullBars.length,
+        sliceStart: vp.start,
+        sliceLen: bars.length,
+        width: w,
+        height: h,
+        pad,
+        minVal,
+        maxVal,
+        formatY: (v) =>
+          pro.subpanel === "volume" ? Math.round(v).toLocaleString() : pro.subpanel === "ret" ? `${Number(v).toFixed(2)}%` : Number(v).toFixed(2),
+        barCentered: true,
+        getXLabel: (localIdx) => {
+          const b = bars[localIdx];
+          return b && Number(b.ts) > 1e8 ? FX.fmtTs(b.ts) : `#${vp.start + localIdx + 1}`;
+        },
+        getTooltipHtml: (localIdx) => {
+          const b = bars[localIdx];
+          if (!b) return "";
+          const dt = Number(b.ts) > 1e8 ? FX.fmtTs(b.ts) : `Bar #${vp.start + localIdx + 1}`;
+          if (pro.subpanel === "rsi") {
+            return `<div class="tt-head"><span>RSI(14)</span><span class="mono muted">${A().esc(dt)}</span></div>
+              <div class="tt-row"><span>RSI</span><strong>${st.rsi14?.[localIdx] ?? "—"}</strong></div>`;
+          }
+          if (pro.subpanel === "macd") {
+            return `<div class="tt-head"><span>MACD (12/26/9)</span><span class="mono muted">${A().esc(dt)}</span></div>
+              <div class="tt-row"><span>Line / Signal</span><strong>${st.macd_line?.[localIdx] ?? "—"} / ${st.macd_signal?.[localIdx] ?? "—"}</strong></div>
+              <div class="tt-row"><span>Histogram</span><strong>${st.macd_hist?.[localIdx] ?? "—"}</strong></div>`;
+          }
+          if (pro.subpanel === "ret") {
+            const r = Number(st.ret_pct_hist?.[localIdx] || 0);
+            return `<div class="tt-head"><span>Bar Return %</span><span class="mono muted">${A().esc(dt)}</span></div>
+              <div class="tt-row"><span>Return</span><strong class="${r >= 0 ? "pos" : "neg"}">${r >= 0 ? "+" : ""}${r.toFixed(3)}%</strong></div>`;
+          }
+          return `<div class="tt-head"><span>Volume</span><span class="mono muted">${A().esc(dt)}</span></div>
+            <div class="tt-row"><span>Volume</span><strong>${Math.round(Number(b.volume || 0)).toLocaleString()}</strong></div>`;
+        },
+        onViewportChange: (nextVp) => {
+          if (mainSvg) {
+            const mvp = FX.getViewport(mainSvg, dataKey, fullBars.length, Math.min(90, fullBars.length));
+            mvp.start = nextVp.start;
+            mvp.end = nextVp.end;
+            drawCandlePanel(mainSvg, $("pro-chart-hud"), pack);
+          }
+          drawSubPanel(svgEl, pack, nextVp);
+        },
+      });
+    }
   }
 
   function drawCompChart(svgEl, legendEl, comp) {
@@ -452,13 +643,23 @@
     const colors = ["#ff9900", "#00d26a", "#38bdf8", "#e879f9", "#f87171"];
     const w = Math.max(320, svgEl.parentElement?.clientWidth || 860);
     const h = 352;
-    const pad = { l: 54, r: 54, t: 16, b: 24 };
+    const pad = { l: 54, r: 62, t: 16, b: 24 };
     svgEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
     if (!series.length) {
       svgEl.innerHTML = `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" fill="var(--muted)" font-size="11">No comparable instruments found.</text>`;
       return;
     }
-    const allPct = series.flatMap((s) => s.points.map((p) => Number(p.pct)));
+    const totalLen = Math.max(...series.map((s) => (s.points || []).length));
+    const FX = window.JervisChartFX;
+    const dataKey = `comp:${series.map((s) => s.symbol).join(",")}:${totalLen}`;
+    const vp = FX && totalLen >= 16 ? FX.getViewport(svgEl, dataKey, totalLen) : { start: 0, end: totalLen };
+    const sliced = series.map((s) => ({
+      ...s,
+      points: (s.points || []).slice(vp.start, vp.end),
+    }));
+    const sliceLen = Math.max(1, ...sliced.map((s) => s.points.length));
+
+    const allPct = sliced.flatMap((s) => s.points.map((p) => Number(p.pct)));
     const minP = Math.min(-0.5, ...allPct);
     const maxP = Math.max(0.5, ...allPct);
     const iw = w - pad.l - pad.r;
@@ -472,7 +673,7 @@
       body += `<line x1="${pad.l}" y1="${gy.toFixed(1)}" x2="${w - pad.r}" y2="${gy.toFixed(1)}" stroke="var(--chart-grid)" />`;
       body += `<text x="${w - pad.r + 5}" y="${(gy + 3).toFixed(1)}" fill="var(--muted)" font-size="9.5" font-family="var(--font-mono)">${gv >= 0 ? "+" : ""}${gv.toFixed(2)}%</text>`;
     }
-    series.forEach((s, si) => {
+    sliced.forEach((s, si) => {
       const col = colors[si % colors.length];
       const pts = s.points
         .map((p, i) => `${(pad.l + (i / Math.max(1, s.points.length - 1)) * iw).toFixed(1)},${yAt(p.pct).toFixed(1)}`)
@@ -487,6 +688,38 @@
           return `<span style="color:${col}"><strong>${A().esc(s.symbol)}</strong> ${s.period_pct >= 0 ? "+" : ""}${s.period_pct}%</span>`;
         })
         .join("");
+    }
+    if (FX && sliceLen >= 2) {
+      FX.attachInteractiveViewport(svgEl, {
+        dataKey,
+        totalLen,
+        sliceStart: vp.start,
+        sliceLen,
+        width: w,
+        height: h,
+        pad,
+        minVal: minP,
+        maxVal: maxP,
+        formatY: (v) => `${v >= 0 ? "+" : ""}${Number(v).toFixed(2)}%`,
+        getXLabel: (localIdx) => {
+          const pt = sliced[0]?.points?.[localIdx];
+          return pt?.ts ? FX.fmtTs(pt.ts) : `Bar #${vp.start + localIdx + 1}`;
+        },
+        getTooltipHtml: (localIdx) => {
+          const pt0 = sliced[0]?.points?.[localIdx];
+          const dt = pt0?.ts ? FX.fmtTs(pt0.ts) : `Bar #${vp.start + localIdx + 1}`;
+          const rows = sliced
+            .map((s, si) => {
+              const p = s.points[Math.min(s.points.length - 1, localIdx)];
+              if (!p) return "";
+              const v = Number(p.pct || 0);
+              return `<div class="tt-row"><span style="color:${colors[si % colors.length]}">● ${A().esc(s.symbol)}</span><strong class="${v >= 0 ? "pos" : "neg"}">${v >= 0 ? "+" : ""}${v.toFixed(2)}%</strong></div>`;
+            })
+            .join("");
+          return `<div class="tt-head"><span>Relative Performance</span><span class="mono muted">${A().esc(dt)}</span></div>${rows}`;
+        },
+        onViewportChange: () => drawCompChart(svgEl, legendEl, comp),
+      });
     }
   }
 
@@ -522,7 +755,9 @@
         drawSubPanel($("pro-sub-svg"), pro.chartData);
       }
       A().toast(`Applied template ${tpl.name}`);
-    } catch (_) {}
+    } catch (err) {
+      A().toast(`Template error: ${err.message}`);
+    }
   }
 
   function setGipLive(enabled) {
@@ -642,7 +877,9 @@
           }
         })
       );
-    } catch (_) {}
+    } catch (err) {
+      A().toast(`Heatgrid error: ${err.message}`);
+    }
   }
 
   // ==================== RESEARCH & BI + ECONOMICS + RMS NOTES ====================
@@ -749,8 +986,9 @@
           </div>`;
         curveEl.innerHTML =
           fmtCurve("Kenya Sovereign & CBK Curve", yc.kenya_sovereign, `${yc.kenya_364d_91d_bps >= 0 ? "+" : ""}${yc.kenya_364d_91d_bps} bps`) +
-          fmtCurve("Africa Sovereign 10Y Benchmarks", yc.africa_sovereign || [], `Avg ${yc.africa_avg_10y_pct ?? "—"}%`) +
-          fmtCurve("US Treasury Benchmark (Ref)", yc.us_treasury, `${yc.us_2s10s_bps >= 0 ? "+" : ""}${yc.us_2s10s_bps} bps`);
+          fmtCurve("Canada GoC Benchmark Curve (BoC Live)", yc.canada_sovereign || [], `2s10s ${yc.canada_2s10s_bps >= 0 ? "+" : ""}${yc.canada_2s10s_bps ?? 0} bps · vs US10Y ${yc.canada_us_10y_spread_bps >= 0 ? "+" : ""}${yc.canada_us_10y_spread_bps ?? 0} bps · BEI ${yc.canada_breakeven_inflation_pct ?? "—"}%`) +
+          fmtCurve("US Treasury Benchmark Curve", yc.us_treasury, `${yc.us_2s10s_bps >= 0 ? "+" : ""}${yc.us_2s10s_bps} bps`) +
+          fmtCurve("Africa Sovereign 10Y Benchmarks", yc.africa_sovereign || [], `Avg ${yc.africa_avg_10y_pct ?? "—"}%`);
       }
 
       // WIRP Central Bank Probabilities (compact labels for zero horizontal clip at 1280px)
@@ -759,7 +997,7 @@
         wirpBody.innerHTML = (bi.economics?.wirp || [])
           .map(
             (r) => `<tr>
-              <td><strong>${A().esc(String(r.bank).replace("Federal Reserve", "Fed").replace("European Central Bank", "ECB").replace("Bank of England", "BoE").replace("Bank of Japan", "BoJ").replace("Central Bank of Kenya", "CBK"))}</strong></td>
+              <td><strong>${A().esc(String(r.bank).replace("Federal Reserve", "Fed").replace("European Central Bank", "ECB").replace("Bank of England", "BoE").replace("Bank of Japan", "BoJ").replace("Central Bank of Kenya", "CBK").replace("Bank of Canada", "BoC"))}</strong></td>
               <td class="num mono">${r.current_rate_pct}%</td>
               <td><span class="pill">${A().esc(r.next_meeting_bias)}</span></td>
               <td class="num mono pos">${r.prob_cut_pct}%</td>
@@ -814,7 +1052,9 @@
               .join("")
           : `<div class="muted">No upcoming NSE corporate actions loaded.</div>`;
       }
-    } catch (_) {}
+    } catch (err) {
+      A().toast(`Research error: ${err.message}`);
+    }
   }
 
   // Real 177-Country Natural Earth 110m Choropleth World Map Loader (cached in memory)
@@ -841,6 +1081,17 @@
 
   function _choroplethColor(m, layer) {
     if (!m) return "#181d26";
+    if (layer === "maritime") {
+      return m.highlight ? "rgba(255, 153, 0, 0.36)" : "#161f2e";
+    }
+    if (layer === "yield10y") {
+      const v = Number(m.bond_10y_pct || 0);
+      return v >= 12 ? "rgba(255, 59, 48, 0.48)" : v >= 5 ? "rgba(255, 153, 0, 0.44)" : v >= 3 ? "rgba(56, 189, 248, 0.38)" : "rgba(0, 210, 106, 0.34)";
+    }
+    if (layer === "fx") {
+      const v = Number(m.fx_chg_pct || 0);
+      return v >= 0.4 ? "rgba(0, 210, 106, 0.52)" : v >= 0 ? "rgba(0, 210, 106, 0.25)" : v <= -0.4 ? "rgba(255, 59, 48, 0.52)" : "rgba(255, 59, 48, 0.25)";
+    }
     if (layer === "real") {
       const v = Number(m.real_rate_pct || 0);
       return v >= 4 ? "rgba(0, 210, 106, 0.52)" : v >= 1.5 ? "rgba(0, 210, 106, 0.34)" : v >= 0 ? "rgba(56, 189, 248, 0.30)" : "rgba(255, 59, 48, 0.40)";
@@ -862,8 +1113,12 @@
     const card = $("maps-inspector-card");
     if (!card || !m) return;
     pro.mapsSelectedIso = m.iso;
+    const mar = pro.mapsData?.maritime || {};
+    const eqs = mar.energy_quotes || {};
     if ($("maps-selected-summary")) {
-      $("maps-selected-summary").textContent = `${m.country} · ${m.central_bank || m.currency} ${m.policy_rate_pct}% · Real ${m.real_rate_pct >= 0 ? "+" : ""}${m.real_rate_pct}% · ${m.benchmark_symbol} ${m.benchmark_chg_pct >= 0 ? "+" : ""}${m.benchmark_chg_pct}%`;
+      const brStr = eqs.BRENT ? ` · BRENT $${eqs.BRENT.price} (${eqs.BRENT.change_pct >= 0 ? "+" : ""}${eqs.BRENT.change_pct}%)` : "";
+      const aisStr = mar.ais_vessels?.length ? ` · ${mar.ais_vessels.length} Live AIS Ships (${mar.tanker_count || 0} Tankers)` : "";
+      $("maps-selected-summary").textContent = `${m.country} · Policy ${m.policy_rate_pct}% · 10Y ${m.bond_10y_pct ?? "—"}%${brStr}${aisStr}`;
     }
     card.innerHTML = `
       <div class="item-head" style="border-bottom:1px solid var(--border);padding-bottom:6px">
@@ -872,8 +1127,8 @@
       </div>
       <div class="sheet-kpi-strip" style="grid-template-columns:1fr 1fr;gap:6px;margin:0">
         <div class="sheet-kpi"><div class="sheet-kpi-k">Policy (${A().esc(m.central_bank || m.currency)})</div><div class="sheet-kpi-v">${m.policy_rate_pct}%</div></div>
-        <div class="sheet-kpi"><div class="sheet-kpi-k">Real Rate</div><div class="sheet-kpi-v ${A().clsSign(m.real_rate_pct)}">${m.real_rate_pct >= 0 ? "+" : ""}${m.real_rate_pct}%</div></div>
-        <div class="sheet-kpi"><div class="sheet-kpi-k">CPI Inflation</div><div class="sheet-kpi-v">${m.inflation_pct}%</div></div>
+        <div class="sheet-kpi"><div class="sheet-kpi-k">10Y Sovereign Yield</div><div class="sheet-kpi-v" style="color:#38bdf8">${m.bond_10y_pct ?? "—"}%</div></div>
+        <div class="sheet-kpi"><div class="sheet-kpi-k">Real Rate / CPI</div><div class="sheet-kpi-v ${A().clsSign(m.real_rate_pct)}">${m.real_rate_pct >= 0 ? "+" : ""}${m.real_rate_pct}% / ${m.inflation_pct}%</div></div>
         <div class="sheet-kpi"><div class="sheet-kpi-k">GDP Growth</div><div class="sheet-kpi-v pos">${m.gdp_growth_pct}%</div></div>
       </div>
       <div class="item-card" style="margin:0">
@@ -881,7 +1136,7 @@
         <div class="item-head" style="margin-top:4px"><span>FX Pair: <strong>${A().esc(m.fx_symbol)}</strong></span><span class="mono ${A().clsSign(m.fx_chg_pct)}">${m.fx_price ?? "—"} (${m.fx_chg_pct >= 0 ? "+" : ""}${m.fx_chg_pct}%)</span></div>
       </div>
       <div class="muted mono" style="font-size:10px;line-height:1.4">
-        Layer: <strong>${A().esc(pro.mapsLayer.toUpperCase())}</strong> · 177 Natural Earth nations · Hover any country for sovereign border &amp; macro detail
+        Layer: <strong>${A().esc(pro.mapsLayer.toUpperCase())}</strong> · Wheel to zoom, drag to pan, double-click reset · Click ships/chokepoints to inspect
       </div>
       <div style="display:flex;gap:6px;margin-top:auto">
         <button type="button" class="btn-primary" id="btn-map-open-bench" style="flex:1">Chart ${A().esc(m.benchmark_symbol)}</button>
@@ -897,6 +1152,64 @@
     });
   }
 
+  function renderChokepointInspector(cp) {
+    const card = $("maps-inspector-card");
+    if (!card || !cp) return;
+    const stCls = cp.status === "DISRUPTION ALERT" ? "red" : cp.status === "ELEVATED WATCH" ? "amber" : "green";
+    card.innerHTML = `
+      <div class="item-head" style="border-bottom:1px solid var(--border);padding-bottom:6px">
+        <strong style="color:var(--amber);font-size:13px">${A().esc(cp.name)}</strong>
+        <span class="pill ${stCls}">${A().esc(cp.status)}</span>
+      </div>
+      <div class="sheet-kpi-strip" style="grid-template-columns:1fr 1fr;gap:6px;margin:0">
+        <div class="sheet-kpi"><div class="sheet-kpi-k">Oil / Energy Flow</div><div class="sheet-kpi-v">${cp.oil_flow_mbd} Mb/d</div></div>
+        <div class="sheet-kpi"><div class="sheet-kpi-k">Global Share</div><div class="sheet-kpi-v">${cp.global_share_pct}%</div></div>
+      </div>
+      <div class="item-card" style="margin:0">
+        <div class="muted" style="font-size:10px">CARGO MIX</div>
+        <div style="font-size:11px;margin-top:2px"><strong>${A().esc(cp.commodities)}</strong></div>
+        <div class="muted" style="font-size:10.5px;margin-top:4px">${A().esc(cp.note)}</div>
+      </div>
+      ${cp.latest_headline ? `<div class="item-card" style="margin:0;border-color:var(--amber)"><div class="muted" style="font-size:10px">LIVE NEWS TRIGGER (${cp.live_news_hits} hits)</div><div style="font-size:11px;margin-top:2px">${A().esc(cp.latest_headline)}</div></div>` : ""}
+      <div style="display:flex;gap:6px;margin-top:auto">
+        <button type="button" class="btn-primary" id="btn-cp-brent" style="flex:1">Chart BRENT</button>
+        <button type="button" class="btn-secondary" id="btn-cp-wti">Chart WTI</button>
+      </div>`;
+    $("btn-cp-brent")?.addEventListener("click", () => { A().switchView("charts"); loadProChart("BRENT", pro.timeframe); });
+    $("btn-cp-wti")?.addEventListener("click", () => { A().switchView("charts"); loadProChart("WTI", pro.timeframe); });
+  }
+
+  function renderVesselInspector(v) {
+    const card = $("maps-inspector-card");
+    if (!card || !v) return;
+    card.innerHTML = `
+      <div class="item-head" style="border-bottom:1px solid var(--border);padding-bottom:6px">
+        <strong style="color:${A().esc(v.color || "#f59e0b")};font-size:13px">${A().esc(v.name)}</strong>
+        <span class="pill ${v.category === "TANKER" ? "amber" : "green"}">${A().esc(v.category)}</span>
+      </div>
+      <div class="sheet-kpi-strip" style="grid-template-columns:1fr 1fr;gap:6px;margin:0">
+        <div class="sheet-kpi"><div class="sheet-kpi-k">Speed (SOG)</div><div class="sheet-kpi-v pos">${v.sog_kn} kn</div></div>
+        <div class="sheet-kpi"><div class="sheet-kpi-k">Heading (COG)</div><div class="sheet-kpi-v">${v.cog_deg}°</div></div>
+        <div class="sheet-kpi"><div class="sheet-kpi-k">MMSI</div><div class="sheet-kpi-v mono" style="font-size:11px">${v.mmsi}</div></div>
+        <div class="sheet-kpi"><div class="sheet-kpi-k">Draught</div><div class="sheet-kpi-v">${v.draught_m} m</div></div>
+      </div>
+      <div class="item-card" style="margin:0">
+        <div class="item-head"><span>Destination</span><strong class="mono">${A().esc(v.destination || "UNDERWAY")}</strong></div>
+        <div class="item-head" style="margin-top:4px"><span>Live GPS</span><span class="mono muted">${v.lat}°, ${v.lon}°</span></div>
+        <div class="muted mono" style="font-size:10px;margin-top:4px">Source: Digitraffic Marine Live AIS</div>
+      </div>
+      <div style="display:flex;gap:6px;margin-top:auto">
+        <button type="button" class="btn-primary" id="btn-ais-brent" style="flex:1">Chart BRENT</button>
+        <button type="button" class="btn-secondary" id="btn-ais-zoom">Zoom Baltic AIS</button>
+      </div>`;
+    $("btn-ais-brent")?.addEventListener("click", () => { A().switchView("charts"); loadProChart("BRENT", pro.timeframe); });
+    $("btn-ais-zoom")?.addEventListener("click", () => {
+      pro.mapsRegion = "Europe";
+      pro.mapsCustomVb = null;
+      renderGlobalMapsSvg();
+    });
+  }
+
   async function renderGlobalMapsSvg(targetSvgId = "global-maps-svg", targetTipId = "maps-hover-tip") {
     const svg = $(targetSvgId);
     if (!svg || !pro.mapsData) return;
@@ -905,21 +1218,28 @@
     const byIso = Object.fromEntries(allMarkers.map((m) => [m.iso, m]));
     const byIso3 = Object.fromEntries(allMarkers.filter((m) => m.iso3).map((m) => [m.iso3, m]));
     const euMarker = byIso.EU;
-    const markers = pro.mapsRegion === "ALL" ? allMarkers : allMarkers.filter((m) => m.region === pro.mapsRegion);
+    const mar = pro.mapsData.maritime || {};
+    const markers =
+      pro.mapsRegion === "ALL" || pro.mapsRegion === "MiddleEast"
+        ? allMarkers
+        : allMarkers.filter((m) => m.region === pro.mapsRegion);
 
     const vbMap = {
-      ALL: "0 0 1000 480",
-      Africa: "415 155 265 265",
-      Europe: "440 48 185 135",
-      Americas: "55 45 350 385",
-      "Asia-Pacific": "600 65 360 350",
+      ALL: { x: 0, y: 0, w: 1000, h: 480 },
+      Africa: { x: 415, y: 155, w: 265, h: 265 },
+      MiddleEast: { x: 525, y: 120, w: 210, h: 175 },
+      Europe: { x: 455, y: 38, w: 175, h: 140 },
+      Americas: { x: 55, y: 45, w: 350, h: 385 },
+      "Asia-Pacific": { x: 600, y: 65, w: 360, h: 350 },
     };
-    svg.setAttribute("viewBox", vbMap[pro.mapsRegion] || "0 0 1000 480");
+    const vb = pro.mapsCustomVb || vbMap[pro.mapsRegion] || vbMap.ALL;
+    svg.setAttribute("viewBox", `${vb.x.toFixed(1)} ${vb.y.toFixed(1)} ${vb.w.toFixed(1)} ${vb.h.toFixed(1)}`);
 
+    const zoomScale = Math.max(0.28, Math.min(1.0, vb.w / 1000));
     let out = `<defs>
       <radialGradient id="oceanGlow" cx="54%" cy="50%" r="60%">
-        <stop offset="0%" stop-color="#0f172a" />
-        <stop offset="100%" stop-color="#070a10" />
+        <stop offset="0%" stop-color="#0d1626" />
+        <stop offset="100%" stop-color="#05080e" />
       </radialGradient>
       <filter id="amberGlow" x="-40%" y="-40%" width="180%" height="180%">
         <feGaussianBlur stdDeviation="2.5" result="blur" />
@@ -929,7 +1249,7 @@
     out += `<rect x="0" y="0" width="1000" height="480" fill="url(#oceanGlow)" />`;
 
     // Graticule latitude / longitude lines + Equator
-    out += `<g stroke="rgba(148,163,184,0.12)" stroke-width="0.55">`;
+    out += `<g stroke="rgba(148,163,184,0.12)" stroke-width="${(0.55 * zoomScale).toFixed(2)}">`;
     for (let x = 100; x < 1000; x += 100) out += `<line x1="${x}" y1="0" x2="${x}" y2="480" />`;
     for (let y = 60; y < 480; y += 60) out += `<line x1="0" y1="${y}" x2="1000" y2="${y}" />`;
     out += `<line x1="0" y1="281.1" x2="1000" y2="281.1" stroke="rgba(255,153,0,0.28)" stroke-dasharray="4,4" />`;
@@ -942,78 +1262,152 @@
         const m = byIso3[c.id] || (EUROZONE_ISO3.has(c.id) ? euMarker : null);
         const isKenya = c.id === "KEN";
         const isSel = m && m.iso === pro.mapsSelectedIso;
-        const fill = isKenya ? "rgba(255, 153, 0, 0.58)" : _choroplethColor(m, pro.mapsLayer);
+        const fill = isKenya && pro.mapsLayer !== "maritime" ? "rgba(255, 153, 0, 0.58)" : _choroplethColor(m, pro.mapsLayer);
         const stroke = isKenya ? "#ff9900" : isSel ? "#ffffff" : "rgba(148, 163, 184, 0.28)";
-        const sw = isKenya || isSel ? "1.1" : "0.45";
+        const sw = ((isKenya || isSel ? 1.1 : 0.45) * zoomScale).toFixed(2);
         out += `<path class="map-country" data-iso3="${A().esc(c.id)}" data-cname="${A().esc(c.n)}" data-miso="${A().esc(m?.iso || "")}" d="${c.d}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}" />`;
       });
       out += `</g>`;
     }
 
-    // Capital & FX Liquidity Flow Corridors (curved arcs linking Nairobi, London, NY, Dubai, Joburg, Tokyo)
-    const corridors = pro.mapsData.flow_corridors || [];
-    out += `<g fill="none" stroke-linecap="round">`;
-    corridors.forEach((c) => {
-      const a = byIso[c.from];
-      const b = byIso[c.to];
-      if (!a || !b) return;
-      const mx = (Number(a.x) + Number(b.x)) / 2;
-      const my = Math.min(Number(a.y), Number(b.y)) - 28;
-      const isKe = c.from === "KE" || c.to === "KE";
-      out += `<path d="M${a.x},${a.y} Q${mx.toFixed(1)},${my.toFixed(1)} ${b.x},${b.y}" stroke="${isKe ? "rgba(255,153,0,0.48)" : "rgba(56,189,248,0.28)"}" stroke-width="${isKe ? "1.1" : "0.8"}" stroke-dasharray="3,3" />`;
-    });
-    out += `</g>`;
+    // Maritime Layer: Animated Global Oil Tanker & LNG Shipping Corridors + Chokepoints + Live AIS Ships!
+    const showMaritime = pro.mapsLayer === "maritime";
+    const tankerLanes = mar.tanker_corridors || [];
+    if (tankerLanes.length) {
+      out += `<g fill="none" stroke-linecap="round" opacity="${showMaritime ? "0.9" : "0.22"}">`;
+      tankerLanes.forEach((lane) => {
+        const pts = (lane.points || []).map((p) => `${p.x},${p.y}`).join(" ");
+        if (!pts) return;
+        out += `<polyline class="bmap-tanker-lane" points="${pts}" stroke="${A().esc(lane.color || "#f59e0b")}" stroke-width="${((showMaritime ? 1.8 : 0.9) * zoomScale).toFixed(2)}" stroke-dasharray="6,4" />`;
+      });
+      out += `</g>`;
+    }
 
+    // Capital & FX Liquidity Flow Corridors (when in macro/FX/rates mode)
+    if (!showMaritime) {
+      const corridors = pro.mapsData.flow_corridors || [];
+      out += `<g fill="none" stroke-linecap="round">`;
+      corridors.forEach((c) => {
+        const a = byIso[c.from];
+        const b = byIso[c.to];
+        if (!a || !b) return;
+        const mx = (Number(a.x) + Number(b.x)) / 2;
+        const my = Math.min(Number(a.y), Number(b.y)) - 28;
+        const isKe = c.from === "KE" || c.to === "KE";
+        out += `<path d="M${a.x},${a.y} Q${mx.toFixed(1)},${my.toFixed(1)} ${b.x},${b.y}" stroke="${isKe ? "rgba(255,153,0,0.48)" : "rgba(56,189,248,0.28)"}" stroke-width="${((isKe ? 1.1 : 0.8) * zoomScale).toFixed(2)}" stroke-dasharray="3,3" />`;
+      });
+      out += `</g>`;
+    }
+
+    // Live Maritime Chokepoints (Strait of Hormuz, Suez, Bab el-Mandeb, Malacca, Panama, Mombasa, Houston, Rotterdam)
+    const cps = mar.chokepoints || [];
+    if (showMaritime && cps.length) {
+      cps.forEach((cp, idx) => {
+        const col = cp.status === "DISRUPTION ALERT" ? "#ef4444" : cp.status === "ELEVATED WATCH" ? "#f59e0b" : "#00d26a";
+        const rO = (9.5 * zoomScale).toFixed(1);
+        const rI = (4.2 * zoomScale).toFixed(1);
+        const fs = (8.6 * zoomScale).toFixed(1);
+        out += `<g class="map-chokepoint" data-cpidx="${idx}" style="cursor:pointer">
+          <circle cx="${cp.x}" cy="${cp.y}" r="${rO}" fill="${col}" opacity="0.24" />
+          <polygon points="${cp.x},${(cp.y - 4.4 * zoomScale).toFixed(1)} ${(cp.x + 4.4 * zoomScale).toFixed(1)},${cp.y} ${cp.x},${(cp.y + 4.4 * zoomScale).toFixed(1)} ${(cp.x - 4.4 * zoomScale).toFixed(1)},${cp.y}" fill="${col}" stroke="#05080e" stroke-width="${(0.9 * zoomScale).toFixed(2)}" />
+          <text x="${(cp.x + 6.5 * zoomScale).toFixed(1)}" y="${(cp.y + 3 * zoomScale).toFixed(1)}" fill="#f8fafc" font-size="${fs}" font-weight="700" font-family="var(--font-mono)">${A().esc(cp.name.replace("Strait of ", "").replace("Port of ", ""))} (${cp.oil_flow_mbd}M)</text>
+        </g>`;
+      });
+    }
+
+    // Live Digitraffic AIS Vessels (Tankers amber triangles, Cargo blue diamonds — oriented by live COG heading!)
+    const ships = mar.ais_vessels || [];
+    if (showMaritime && ships.length) {
+      ships.forEach((v, idx) => {
+        const sz = (3.4 * zoomScale).toFixed(1);
+        out += `<g class="map-vessel" data-vidx="${idx}" transform="translate(${v.x},${v.y}) rotate(${Number(v.cog_deg || 0).toFixed(0)})" style="cursor:pointer">
+          <polygon points="0,-${sz} ${(sz * 0.72).toFixed(1)},${sz} -${(sz * 0.72).toFixed(1)},${sz}" fill="${A().esc(v.color || "#f59e0b")}" stroke="#05080e" stroke-width="${(0.5 * zoomScale).toFixed(2)}" />
+        </g>`;
+      });
+    }
+
+    // Live Geolocated Breaking News Pins (subtle cyan pulse rings on hubs with active headlines)
+    const nPins = mar.news_pins || [];
+    if (showMaritime && nPins.length) {
+      nPins.forEach((np) => {
+        out += `<circle cx="${np.x}" cy="${np.y}" r="${(6.5 * zoomScale).toFixed(1)}" fill="none" stroke="#38bdf8" stroke-width="${(0.9 * zoomScale).toFixed(2)}" stroke-dasharray="2,2" opacity="0.65" pointer-events="none" />`;
+      });
+    }
+
+    // Country Macro / Yields / FX / Equity Pins
     const metricLabel = (m) => {
+      if (pro.mapsLayer === "yield10y") return `${m.bond_10y_pct ?? "—"}%`;
+      if (pro.mapsLayer === "fx") return `${m.fx_chg_pct >= 0 ? "+" : ""}${m.fx_chg_pct}%`;
       if (pro.mapsLayer === "real") return `${m.real_rate_pct >= 0 ? "+" : ""}${m.real_rate_pct}%`;
       if (pro.mapsLayer === "equity") return `${m.benchmark_chg_pct >= 0 ? "+" : ""}${m.benchmark_chg_pct}%`;
       if (pro.mapsLayer === "gdp") return `${m.gdp_growth_pct}%`;
       return `${m.policy_rate_pct}%`;
     };
 
-    const scale = pro.mapsRegion === "ALL" ? 1.0 : 0.48;
-    // In Global view, show clean major hubs (skip tight TZ/UG/GH overlap unless zoomed into Africa!)
-    const visibleMarkers =
-      pro.mapsRegion === "ALL"
-        ? markers.filter((m) => !["TZ", "UG", "GH", "MA"].includes(m.iso))
-        : markers;
+    if (!showMaritime) {
+      const visibleMarkers =
+        pro.mapsRegion === "ALL"
+          ? markers.filter((m) => !["TZ", "UG", "GH", "MA"].includes(m.iso))
+          : markers;
+      visibleMarkers.forEach((m) => {
+        const sel = m.iso === pro.mapsSelectedIso;
+        const col = m.highlight ? "#ff9900" : Number(m.benchmark_chg_pct || 0) >= 0 ? "#00d26a" : "#ff3b30";
+        const [ox, oy] = MAP_LABEL_OFFSETS[m.iso] || [10, -4];
+        const lx = Number(m.x) + ox * zoomScale;
+        const ly = Number(m.y) + oy * zoomScale;
+        const rOuter = (sel ? 11 : m.highlight ? 9.5 : 6.8) * zoomScale;
+        const rInner = (sel ? 4.8 : m.highlight ? 4.2 : 3.2) * zoomScale;
+        const fs1 = (9.2 * zoomScale).toFixed(1);
+        const fs2 = (7.8 * zoomScale).toFixed(1);
+        out += `<g class="map-pin" data-iso="${A().esc(m.iso)}" data-sym="${A().esc(m.benchmark_symbol)}" style="cursor:pointer">
+          <circle cx="${m.x}" cy="${m.y}" r="${rOuter.toFixed(1)}" fill="${col}" opacity="${sel || m.highlight ? "0.35" : "0.22"}" ${m.highlight ? 'filter="url(#amberGlow)"' : ""} />
+          <circle cx="${m.x}" cy="${m.y}" r="${rInner.toFixed(1)}" fill="${col}" stroke="${sel ? "#ffffff" : "#070a10"}" stroke-width="${(1.1 * zoomScale).toFixed(1)}" />
+          <text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" fill="${m.highlight || sel ? "#ff9900" : "#e5e7eb"}" font-size="${fs1}" font-weight="700" font-family="var(--font-mono)">${A().esc(m.iso)} ${A().esc(metricLabel(m))}</text>
+          <text x="${lx.toFixed(1)}" y="${(ly + 9 * zoomScale).toFixed(1)}" fill="#9ca3af" font-size="${fs2}" font-family="var(--font-mono)">${A().esc(pro.mapsLayer === "fx" ? m.fx_symbol : m.benchmark_symbol)}</text>
+        </g>`;
+      });
+    }
 
-    visibleMarkers.forEach((m) => {
-      const sel = m.iso === pro.mapsSelectedIso;
-      const col = m.highlight ? "#ff9900" : Number(m.benchmark_chg_pct || 0) >= 0 ? "#00d26a" : "#ff3b30";
-      const [ox, oy] = MAP_LABEL_OFFSETS[m.iso] || [10, -4];
-      const lx = Number(m.x) + ox * scale;
-      const ly = Number(m.y) + oy * scale;
-      const rOuter = (sel ? 11 : m.highlight ? 9.5 : 6.8) * scale;
-      const rInner = (sel ? 4.8 : m.highlight ? 4.2 : 3.2) * scale;
-      const fs1 = (9.2 * scale).toFixed(1);
-      const fs2 = (7.8 * scale).toFixed(1);
-      out += `<g class="map-pin" data-iso="${A().esc(m.iso)}" data-sym="${A().esc(m.benchmark_symbol)}">
-        <circle cx="${m.x}" cy="${m.y}" r="${rOuter.toFixed(1)}" fill="${col}" opacity="${sel || m.highlight ? "0.35" : "0.22"}" ${m.highlight ? 'filter="url(#amberGlow)"' : ""} />
-        <circle cx="${m.x}" cy="${m.y}" r="${rInner.toFixed(1)}" fill="${col}" stroke="${sel ? "#ffffff" : "#070a10"}" stroke-width="${(1.1 * scale).toFixed(1)}" />
-        <text x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" fill="${m.highlight || sel ? "#ff9900" : "#e5e7eb"}" font-size="${fs1}" font-weight="700" font-family="var(--font-mono)">${A().esc(m.iso)} ${A().esc(metricLabel(m))}</text>
-        <text x="${lx.toFixed(1)}" y="${(ly + 9 * scale).toFixed(1)}" fill="#9ca3af" font-size="${fs2}" font-family="var(--font-mono)">${A().esc(m.benchmark_symbol)}</text>
+    // Compact Live Maritime Legend Bar (bottom-left of map when in BMAP V mode)
+    if (showMaritime) {
+      const eq = mar.energy_quotes || {};
+      const lx = vb.x + vb.w * 0.015;
+      const ly = vb.y + vb.h - vb.h * 0.075;
+      const lH = vb.h * 0.058;
+      const lW = vb.w * 0.64;
+      const fsz = (8.8 * zoomScale).toFixed(1);
+      const legendTxt = `BMAP V · LIVE AIS: ${ships.length} ships (${mar.tanker_count || 0} tankers) · BRENT $${eq.BRENT?.price ?? "—"} · WTI $${eq.WTI?.price ?? "—"} · NATGAS $${eq.NATGAS?.price ?? "—"} · Scroll zoom / Drag pan`;
+      out += `<g pointer-events="none">
+        <rect x="${lx.toFixed(1)}" y="${ly.toFixed(1)}" width="${lW.toFixed(1)}" height="${lH.toFixed(1)}" rx="${(3 * zoomScale).toFixed(1)}" fill="rgba(7,10,16,0.88)" stroke="rgba(255,153,0,0.45)" stroke-width="${(0.8 * zoomScale).toFixed(2)}" />
+        <text x="${(lx + 8 * zoomScale).toFixed(1)}" y="${(ly + lH * 0.68).toFixed(1)}" fill="#fbbf24" font-size="${fsz}" font-family="var(--font-mono)">${A().esc(legendTxt)}</text>
       </g>`;
-    });
+    }
 
     svg.innerHTML = out;
 
     const tip = $(targetTipId);
+    const showMapTip = (e, html) => {
+      if (!tip) return;
+      const rect = svg.getBoundingClientRect();
+      tip.classList.remove("hidden");
+      tip.innerHTML = html;
+      tip.style.left = `${Math.min(rect.width - 215, Math.max(8, e.clientX - rect.left + 12))}px`;
+      tip.style.top = `${Math.max(8, Math.min(rect.height - 95, e.clientY - rect.top - 10))}px`;
+    };
+
     svg.querySelectorAll(".map-country").forEach((el) => {
       el.addEventListener("pointerenter", (e) => {
-        if (!tip) return;
-        const rect = svg.getBoundingClientRect();
         const cname = el.getAttribute("data-cname") || "";
         const miso = el.getAttribute("data-miso") || "";
         const m = miso ? byIso[miso] : null;
-        tip.classList.remove("hidden");
-        tip.innerHTML = m
-          ? `<div class="tt-head"><span>${A().esc(m.country)}</span><span class="mono">${A().esc(m.currency)}</span></div>
-             <div class="tt-row"><span>Policy / Real</span><strong>${m.policy_rate_pct}% / ${m.real_rate_pct >= 0 ? "+" : ""}${m.real_rate_pct}%</strong></div>
-             <div class="tt-row"><span>GDP / CPI</span><strong>${m.gdp_growth_pct}% / ${m.inflation_pct}%</strong></div>`
-          : `<div class="tt-head"><span>${A().esc(cname)}</span><span class="mono muted">${A().esc(el.getAttribute("data-iso3"))}</span></div>`;
-        tip.style.left = `${Math.min(rect.width - 205, Math.max(8, e.clientX - rect.left + 12))}px`;
-        tip.style.top = `${Math.max(8, e.clientY - rect.top - 10)}px`;
+        showMapTip(
+          e,
+          m
+            ? `<div class="tt-head"><span>${A().esc(m.country)}</span><span class="mono">${A().esc(m.currency)}</span></div>
+               <div class="tt-row"><span>Policy / 10Y Bond</span><strong>${m.policy_rate_pct}% / ${m.bond_10y_pct ?? "—"}%</strong></div>
+               <div class="tt-row"><span>FX / Equity 1D</span><strong>${m.fx_chg_pct >= 0 ? "+" : ""}${m.fx_chg_pct}% / ${m.benchmark_chg_pct >= 0 ? "+" : ""}${m.benchmark_chg_pct}%</strong></div>`
+            : `<div class="tt-head"><span>${A().esc(cname)}</span><span class="mono muted">${A().esc(el.getAttribute("data-iso3"))}</span></div>`
+        );
       });
       el.addEventListener("pointerleave", () => tip?.classList.add("hidden"));
       el.addEventListener("click", () => {
@@ -1023,6 +1417,36 @@
           renderGlobalMapsSvg(targetSvgId, targetTipId);
         }
       });
+    });
+
+    svg.querySelectorAll(".map-chokepoint").forEach((el) => {
+      const cp = cps[Number(el.getAttribute("data-cpidx"))];
+      if (!cp) return;
+      el.addEventListener("pointerenter", (e) => {
+        showMapTip(
+          e,
+          `<div class="tt-head"><span>${A().esc(cp.name)}</span><span class="mono">${A().esc(cp.status)}</span></div>
+           <div class="tt-row"><span>Oil Flow / Share</span><strong>${cp.oil_flow_mbd} Mb/d (${cp.global_share_pct}%)</strong></div>
+           <div class="tt-row"><span>Cargo</span><strong>${A().esc(cp.commodities.slice(0, 32))}</strong></div>`
+        );
+      });
+      el.addEventListener("pointerleave", () => tip?.classList.add("hidden"));
+      el.addEventListener("click", () => renderChokepointInspector(cp));
+    });
+
+    svg.querySelectorAll(".map-vessel").forEach((el) => {
+      const v = ships[Number(el.getAttribute("data-vidx"))];
+      if (!v) return;
+      el.addEventListener("pointerenter", (e) => {
+        showMapTip(
+          e,
+          `<div class="tt-head"><span>${A().esc(v.name)}</span><span class="mono" style="color:${A().esc(v.color)}">${A().esc(v.category)}</span></div>
+           <div class="tt-row"><span>Speed / Heading</span><strong>${v.sog_kn} kn · ${v.cog_deg}°</strong></div>
+           <div class="tt-row"><span>Destination</span><strong>${A().esc(v.destination || "UNDERWAY")}</strong></div>`
+        );
+      });
+      el.addEventListener("pointerleave", () => tip?.classList.add("hidden"));
+      el.addEventListener("click", () => renderVesselInspector(v));
     });
 
     svg.querySelectorAll(".map-pin").forEach((pin) => {
@@ -1039,8 +1463,68 @@
       });
     });
 
+    // Smooth interactive wheel zoom + drag pan + double-click reset on the map SVG!
+    if (targetSvgId === "global-maps-svg" && !svg.dataset.bmapZoomBound) {
+      svg.dataset.bmapZoomBound = "1";
+      svg.style.cursor = "grab";
+      let mapDrag = null;
+      svg.addEventListener(
+        "wheel",
+        (e) => {
+          e.preventDefault();
+          const cur = pro.mapsCustomVb || vbMap[pro.mapsRegion] || vbMap.ALL;
+          const rect = svg.getBoundingClientRect();
+          const fx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(rect.width, 1)));
+          const fy = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(rect.height, 1)));
+          const factor = e.deltaY > 0 ? 1.22 : 0.8;
+          const nw = Math.max(120, Math.min(1000, cur.w * factor));
+          const nh = Math.max(58, Math.min(480, cur.h * factor));
+          let nx = cur.x + (cur.w - nw) * fx;
+          let ny = cur.y + (cur.h - nh) * fy;
+          nx = Math.max(0, Math.min(1000 - nw, nx));
+          ny = Math.max(0, Math.min(480 - nh, ny));
+          pro.mapsCustomVb = { x: nx, y: ny, w: nw, h: nh };
+          renderGlobalMapsSvg();
+        },
+        { passive: false }
+      );
+      svg.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        const cur = pro.mapsCustomVb || vbMap[pro.mapsRegion] || vbMap.ALL;
+        mapDrag = { x0: e.clientX, y0: e.clientY, vb: { ...cur } };
+        svg.style.cursor = "grabbing";
+      });
+      window.addEventListener("pointermove", (e) => {
+        if (!mapDrag) return;
+        const rect = svg.getBoundingClientRect();
+        const dx = ((e.clientX - mapDrag.x0) / Math.max(rect.width, 1)) * mapDrag.vb.w;
+        const dy = ((e.clientY - mapDrag.y0) / Math.max(rect.height, 1)) * mapDrag.vb.h;
+        if (Math.abs(e.clientX - mapDrag.x0) + Math.abs(e.clientY - mapDrag.y0) < 4) return;
+        const nx = Math.max(0, Math.min(1000 - mapDrag.vb.w, mapDrag.vb.x - dx));
+        const ny = Math.max(0, Math.min(480 - mapDrag.vb.h, mapDrag.vb.y - dy));
+        pro.mapsCustomVb = { x: nx, y: ny, w: mapDrag.vb.w, h: mapDrag.vb.h };
+        svg.setAttribute("viewBox", `${nx.toFixed(1)} ${ny.toFixed(1)} ${mapDrag.vb.w.toFixed(1)} ${mapDrag.vb.h.toFixed(1)}`);
+      });
+      window.addEventListener("pointerup", () => {
+        if (!mapDrag) return;
+        mapDrag = null;
+        svg.style.cursor = "grab";
+        renderGlobalMapsSvg();
+      });
+      svg.addEventListener("dblclick", () => {
+        pro.mapsCustomVb = null;
+        pro.mapsRegion = "ALL";
+        document.querySelectorAll("#maps-region-group .seg-btn").forEach((x) => x.classList.toggle("active", x.getAttribute("data-reg") === "ALL"));
+        renderGlobalMapsSvg();
+        A().toast("BMAP zoom & pan reset");
+      });
+    }
+
     const activeM = byIso[pro.mapsSelectedIso] || allMarkers[0];
-    if (activeM && targetSvgId === "global-maps-svg") renderMapsInspector(activeM);
+    if (activeM && targetSvgId === "global-maps-svg" && !showMaritime) renderMapsInspector(activeM);
+    else if (showMaritime && targetSvgId === "global-maps-svg" && cps.length && $("maps-inspector-card")?.textContent?.includes("Click any")) {
+      renderChokepointInspector(cps[0]);
+    }
   }
 
   async function loadGlobalMaps() {
@@ -1050,7 +1534,9 @@
       const res = await A().api("/api/terminal/maps");
       pro.mapsData = res.maps;
       await renderGlobalMapsSvg();
-    } catch (_) {}
+    } catch (err) {
+      A().toast(`Maps error: ${err.message}`);
+    }
   }
 
   function renderRmsNotes(notes) {
@@ -1257,19 +1743,25 @@
           <div class="sheet-kpi"><div class="sheet-kpi-k">Theta / Day</div><div class="sheet-kpi-v neg">${g.theta_per_day}</div></div>
         `;
       }
-    } catch (_) {}
+    } catch (err) {
+      A().toast(`OVME error: ${err.message}`);
+    }
   }
 
   async function runYasPrice() {
     try {
       const mode = $("yas-mode")?.value || "KENYA_TBILL";
+      const tenorRaw = Number($("yas-tenor")?.value || 91);
+      const yrs = tenorRaw === 91 ? 2.0 : tenorRaw === 182 ? 5.0 : 10.0;
       const res = await A().api("/api/terminal/quant/yas", {
         method: "POST",
         body: JSON.stringify({
           mode,
           face_value: Number($("yas-fv")?.value || 500000),
-          yield_pct: Number($("yas-yield")?.value || 8.75),
-          tbill_tenor_days: Number($("yas-tenor")?.value || 91),
+          yield_pct: Number($("yas-yield")?.value || (mode === "CANADA_GOC" ? 3.84 : 8.75)),
+          coupon_pct: mode === "CANADA_GOC" ? 3.5 : 12.5,
+          years_to_maturity: yrs,
+          tbill_tenor_days: tenorRaw,
         }),
       });
       const p = res.pricing;
@@ -1279,18 +1771,21 @@
             <div class="sheet-kpi"><div class="sheet-kpi-k">Discounted Price</div><div class="sheet-kpi-v">KES ${Number(p.discounted_purchase_price).toLocaleString()}</div></div>
             <div class="sheet-kpi"><div class="sheet-kpi-k">Net Profit (After 15% WHT)</div><div class="sheet-kpi-v pos">KES ${Number(p.net_profit).toLocaleString()}</div></div>
             <div class="sheet-kpi"><div class="sheet-kpi-k">Net Yield</div><div class="sheet-kpi-v pos">${p.net_annualized_yield_pct}%</div></div>
-            <div class="sheet-kpi"><div class="sheet-kpi-k">vs US10Y Spread</div><div class="sheet-kpi-v">+${p.spread_vs_benchmark_bps} bps</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-k">vs US10Y Spread</div><div class="sheet-kpi-v">${p.spread_vs_benchmark_bps >= 0 ? "+" : ""}${p.spread_vs_benchmark_bps} bps</div></div>
           `;
         } else {
+          const cur = p.currency || "USD";
           $("quant-yas-out").innerHTML = `
-            <div class="sheet-kpi"><div class="sheet-kpi-k">Clean Price</div><div class="sheet-kpi-v">${Number(p.clean_price).toLocaleString()} (${p.price_pct_of_par}%)</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-k">Clean / Dirty (${A().esc(cur)})</div><div class="sheet-kpi-v">${Number(p.clean_price).toLocaleString()} (${p.price_pct_of_par}%)</div><div class="muted mono" style="font-size:10px">${p.accrued_interest ? `Dirty ${Number(p.dirty_price).toLocaleString()} · ${A().esc(p.day_count || "")}` : A().esc(p.day_count || "")}</div></div>
             <div class="sheet-kpi"><div class="sheet-kpi-k">Mod Duration</div><div class="sheet-kpi-v">${p.modified_duration_yrs} yrs</div></div>
-            <div class="sheet-kpi"><div class="sheet-kpi-k">DV01</div><div class="sheet-kpi-v">${p.dv01}</div></div>
-            <div class="sheet-kpi"><div class="sheet-kpi-k">Convexity</div><div class="sheet-kpi-v">${p.convexity}</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-k">DV01 / Eff Yield</div><div class="sheet-kpi-v">${p.dv01} / ${p.effective_annual_yield_pct ?? p.yield_pct}%</div></div>
+            <div class="sheet-kpi"><div class="sheet-kpi-k">Spread vs US10Y</div><div class="sheet-kpi-v">${p.spread_vs_benchmark_bps >= 0 ? "+" : ""}${p.spread_vs_benchmark_bps} bps</div></div>
           `;
         }
       }
-    } catch (_) {}
+    } catch (err) {
+      A().toast(`YAS error: ${err.message}`);
+    }
   }
 
   async function refreshExperimentLedger() {
@@ -1315,7 +1810,9 @@
             })
             .join("")
         : `<tr><td colspan="5" class="muted" style="text-align:center;padding:10px">Run a Backtest, ML Forecast, or Portfolio Optimization to log experiments.</td></tr>`;
-    } catch (_) {}
+    } catch (err) {
+      A().toast(`Ledger error: ${err.message}`);
+    }
   }
 
   async function loadEdgarFundamentals() {
@@ -1350,7 +1847,9 @@
             ${news.length ? `<div class="muted" style="margin-top:6px;font-size:10.5px"><strong>Latest News:</strong> ${A().esc(news[0].title)}</div>` : ""}
           </div>`;
       }
-    } catch (_) {}
+    } catch (err) {
+      A().toast(`Fundamentals error: ${err.message}`);
+    }
   }
 
   async function loadCryptoDepth() {
@@ -1365,7 +1864,9 @@
             <div class="mono muted">Mark ${m.mark_price} · 8h Funding ${m.funding_rate_8h_pct}% (${m.annualized_funding_pct}% ann) · Spread ${m.spread_bps} bps · Top-5 Imbalance ${m.orderbook_imbalance_pct >= 0 ? "+" : ""}${m.orderbook_imbalance_pct}%</div>
           </div>`;
       }
-    } catch (_) {}
+    } catch (err) {
+      A().toast(`Crypto depth error: ${err.message}`);
+    }
   }
 
   async function runBqlQuery(query) {
@@ -1417,30 +1918,62 @@
       }
 
       const svg = $("quant-bt-svg");
-      const curve = bt.equity_curve || [];
-      if (svg && curve.length >= 2) {
+      const fullCurve = bt.equity_curve || [];
+      const drawBtSvg = () => {
+        if (!svg || fullCurve.length < 2) return;
+        const FX = window.JervisChartFX;
+        const dataKey = `qbt:${bt.symbol || ""}:${bt.strategy || ""}:${fullCurve.length}`;
+        const vp = FX && fullCurve.length >= 16 ? FX.getViewport(svg, dataKey, fullCurve.length) : { start: 0, end: fullCurve.length };
+        const curve = fullCurve.slice(vp.start, vp.end);
         const vals = curve.map((c) => Number(c.equity));
         const mn = Math.min(...vals, 100000);
         const mx = Math.max(...vals, 100000) + 1e-6;
-        const padL = 56, padR = 12, padT = 12, padB = 20;
-        const iw = 480 - padL - padR, ih = 170 - padT - padB;
-        const yAt = (v) => padT + ((mx - v) / (mx - mn)) * ih;
+        const pad = { l: 56, r: 58, t: 12, b: 20 };
+        const W = 480, H = 170;
+        const iw = W - pad.l - pad.r, ih = H - pad.t - pad.b;
+        const yAt = (v) => pad.t + ((mx - v) / (mx - mn)) * ih;
         let out = "";
         for (let g = 0; g <= 3; g++) {
           const gv = mn + ((mx - mn) * g) / 3;
           const gy = yAt(gv);
-          out += `<line x1="${padL}" y1="${gy.toFixed(1)}" x2="${480 - padR}" y2="${gy.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="2,2" />`;
-          out += `<text x="${padL - 5}" y="${(gy + 3).toFixed(1)}" text-anchor="end" fill="var(--muted)" font-size="9" font-family="var(--font-mono)">$${(gv / 1000).toFixed(1)}k</text>`;
+          out += `<line x1="${pad.l}" y1="${gy.toFixed(1)}" x2="${W - pad.r}" y2="${gy.toFixed(1)}" stroke="var(--chart-grid)" stroke-dasharray="2,2" />`;
+          out += `<text x="${W - pad.r + 4}" y="${(gy + 3).toFixed(1)}" fill="var(--muted)" font-size="9" font-family="var(--font-mono)">$${(gv / 1000).toFixed(1)}k</text>`;
         }
         const pts = curve
-          .map((c, i) => `${(padL + (i / (curve.length - 1)) * iw).toFixed(1)},${yAt(c.equity).toFixed(1)}`)
+          .map((c, i) => `${(pad.l + (i / Math.max(1, curve.length - 1)) * iw).toFixed(1)},${yAt(c.equity).toFixed(1)}`)
           .join(" ");
-        const col = vals[vals.length - 1] >= 100000 ? "var(--pos)" : "var(--neg)";
+        const col = vals[vals.length - 1] >= vals[0] ? "var(--pos)" : "var(--neg)";
         out += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2" />`;
-        out += `<text x="${padL}" y="164" fill="var(--muted)" font-size="9" font-family="var(--font-mono)">Bar 1</text>`;
-        out += `<text x="${480 - padR}" y="164" text-anchor="end" fill="var(--muted)" font-size="9" font-family="var(--font-mono)">Bar ${curve.length}</text>`;
+        out += `<text x="${pad.l}" y="164" fill="var(--muted)" font-size="9" font-family="var(--font-mono)">Bar ${vp.start + 1}</text>`;
+        out += `<text x="${W - pad.r}" y="164" text-anchor="end" fill="var(--muted)" font-size="9" font-family="var(--font-mono)">Bar ${vp.end}</text>`;
         svg.innerHTML = out;
-      }
+        if (FX) {
+          FX.attachInteractiveViewport(svg, {
+            dataKey,
+            totalLen: fullCurve.length,
+            sliceStart: vp.start,
+            sliceLen: curve.length,
+            width: W,
+            height: H,
+            pad,
+            minVal: mn,
+            maxVal: mx,
+            formatY: (v) => `$${(Number(v) / 1000).toFixed(1)}k`,
+            getXLabel: (localIdx) => `Bar #${vp.start + localIdx + 1}`,
+            getTooltipHtml: (localIdx) => {
+              const pt = curve[localIdx];
+              if (!pt) return "";
+              const eq = Number(pt.equity || 100000);
+              const chg = ((eq - 100000) / 100000) * 100;
+              return `<div class="tt-head"><span>Backtest Equity</span><span class="mono muted">Bar #${vp.start + localIdx + 1}</span></div>
+                <div class="tt-row"><span>Equity</span><strong>$${eq.toLocaleString(undefined, { maximumFractionDigits: 2 })}</strong></div>
+                <div class="tt-row"><span>Return</span><strong class="${chg >= 0 ? "pos" : "neg"}">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%</strong></div>`;
+            },
+            onViewportChange: drawBtSvg,
+          });
+        }
+      };
+      drawBtSvg();
       refreshExperimentLedger();
 
       if ($("quant-bt-plateau-body")) {
@@ -1540,7 +2073,7 @@
         <div class="item-card" style="border-color:var(--amber)">
           <div class="item-head">
             <strong style="color:var(--amber)">${A().esc(ans.question)}</strong>
-            <span class="mono muted" style="font-size:10px">${A().esc(String(ans.generated_at || "").slice(11, 19))} UTC</span>
+            <span class="mono muted" style="font-size:10px">${A().esc(ans.provider || "live_grounded")} · ${A().esc(String(ans.generated_at || "").slice(11, 19))} UTC</span>
           </div>
         </div>
         ${(ans.sections || [])
@@ -1557,6 +2090,7 @@
         <div class="cmd-chips" id="askb-citation-chips">
           ${(ans.citations || []).map((c) => `<button type="button" class="cmd-chip" data-cmd="${A().esc(c.command)}">${A().esc(c.label)} (${A().esc(c.command)})</button>`).join("")}
         </div>
+        ${(ans.follow_ups || []).length ? `<div class="item-card"><div class="muted" style="font-size:10px;margin-bottom:5px">SUGGESTED FOLLOW-UPS</div><div class="cmd-chips" id="askb-followup-chips">${ans.follow_ups.map((q) => `<button type="button" class="cmd-chip" data-fq="${A().esc(q)}">${A().esc(q)}</button>`).join("")}</div></div>` : ""}
       `;
       $("btn-askb-run-bql")?.addEventListener("click", () => {
         $("askb-dialog")?.close();
@@ -1569,6 +2103,9 @@
           $("askb-dialog")?.close();
           executeGlobalGo(c.getAttribute("data-cmd"));
         })
+      );
+      $("askb-followup-chips")?.querySelectorAll(".cmd-chip").forEach((c) =>
+        c.addEventListener("click", () => submitAskb(c.getAttribute("data-fq"), null))
       );
     } catch (err) {
       if (area) area.innerHTML = `<div class="neg">${A().esc(err.message)}</div>`;
@@ -1585,6 +2122,9 @@
 
     if (first === "ASKB" || first === "ASK") {
       openAskbDialog(rawCmd.trim().slice(first.length).trim());
+      return;
+    }
+    if (window.JervisDesksPro?.routeGoCommand && window.JervisDesksPro.routeGoCommand(cleaned)) {
       return;
     }
     if (first === "G" || first === "CHARTS" || first === "IMAP" || first === "GIP" || ["G1", "G2", "G3"].includes(first)) {
@@ -1627,9 +2167,19 @@
       openEmsxDialog(pro.symbol);
       return;
     }
-    if (["BI", "RESEARCH", "BECO", "WB", "INDX", "BNEF", "RMS", "NOTE", "MAPS", "MAP"].includes(first)) {
+    if (["BI", "RESEARCH", "BECO", "WB", "INDX", "BNEF", "RMS", "NOTE", "MAPS", "MAP", "BMAP", "BMAPV", "SHIP", "SHIPS", "TNKS", "TANKERS", "VESSEL", "OILMAP"].includes(first)) {
+      const isMaritimeCmd = ["BMAP", "BMAPV", "SHIP", "SHIPS", "TNKS", "TANKERS", "VESSEL", "OILMAP"].includes(first) || (first === "BMAP" && second === "V");
+      if (isMaritimeCmd) {
+        pro.mapsLayer = "maritime";
+        pro.mapsCustomVb = null;
+        document.querySelectorAll("#maps-layer-group .seg-btn").forEach((x) => x.classList.toggle("active", x.getAttribute("data-layer") === "maritime"));
+      }
       A().switchView("research");
-      loadResearchView("ALL");
+      loadResearchView("ALL").then(() => {
+        if (isMaritimeCmd || first === "MAPS" || first === "MAP") {
+          $("bmap-section")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+      });
       return;
     }
     if (["BQNT", "BQUANT", "GARCH", "BQL", "WAREHOUSE", "DUCKDB", "OPT", "ML", "OVME", "YAS", "LEDGER", "MLFLOW"].includes(first)) {
@@ -1692,12 +2242,123 @@
     }
   }
 
+  // ==================== BLOOMBERG YELLOW-KEY <GO> AUTOCOMPLETE ====================
+  let _goAcTimer = null;
+  function closeGoAutocomplete() {
+    const menu = $("go-autocomplete-menu");
+    if (menu) menu.classList.add("hidden");
+    pro.goAcIdx = -1;
+  }
+
+  function renderGoAutocomplete(items) {
+    const menu = $("go-autocomplete-menu");
+    if (!menu) return;
+    pro.goAcItems = items || [];
+    if (!pro.goAcItems.length) {
+      menu.classList.add("hidden");
+      return;
+    }
+    pro.goAcIdx = 0;
+    menu.classList.remove("hidden");
+    menu.innerHTML = pro.goAcItems
+      .map((it, idx) => {
+        const bCls = it.kind === "FUNCTION" ? "func" : it.badge === "GOVT" ? "govt" : "";
+        const pxHtml =
+          it.price != null
+            ? `<span class="mono ${A().clsSign(it.change_pct)}">${it.price} (${it.change_pct >= 0 ? "+" : ""}${it.change_pct}%)</span>`
+            : `<span class="mono muted">${A().esc(it.command)}</span>`;
+        return `<button type="button" class="go-ac-item ${idx === 0 ? "active" : ""}" data-acidx="${idx}">
+          <strong class="mono">${A().esc(it.code)}</strong>
+          <span class="go-ac-badge ${bCls}">${A().esc(it.badge)}</span>
+          <span class="go-ac-label">${A().esc(it.label)}</span>
+          ${pxHtml}
+        </button>`;
+      })
+      .join("");
+    menu.querySelectorAll(".go-ac-item").forEach((btn) =>
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        const it = pro.goAcItems[Number(btn.getAttribute("data-acidx"))];
+        if (!it) return;
+        if ($("global-go-input")) $("global-go-input").value = it.command;
+        closeGoAutocomplete();
+        pro.goHistory.unshift(it.command);
+        executeGlobalGo(it.command);
+      })
+    );
+  }
+
+  async function fetchGoAutocomplete(q) {
+    try {
+      const res = await A().api(`/api/terminal/autocomplete?q=${encodeURIComponent(q || "")}`);
+      renderGoAutocomplete(res.items || []);
+    } catch (_) {}
+  }
+
   // ==================== WIRE EVENTS ====================
   function bindProEvents() {
+    const goInp = $("global-go-input");
+    if (goInp) {
+      goInp.addEventListener("focus", () => fetchGoAutocomplete(goInp.value.trim()));
+      goInp.addEventListener("input", () => {
+        clearTimeout(_goAcTimer);
+        _goAcTimer = setTimeout(() => fetchGoAutocomplete(goInp.value.trim()), 90);
+      });
+      goInp.addEventListener("blur", () => setTimeout(closeGoAutocomplete, 160));
+      goInp.addEventListener("keydown", (e) => {
+        const menu = $("go-autocomplete-menu");
+        const menuOpen = menu && !menu.classList.contains("hidden") && pro.goAcItems.length > 0;
+        if (e.key === "Escape") {
+          closeGoAutocomplete();
+          return;
+        }
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (menuOpen) {
+            pro.goAcIdx = (pro.goAcIdx + 1) % pro.goAcItems.length;
+            menu.querySelectorAll(".go-ac-item").forEach((x, i) => x.classList.toggle("active", i === pro.goAcIdx));
+          } else if (pro.goHistory.length) {
+            pro.goHistIdx = Math.max(-1, pro.goHistIdx - 1);
+            goInp.value = pro.goHistIdx >= 0 ? pro.goHistory[pro.goHistIdx] : "";
+          }
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (menuOpen) {
+            pro.goAcIdx = (pro.goAcIdx - 1 + pro.goAcItems.length) % pro.goAcItems.length;
+            menu.querySelectorAll(".go-ac-item").forEach((x, i) => x.classList.toggle("active", i === pro.goAcIdx));
+          } else if (pro.goHistory.length) {
+            pro.goHistIdx = Math.min(pro.goHistory.length - 1, pro.goHistIdx + 1);
+            goInp.value = pro.goHistory[pro.goHistIdx] || "";
+          }
+        } else if (e.key === "Tab" && menuOpen && pro.goAcIdx >= 0) {
+          e.preventDefault();
+          const it = pro.goAcItems[pro.goAcIdx];
+          if (it) goInp.value = it.command;
+        }
+      });
+    }
     $("global-go-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      const val = ($("global-go-input")?.value || "").trim();
-      if (val) executeGlobalGo(val);
+      const menu = $("go-autocomplete-menu");
+      const raw = (goInp?.value || "").trim();
+      let cmd = raw;
+      if (menu && !menu.classList.contains("hidden") && pro.goAcIdx >= 0 && pro.goAcItems[pro.goAcIdx] && !raw.includes(" ")) {
+        const picked = pro.goAcItems[pro.goAcIdx];
+        if (picked.code === raw.toUpperCase() || raw.length < 3) cmd = picked.command;
+      }
+      closeGoAutocomplete();
+      if (cmd) {
+        pro.goHistory.unshift(cmd);
+        pro.goHistory = pro.goHistory.slice(0, 25);
+        pro.goHistIdx = -1;
+        executeGlobalGo(cmd);
+      }
+    });
+    $("yas-mode")?.addEventListener("change", () => {
+      const m = $("yas-mode")?.value;
+      if (m === "CANADA_GOC" && $("yas-yield")) $("yas-yield").value = "3.84";
+      else if (m === "KENYA_TBILL" && $("yas-yield")) $("yas-yield").value = "8.75";
+      runYasPrice();
     });
 
     // Gloomberb-Style Keyboard Shortcuts: Ctrl+P / Ctrl+K / ` -> Command Bar, Alt+1..6 -> Workspaces, +/-/0 -> Chart Zoom, r -> Refresh
@@ -1721,22 +2382,19 @@
         openAskbDialog();
         return;
       }
-      if (e.altKey && ["1", "2", "3", "4", "5", "6", "7"].includes(e.key)) {
+      if (e.altKey && ["1", "2", "3", "4", "5", "6", "7", "8"].includes(e.key)) {
         e.preventDefault();
-        const wsList = ["dashboard", "observatory", "charts", "research", "quant", "autopilot", "workbench"];
+        const wsList = ["dashboard", "observatory", "charts", "research", "quant", "autopilot", "workbench", "desks"];
         A().switchView(wsList[Number(e.key) - 1]);
         return;
       }
       if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (e.key === "+" || e.key === "=") {
-          pro.barCount = Math.max(25, pro.barCount - 15);
-          if ($("view-charts")?.classList.contains("active")) loadProChart(pro.symbol, pro.timeframe);
+          if ($("view-charts")?.classList.contains("active")) _zoomProViewport(0.78);
         } else if (e.key === "-") {
-          pro.barCount = Math.min(180, pro.barCount + 15);
-          if ($("view-charts")?.classList.contains("active")) loadProChart(pro.symbol, pro.timeframe);
+          if ($("view-charts")?.classList.contains("active")) _zoomProViewport(1.28);
         } else if (e.key === "0") {
-          pro.barCount = 90;
-          if ($("view-charts")?.classList.contains("active")) loadProChart(pro.symbol, pro.timeframe);
+          if ($("view-charts")?.classList.contains("active")) _zoomProViewport("reset");
         } else if (e.key.toLowerCase() === "r") {
           A().refreshObservatoryData();
           refreshClocksAndWarehouse();
@@ -1756,16 +2414,13 @@
       })
     );
     $("btn-pro-zoom-in")?.addEventListener("click", () => {
-      pro.barCount = Math.max(25, pro.barCount - 20);
-      loadProChart(pro.symbol, pro.timeframe);
+      if (!_zoomProViewport(0.75)) loadProChart(pro.symbol, pro.timeframe);
     });
     $("btn-pro-zoom-out")?.addEventListener("click", () => {
-      pro.barCount = Math.min(180, pro.barCount + 20);
-      loadProChart(pro.symbol, pro.timeframe);
+      if (!_zoomProViewport(1.32)) loadProChart(pro.symbol, pro.timeframe);
     });
     $("btn-pro-zoom-reset")?.addEventListener("click", () => {
-      pro.barCount = 90;
-      loadProChart(pro.symbol, pro.timeframe);
+      if (!_zoomProViewport("reset")) loadProChart(pro.symbol, pro.timeframe);
     });
     document.querySelectorAll(".comp-preset-btn").forEach((btn) =>
       btn.addEventListener("click", () => {
@@ -1783,6 +2438,7 @@
     document.querySelectorAll("#maps-region-group .seg-btn").forEach((btn) =>
       btn.addEventListener("click", () => {
         pro.mapsRegion = btn.getAttribute("data-reg") || "ALL";
+        pro.mapsCustomVb = null;
         document.querySelectorAll("#maps-region-group .seg-btn").forEach((x) => x.classList.toggle("active", x === btn));
         renderGlobalMapsSvg();
       })
@@ -1848,8 +2504,20 @@
         if (pro.chartData) drawCandlePanel($("pro-chart-svg"), $("pro-chart-hud"), pro.chartData);
       })
     );
-    $("btn-run-comp")?.addEventListener("click", () => loadProChart(pro.symbol, pro.timeframe));
-    $("btn-refresh-imap")?.addEventListener("click", loadImapHeatgrid);
+    $("btn-run-comp")?.addEventListener("click", () =>
+      A().withButtonFeedback(
+        $("btn-run-comp"),
+        "Comparing…",
+        () => {
+          pro.layout = "comp";
+          return loadProChart(pro.symbol, pro.timeframe);
+        },
+        "Updated multi-instrument comparison (%)"
+      )
+    );
+    $("btn-refresh-imap")?.addEventListener("click", () =>
+      A().withButtonFeedback($("btn-refresh-imap"), "Refreshing…", () => loadImapHeatgrid(), "Refreshed Intraday Heat-Grid (IMAP)")
+    );
 
     // Stage 4: Drawing tools, Study Templates (G1/G2/G3), GIP Live Tick
     document.querySelectorAll("#pro-draw-group .seg-btn").forEach((b) =>
@@ -1899,20 +2567,44 @@
     });
 
     // Stage 5: Daybreak Push, ML, OPT, OVME, YAS, Ledger, EDGAR/Depth
-    $("btn-push-daybreak")?.addEventListener("click", async () => {
-      await A().api("/api/terminal/ops/daybreak-push", { method: "POST" });
-      A().toast("Morning Daybreak Briefing dispatched to configured alert channels");
+    $("btn-push-daybreak")?.addEventListener("click", () =>
+      A().withButtonFeedback(
+        $("btn-push-daybreak"),
+        "Sending…",
+        () => A().api("/api/terminal/ops/daybreak-push", { method: "POST" }),
+        "Morning Daybreak Briefing dispatched"
+      )
+    );
+    $("quant-ml-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      A().withButtonFeedback(document.querySelector('#quant-ml-form button[type="submit"]'), "Running…", () => runMlForecast(), "Walk-forward ML forecast updated");
     });
-    $("quant-ml-form")?.addEventListener("submit", (e) => { e.preventDefault(); runMlForecast(); });
-    $("quant-opt-form")?.addEventListener("submit", (e) => { e.preventDefault(); runPortfolioOpt(); });
-    $("quant-ovme-form")?.addEventListener("submit", (e) => { e.preventDefault(); runOvmePrice(); });
-    $("quant-yas-form")?.addEventListener("submit", (e) => { e.preventDefault(); runYasPrice(); });
-    $("btn-refresh-ledger")?.addEventListener("click", refreshExperimentLedger);
-    $("btn-load-edgar")?.addEventListener("click", loadEdgarFundamentals);
-    $("btn-load-depth")?.addEventListener("click", loadCryptoDepth);
+    $("quant-opt-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      A().withButtonFeedback(document.querySelector('#quant-opt-form button[type="submit"]'), "Optimizing…", () => runPortfolioOpt(), "Portfolio optimization updated");
+    });
+    $("quant-ovme-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      A().withButtonFeedback(document.querySelector('#quant-ovme-form button[type="submit"]'), "Pricing…", () => runOvmePrice(), "Option price & Greeks computed");
+    });
+    $("quant-yas-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      A().withButtonFeedback(document.querySelector('#quant-yas-form button[type="submit"]'), "Pricing…", () => runYasPrice(), "Yield & spread priced");
+    });
+    $("btn-refresh-ledger")?.addEventListener("click", () =>
+      A().withButtonFeedback($("btn-refresh-ledger"), "Refreshing…", () => refreshExperimentLedger(), "Refreshed Quant Experiment Ledger")
+    );
+    $("btn-load-edgar")?.addEventListener("click", () =>
+      A().withButtonFeedback($("btn-load-edgar"), "Loading…", () => loadEdgarFundamentals(), `Loaded fundamentals for ${$("edgar-sym")?.value || "SCOM"}`)
+    );
+    $("btn-load-depth")?.addEventListener("click", () =>
+      A().withButtonFeedback($("btn-load-depth"), "Loading…", () => loadCryptoDepth(), `Loaded depth & funding for ${$("depth-sym")?.value || "BTCUSDT"}`)
+    );
 
     // Research & RMS controls
-    $("btn-refresh-bi")?.addEventListener("click", () => loadResearchView(pro.biCategory));
+    $("btn-refresh-bi")?.addEventListener("click", () =>
+      A().withButtonFeedback($("btn-refresh-bi"), "Refreshing…", () => loadResearchView(pro.biCategory), "Refreshed BI Research Hub")
+    );
     document.querySelectorAll("#bi-spot-chips .seg-btn").forEach((btn) =>
       btn.addEventListener("click", async () => {
         const sym = btn.getAttribute("data-spot") || "SCOM";
@@ -2016,6 +2708,8 @@
           loadQuantLab();
         } else if (viewId === "workbench" && typeof window.loadWorkbenchView === "function") {
           window.loadWorkbenchView();
+        } else if (viewId === "desks" && window.JervisDesksPro?.onViewActivated) {
+          window.JervisDesksPro.onViewActivated();
         }
       }
     },

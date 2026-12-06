@@ -159,6 +159,65 @@ class GraduatePayload(BaseModel):
     force: bool = False
 
 
+class AltdCalloutPayload(BaseModel):
+    preset_id: str = Field(default="US_RETAIL", max_length=32)
+    label: str = Field(..., min_length=2, max_length=140)
+    date_frac: float = Field(default=0.78, ge=0.05, le=0.95)
+    target_symbol: str = Field(default="AEO", max_length=24)
+    target_layer: str = Field(default="web", pattern="^(web|foot)$")
+    color: str = Field(default="#f59e0b", max_length=24)
+    impact_note: str = Field(default="", max_length=240)
+
+
+class FuturetestPayload(BaseModel):
+    event_id: str = Field(default="OIL_SHOCK_40", max_length=64)
+
+
+class DebatePayload(BaseModel):
+    symbol: str = Field(default="XAUUSD", max_length=24)
+    equity_usd: float | None = Field(default=None, gt=0.0, le=100_000_000.0)
+    base_risk_pct: float = Field(default=0.5, ge=0.1, le=2.0)
+    timeframe: str = Field(default="H1", max_length=8)
+
+
+class MarketMakerSimPayload(BaseModel):
+    symbol: str = Field(default="BTCUSDT", max_length=24)
+    offset_bps: float = Field(default=12.0, ge=1.0, le=200.0)
+    order_size: float = Field(default=0.005, gt=0.0, le=100.0)
+    max_inventory: float = Field(default=0.03, gt=0.0, le=1000.0)
+    fee_bps: float = Field(default=2.0, ge=0.0, le=50.0)
+
+
+class FanReplayPayload(BaseModel):
+    symbol: str = Field(default="BTCUSDT", max_length=24)
+    timeframe: str = Field(default="H1", max_length=8)
+    horizon: int = Field(default=48, ge=12, le=96)
+    n_paths: int = Field(default=1000, ge=200, le=2000)
+    side: str = Field(default="LONG", pattern="^(LONG|SHORT)$")
+    entry: float | None = None
+    stop: float | None = None
+    target: float | None = None
+
+
+class LieDetectorPayload(BaseModel):
+    symbol: str = Field(default="BTCUSDT", max_length=24)
+    ma_window: int = Field(default=200, ge=20, le=300)
+    fee_pct: float = Field(default=0.05, ge=0.0, le=1.0)
+    n_paths: int = Field(default=10_000, ge=1000, le=10_000)
+    block_days: int = Field(default=5, ge=3, le=20)
+
+
+class ZBotPayload(BaseModel):
+    equity_usd: float | None = Field(default=None, gt=0.0, le=100_000_000.0)
+    risk_per_trade_pct: float = Field(default=0.57, ge=0.1, le=2.5)
+    z_threshold: float = Field(default=1.65, ge=0.8, le=3.5)
+
+
+class QuantMindIngestPayload(BaseModel):
+    arxiv_query: str = Field(default="cat:q-fin.TR OR cat:q-fin.PM", max_length=160)
+    max_arxiv: int = Field(default=8, ge=1, le=15)
+
+
 class AccountUpsertPayload(BaseModel):
     account_id: str = Field(..., min_length=2, max_length=64)
     display_name: str = Field(..., min_length=2, max_length=120)
@@ -375,11 +434,30 @@ def create_app(
             loop.set_exception_handler(_quiet_win_reset)
         except Exception:
             pass
+        feed_task: asyncio.Task[None] | None = None
         if start_background_loop:
             supervisor.start_background_loop()
+
+            async def _live_market_news_poller() -> None:
+                """Continuously refresh live prices (8s crypto / 25s FX+US / 180s BoC+FRED+NSE) & RSS news (60s)."""
+                tick = 0
+                while not supervisor.is_stopping:
+                    try:
+                        if supervisor.market_hub.allow_network:
+                            await asyncio.to_thread(supervisor.market_hub.refresh_live_feeds, force=False)
+                        if tick % 6 == 0 and supervisor.news_wire.allow_network:
+                            await asyncio.to_thread(supervisor.news_wire.refresh, force=False)
+                    except Exception:
+                        pass
+                    tick += 1
+                    await asyncio.sleep(10.0)
+
+            feed_task = asyncio.create_task(_live_market_news_poller())
         try:
             yield
         finally:
+            if feed_task is not None:
+                feed_task.cancel()
             supervisor.stop()
 
     app = FastAPI(
@@ -389,12 +467,105 @@ def create_app(
     )
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
+    @app.middleware("http")
+    async def no_stale_static_cache(request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+        return response
+
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/")
     def serve_index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/api/terminal/autocomplete")
+    def api_terminal_autocomplete(q: str = Query(default="")) -> dict[str, Any]:
+        """Bloomberg-style yellow-key <GO> command bar instant autocomplete (securities + functions)."""
+        needle = q.strip().upper()
+        fns = [
+            ("GP", "FUNC", "Pro Interactive Price & Study Chart", "EURUSD GP"),
+            ("DES", "FUNC", "Security Tearsheet & Fundamentals", "NVDA DES"),
+            ("BMAP", "FUNC", "Global Live Maritime Tankers, Oil, FX & Yields Map", "BMAP"),
+            ("BMAP V", "FUNC", "Live AIS Vessels & Oil Tanker Chokepoints Map", "BMAP V"),
+            ("WB", "FUNC", "World Sovereign Bonds (Canada GoC, US Treasury, Kenya CBK)", "WB"),
+            ("YAS", "FUNC", "Bond Yield & Spread Pricer (Canada GoC / Kenya T-Bill / Coupon)", "YAS"),
+            ("TOP", "FUNC", "Live Auto-Updating Breaking Financial News Wire", "TOP"),
+            ("PORT", "FUNC", "Live Multi-Asset Portfolio & Risk Analytics", "PORT"),
+            ("IMAP", "FUNC", "Intraday Market Treemap & Sector Heatgrid", "IMAP"),
+            ("WEI", "FUNC", "World Equity Indices & 23/5 Extended Hours", "WEI"),
+            ("ALTD", "FUNC", "Alternative Data Foot vs Web Traffic Divergence", "ALTD"),
+            ("MYQ", "FUNC", "FX Swaps & Forward Dealer Quotes", "MYQ EURUSD"),
+            ("DEBATE", "FUNC", "4-Agent Hedge Fund Committee & Pine Script v6", "XAUUSD DEBATE"),
+            ("SMC", "FUNC", "Zero-Repaint Waves, Liquidity Map & Hologram Volume", "BTCUSDT SMC"),
+            ("LENS", "FUNC", "AI Agent Closed-Candle Lens & Paper Ledger", "EURUSD LENS"),
+            ("FAN", "FUNC", "1,000-Path Forecast Fan & Pre-Trade Replay", "BTCUSDT FAN"),
+            ("FLOW", "FUNC", "Order-Book Heatmap, Spoofing & 3/3 Confluence", "BTCUSDT FLOW"),
+            ("TEAR", "FUNC", "QF-Lib 5-Chart Institutional Tearsheet", "TEAR"),
+            ("FACTORS", "FUNC", "24-Factor Walk-Forward Research Lab", "XAUUSD FACTORS"),
+            ("MM", "FUNC", "Jane Street Market Maker & Implied Vol Surface", "BTCUSDT MM"),
+            ("QMIND", "FUNC", "QuantMind Knowledge Graph & Playbook Vault", "QMIND"),
+            ("ASKB", "FUNC", "Conversational Market & Portfolio Copilot", "ASKB"),
+            ("COMP", "FUNC", "Multi-Asset Normalized Relative Comparison", "COMP"),
+            ("OVME", "FUNC", "Black-Scholes Options Pricer & Greeks", "OVME"),
+            ("BOTS", "FUNC", "Autonomous MT5 Bot Fleet & Controls", "BOTS"),
+            ("AUTO", "FUNC", "Autopilot, Risk Governor & Watchdog", "AUTO"),
+        ]
+        items: list[dict[str, Any]] = []
+        # Match securities first with live quotes & Bloomberg yellow-key asset badges
+        for qt in supervisor.market_hub.list_quotes():
+            hay = f"{qt.symbol} {qt.name} {qt.sector}".upper()
+            if needle and needle not in hay:
+                continue
+            badge = (
+                "US EQUITY"
+                if qt.sector.startswith("US ")
+                else (
+                    "GOVT"
+                    if qt.market.value == "RATES"
+                    else (
+                        "NSE KE"
+                        if qt.market.value == "NSE_KENYA"
+                        else (
+                            "CURNCY"
+                            if qt.market.value == "FOREX"
+                            else ("COMDTY" if qt.market.value == "COMMODITIES" else qt.market.value)
+                        )
+                    )
+                )
+            )
+            items.append(
+                {
+                    "kind": "SECURITY",
+                    "code": qt.symbol,
+                    "badge": badge,
+                    "label": qt.name,
+                    "price": round(qt.price, qt.digits),
+                    "change_pct": round(qt.change_pct, 2),
+                    "command": f"{qt.symbol} GP",
+                    "score": 100 if qt.symbol == needle else (85 if qt.symbol.startswith(needle) else 50),
+                }
+            )
+        for code, badge, desc, cmd in fns:
+            hay = f"{code} {desc}".upper()
+            if needle and needle not in hay:
+                continue
+            items.append(
+                {
+                    "kind": "FUNCTION",
+                    "code": code,
+                    "badge": badge,
+                    "label": desc,
+                    "price": None,
+                    "change_pct": None,
+                    "command": cmd,
+                    "score": 95 if code == needle else (80 if code.startswith(needle) else 45),
+                }
+            )
+        items.sort(key=lambda x: (-int(x["score"]), str(x["code"])))
+        return {"ok": True, "query": needle, "items": items[:14]}
 
     @app.get("/api/health")
     def api_health() -> dict[str, Any]:
@@ -423,6 +594,8 @@ def create_app(
                 initial = supervisor.get_dashboard_state()
                 yield f"event: state\ndata: {json.dumps(initial)}\n\n"
                 idle_ticks = 0
+                quote_ticks = 0
+                last_news_head = ""
                 while not supervisor.is_stopping:
                     if await request.is_disconnected():
                         break
@@ -434,6 +607,17 @@ def create_app(
                         yield f"event: state\ndata: {json.dumps(payload)}\n\n"
                     except TimeoutError:
                         idle_ticks += 1
+                        quote_ticks += 1
+                        if quote_ticks >= 3:
+                            quote_ticks = 0
+                            q_snap = supervisor.market_hub.get_live_tick_snapshot()
+                            yield f"event: quotes_tick\ndata: {json.dumps({'quotes': q_snap})}\n\n"
+                            top_h = supervisor.news_wire.query(limit=1)
+                            cur_head = str(top_h[0]["headline_id"]) if top_h else ""
+                            if cur_head and cur_head != last_news_head:
+                                last_news_head = cur_head
+                                latest_news = supervisor.news_wire.query(limit=25)
+                                yield f"event: news_tick\ndata: {json.dumps({'headlines': latest_news})}\n\n"
                         if idle_ticks >= 15:
                             idle_ticks = 0
                             yield ": keepalive\n\n"
@@ -1605,5 +1789,189 @@ def create_app(
             raise HTTPException(status_code=404, detail=f"Alert '{alert_id}' not found")
         supervisor.store.set_kv("terminal_state", supervisor.terminal.export_state())
         return {"ok": True, "deleted": alert_id}
+
+    # ------------------------------------------------------------------ Terminal v3 Wall Street Desks & Quant Suite
+    @app.get("/api/terminal/v3/altd")
+    def api_v3_altd(
+        preset: str = Query(default="US_RETAIL"),
+        symbol: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.alt_data.get_altd_chart(preset_id=preset, symbol=symbol)}
+
+    @app.post("/api/terminal/v3/altd/callout")
+    def api_v3_altd_callout(body: AltdCalloutPayload) -> dict[str, Any]:
+        ev = supervisor.terminal.alt_data.add_callout(
+            preset_id=body.preset_id,
+            label=body.label,
+            date_frac=body.date_frac,
+            target_symbol=body.target_symbol,
+            target_layer=body.target_layer,
+            color=body.color,
+            impact_note=body.impact_note,
+        )
+        return {"ok": True, "callout": ev, "chart": supervisor.terminal.alt_data.get_altd_chart(preset_id=body.preset_id)}
+
+    @app.get("/api/terminal/v3/myq")
+    def api_v3_myq(
+        pair: str = Query(default="EURUSD"),
+        room: str = Query(default="ALL"),
+    ) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.fx_myq.build_myq_board(pair=pair, room_filter=room)}
+
+    @app.get("/api/terminal/v3/imap-treemap")
+    def api_v3_imap_treemap(universe: str = Query(default="ALL")) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.imap_tree.build_treemap(universe=universe)}
+
+    @app.get("/api/terminal/v3/regional-wei")
+    def api_v3_regional_wei() -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.regional_wei.build_regional_wei()}
+
+    @app.post("/api/terminal/v3/futuretest")
+    def api_v3_futuretest(body: FuturetestPayload) -> dict[str, Any]:
+        eq = max(1_000.0, float(supervisor._last_account.equity))
+        res = supervisor.terminal.world_events.run_futuretest(
+            event_id=body.event_id,
+            equity_usd=eq,
+            open_positions=[p.to_dict() for p in supervisor._all_open_positions()],
+            holdings=[h.to_dict() for h in supervisor.terminal.port_engine.list_holdings()],
+        )
+        return {"ok": True, **res}
+
+    @app.post("/api/terminal/v3/debate")
+    def api_v3_debate(body: DebatePayload) -> dict[str, Any]:
+        eq = float(body.equity_usd) if body.equity_usd is not None else max(1_000.0, float(supervisor._last_account.equity))
+        res = supervisor.terminal.hf_debate.run_debate(
+            symbol=body.symbol,
+            equity_usd=eq,
+            base_risk_pct=body.base_risk_pct,
+            timeframe=body.timeframe,
+        )
+        return {"ok": True, **res}
+
+    @app.get("/api/terminal/v3/smc/{symbol}")
+    def api_v3_smc(
+        symbol: str,
+        timeframe: str = Query(default="H1"),
+        count: int = Query(default=120, ge=60, le=300),
+    ) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.smc_engine.analyze(symbol=symbol, timeframe=timeframe, count=count)}
+
+    @app.get("/api/terminal/v3/lens-scan")
+    def api_v3_lens_scan(timeframe: str = Query(default="H1")) -> dict[str, Any]:
+        return {"ok": True, "timeframe": timeframe, "rows": supervisor.terminal.ai_lens.scan_universe(timeframe=timeframe)}
+
+    @app.post("/api/terminal/v3/lens/log")
+    def api_v3_lens_log(symbol: str = Query(default="EURUSD"), timeframe: str = Query(default="H1")) -> dict[str, Any]:
+        pkt = supervisor.terminal.ai_lens.build_packet(symbol=symbol, timeframe=timeframe)
+        saved = supervisor.terminal.ai_lens.log_decision(pkt)
+        return {"ok": True, "logged": saved, "decisions": supervisor.terminal.ai_lens.list_decisions(limit=30)}
+
+    @app.get("/api/terminal/v3/lens/decisions")
+    def api_v3_lens_decisions(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
+        return {"ok": True, "decisions": supervisor.terminal.ai_lens.list_decisions(limit=limit)}
+
+    @app.get("/api/terminal/v3/lens/decisions.csv")
+    def api_v3_lens_decisions_csv() -> PlainTextResponse:
+        csv_text = supervisor.terminal.ai_lens.export_decisions_csv()
+        return PlainTextResponse(
+            content=csv_text,
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="jervis_ai_lens_decisions.csv"'},
+        )
+
+    @app.get("/api/terminal/v3/lens/{symbol}")
+    def api_v3_lens(symbol: str, timeframe: str = Query(default="H1")) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.ai_lens.build_packet(symbol=symbol, timeframe=timeframe)}
+
+    @app.post("/api/terminal/v3/mm-sim")
+    def api_v3_mm_sim(body: MarketMakerSimPayload) -> dict[str, Any]:
+        res = supervisor.terminal.market_maker.simulate(
+            symbol=body.symbol,
+            offset_bps=body.offset_bps,
+            order_size=body.order_size,
+            max_inventory=body.max_inventory,
+            fee_bps=body.fee_bps,
+        )
+        return {"ok": True, **res}
+
+    @app.post("/api/terminal/v3/fan-replay")
+    def api_v3_fan_replay(body: FanReplayPayload) -> dict[str, Any]:
+        res = supervisor.terminal.mc_replay.forecast_and_replay(
+            symbol=body.symbol,
+            timeframe=body.timeframe,
+            horizon=body.horizon,
+            n_paths=body.n_paths,
+            side=body.side,
+            entry=body.entry,
+            stop=body.stop,
+            target=body.target,
+        )
+        return {"ok": True, **res}
+
+    @app.post("/api/terminal/v3/lie-detector")
+    def api_v3_lie_detector(body: LieDetectorPayload) -> dict[str, Any]:
+        res = supervisor.terminal.mc_replay.run_lie_detector_and_sweep(
+            symbol=body.symbol,
+            ma_window=body.ma_window,
+            fee_pct=body.fee_pct,
+            n_paths=body.n_paths,
+            block_days=body.block_days,
+        )
+        return {"ok": True, **res}
+
+    @app.get("/api/terminal/v3/order-flow/{symbol}")
+    def api_v3_order_flow(symbol: str, force: bool = Query(default=False)) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.order_flow.get_order_flow(symbol=symbol, force=force)}
+
+    @app.get("/api/terminal/v3/tearsheet")
+    def api_v3_tearsheet(
+        bot_id: str = Query(default="all"),
+        strategy_symbol: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        eq = max(1_000.0, float(supervisor._last_account.equity))
+        trades = supervisor.store.list_closed_trades(limit=500)
+        res = supervisor.terminal.qflib.build_tearsheet(
+            closed_trades=trades,
+            initial_equity=eq,
+            bot_filter=bot_id,
+            strategy_symbol=strategy_symbol,
+        )
+        return {"ok": True, **res}
+
+    @app.get("/api/terminal/v3/factor-lab")
+    def api_v3_factor_lab(
+        symbol: str = Query(default="XAUUSD"),
+        timeframe: str = Query(default="H4"),
+        fee_pct: float = Query(default=0.05, ge=0.0, le=1.0),
+    ) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.factor_lab.run_factor_lab(symbol=symbol, timeframe=timeframe, fee_pct=fee_pct)}
+
+    @app.post("/api/terminal/v3/zbot")
+    def api_v3_zbot(body: ZBotPayload) -> dict[str, Any]:
+        eq = float(body.equity_usd) if body.equity_usd is not None else max(1_000.0, float(supervisor._last_account.equity))
+        return {
+            "ok": True,
+            **supervisor.terminal.zbot.run_zbot_dashboard(
+                equity_usd=eq,
+                risk_per_trade_pct=body.risk_per_trade_pct,
+                z_threshold=body.z_threshold,
+            ),
+        }
+
+    @app.get("/api/terminal/v3/quantmind")
+    def api_v3_quantmind(
+        q: str = Query(default=""),
+        source: str = Query(default="ALL"),
+        limit: int = Query(default=12, ge=1, le=50),
+    ) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.quant_mind.query_knowledge(query=q, source_filter=source, limit=limit)}
+
+    @app.post("/api/terminal/v3/quantmind/ingest")
+    def api_v3_quantmind_ingest(body: QuantMindIngestPayload) -> dict[str, Any]:
+        stats = supervisor.terminal.quant_mind.ingest_sources(
+            arxiv_query=body.arxiv_query,
+            max_arxiv=body.max_arxiv,
+        )
+        return {"ok": True, **stats, "kb": supervisor.terminal.quant_mind.query_knowledge()}
 
     return app

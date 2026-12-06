@@ -122,6 +122,7 @@ bool         g_ctrl_connors_on     = true;
 bool         g_ctrl_donchian_on    = true;
 bool         g_ctrl_file_active    = false;
 datetime     g_last_ctrl_refresh   = 0;
+datetime     g_last_hb_write       = 0;
 
 //+------------------------------------------------------------------+
 //| Helper: Uppercase alphanumeric normalization                     |
@@ -253,6 +254,50 @@ void RefreshDashboardControl()
       else if(key == "nasdaq_engine_donchian" || key == "nasdaq_engine_premarket")
          g_ctrl_donchian_on = is_on;
      }
+   FileClose(fh);
+  }
+
+//+------------------------------------------------------------------+
+//| Write Live Bot Heartbeat JSON for Jervis Watchdog & Controls     |
+//+------------------------------------------------------------------+
+void WriteHeartbeatToBridge()
+  {
+   if(!InpEnableControlBridge || MQLInfoInteger(MQL_TESTER))
+      return;
+   datetime now_loc = TimeLocal();
+   if(g_last_hb_write > 0 && (now_loc - g_last_hb_write) < 10)
+      return;
+   g_last_hb_write = now_loc;
+
+   int fh = FileOpen("jervis_os\\heartbeats\\nasdaq_core.json",
+                     FILE_WRITE | FILE_TXT | FILE_COMMON | FILE_ANSI);
+   if(fh == INVALID_HANDLE)
+      return;
+
+   int open_cnt = 0;
+   for(int p = PositionsTotal() - 1; p >= 0; p--)
+     {
+      ulong tk = PositionGetTicket(p);
+      if(tk > 0 && PositionSelectByTicket(tk) && (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagic)
+         open_cnt++;
+     }
+   bool connected = (TerminalInfoInteger(TERMINAL_CONNECTED) != 0);
+   bool algo_on   = (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) != 0 && MQLInfoInteger(MQL_TRADE_ALLOWED) != 0);
+   MqlDateTime utc;
+   TimeToStruct(TimeGMT(), utc);
+   string ts_iso = StringFormat("%04d-%02d-%02dT%02d:%02d:%02dZ",
+                                utc.year, utc.mon, utc.day, utc.hour, utc.min, utc.sec);
+   string st_str = (g_ctrl_master_on && g_ctrl_pair_on) ? "ACTIVE" : "PAUSED";
+   string msg    = StringFormat("NAS100 | Open:%d | %s", open_cnt, g_status);
+
+   string json = StringFormat(
+      "{\"bot_id\":\"nasdaq_core\",\"version\":\"3.11\",\"asset_class\":\"INDICES\","
+      "\"status\":\"%s\",\"broker_connected\":%s,\"algo_trading_enabled\":%s,"
+      "\"open_positions\":%d,\"last_message\":\"%s\",\"timestamp\":\"%s\"}",
+      st_str, connected ? "true" : "false", algo_on ? "true" : "false",
+      open_cnt, msg, ts_iso
+   );
+   FileWriteString(fh, json);
    FileClose(fh);
   }
 
@@ -562,12 +607,15 @@ void OnTimer()
 
    datetime ny_now = GmtToNewYork(CurrentUTC());
    RefreshDashboardControl();
+   WriteHeartbeatToBridge();
    RefreshUsdCalendar();
 
    ManageOpenPositions(ny_now);
 
    if(g_ctrl_master_on && g_ctrl_pair_on)
      {
+      if(g_status == "PAUSED via Web Dashboard" || g_status == "NAS100 disabled via Web Dashboard")
+         g_status = "active — scanning NAS100";
       ScanConnorsD1(ny_now);
       ScanH1Engines(ny_now);
      }

@@ -380,6 +380,41 @@ class JervisDesktopBridge:
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
+    def save_text_file(self, filename: str, content: str) -> dict[str, Any]:
+        """Save exported CSV/Pine/text content cleanly from WebView2 without broken blob links."""
+        safe_name = Path(filename or "jervis_export.csv").name
+        try:
+            target: Path | None = None
+            if self._main_window is not None:
+                try:
+                    import webview
+
+                    save_mode = getattr(getattr(webview, "FileDialog", None), "SAVE", None)
+                    if save_mode is None:
+                        save_mode = getattr(webview, "SAVE_DIALOG", None)
+                    if save_mode is not None:
+                        chosen = self._main_window.create_file_dialog(
+                            save_mode,
+                            directory=str(Path.home() / "Downloads"),
+                            save_filename=safe_name,
+                        )
+                        if chosen is None or (isinstance(chosen, (list, tuple)) and not chosen):
+                            return {"ok": False, "cancelled": True}
+                        chosen_path = chosen[0] if isinstance(chosen, (list, tuple)) else chosen
+                        if chosen_path:
+                            target = Path(str(chosen_path))
+                except Exception:
+                    target = None
+            if target is None:
+                dl_dir = Path.home() / "Downloads"
+                dl_dir.mkdir(parents=True, exist_ok=True)
+                target = dl_dir / safe_name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(str(content or ""), encoding="utf-8")
+            return {"ok": True, "path": str(target)}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
 
 # ---------------------------------------------------------------------- Edge/Chrome --app Fallback
 def _launch_chromium_app_fallback(url: str, data_dir: Path) -> bool:

@@ -666,8 +666,19 @@ class GloomberbAnalyticsEngine:
             {"code": "POLY", "category": "Predictions", "name": "Live Polymarket Macro & Crypto Odds", "example": "POLY"},
             {"code": "BI / BECO", "category": "Research", "name": "Kenya-First BI Desk, WIRP & Sovereign Curves", "example": "BI"},
             {"code": "BQNT / BQL", "category": "Quant", "name": "DuckDB Parquet Warehouse, GARCH, MAC3, ML & OPT", "example": "BQNT"},
-            {"code": "G / COMP", "category": "Charts", "name": "Pro Multi-Chart Studio, Drawings & Comparisons", "example": "SCOM GP"},
+            {"code": "G / COMP", "category": "Charts", "name": "Pro Multi-Chart Studio, SMC Waves, Drawings & Comparisons", "example": "SCOM GP"},
             {"code": "EMSX / BOTS", "category": "Execution", "name": "Risk-Governor Order Ticket & Autonomous MT5 Fleet", "example": "EMSX"},
+            {"code": "ALTD", "category": "Alt Data", "name": "Alternative Data — Placer.ai Footfall & Similarweb Web Traffic YoY%", "example": "ALTD"},
+            {"code": "MYQ", "category": "FX Swaps", "name": "FX Multi-Dealer Quotes & Standard Swaps Tenor Ladder (TOD/TOM..1Y)", "example": "EURUSD MYQ"},
+            {"code": "EXT / EVENTS", "category": "Macro Stress", "name": "23/5 Extended-Hours Liquidity & Historical World Events Futuretests", "example": "EVENTS"},
+            {"code": "DEBATE", "category": "Wall St Desk", "name": "Desk 01 — 4-Agent Hedge Fund Debate, TimesFM Vol Sizing & Pine v6", "example": "XAUUSD DEBATE"},
+            {"code": "SMC", "category": "Wall St Desk", "name": "Desk 03 — Closed-Candle Waves (2.3x ATR), Liquidity Map & Hologram", "example": "BTCUSDT SMC"},
+            {"code": "LENS", "category": "Wall St Desk", "name": "Desk 04 — AI Agent Lens 0-100 Candle Scorer & SQLite Paper Ledger", "example": "EURUSD LENS"},
+            {"code": "MM", "category": "Wall St Desk", "name": "Desk 05 — Jane Street ETC '22 Market Maker, Fee Sweep & Vol Surface", "example": "BTCUSDT MM"},
+            {"code": "FAN / SWEEP", "category": "Wall St Desk", "name": "Desk 06 — 1,000-Path Forecast Fan, Pre-Trade Replay & 10k Lie Detector", "example": "BTCUSDT FAN"},
+            {"code": "FLOW", "category": "Wall St Desk", "name": "Desk 07 — Order-Book Heatmap, Naked POC, 3/3 Confluence & Wall Spoof", "example": "BTCUSDT FLOW"},
+            {"code": "TEAR / FACTORS", "category": "Wall St Desk", "name": "Desk 08 — 5-Chart QF-Lib Tearsheet, 24-Factor Lab, Z-Bot & CoinFull", "example": "TEAR"},
+            {"code": "QMIND", "category": "Knowledge RAG", "name": "QuantMind Financial Knowledge Graph (arXiv/News/RMS) & Playbook Vault", "example": "QMIND"},
         ]
 
 

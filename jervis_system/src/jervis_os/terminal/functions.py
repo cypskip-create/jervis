@@ -10,6 +10,13 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..domain.models import utc_now_iso
+from .alt_data import (
+    AlternativeDataEngine,
+    FxMyQuotesEngine,
+    RegionalWeiAndExtendedHoursEngine,
+    WeightedImapTreemapEngine,
+    WorldEventsFuturetestEngine,
+)
 from .analytics_port import PortfolioAnalyticsEngine
 from .askb import AskBCopilotEngine
 from .bquant import BQuantLabEngine
@@ -21,9 +28,23 @@ from .intelligence_bi import TerminalIntelligenceEngine
 from .market_hub import MarketDataHub, compute_chart_studies, world_market_clocks
 from .models import MarketQuote, MarketSegment, TerminalAlert
 from .news_wire import TerminalNewsWire
+from .order_flow import OrderFlowDeskEngine
 from .prediction_markets import PredictionMarketsFeed
+from .quant_mind import QuantMindKnowledgeEngine
 from .quant_stack import QuantStackEngine, price_bond_yas, price_option_ovme
 from .rms import ResearchManagementStore
+from .tearsheet_lab import (
+    MonteCarloForecastAndReplayEngine,
+    QfLibTearsheetEngine,
+    StrategyFactorLabEngine,
+    ZScoreKellyEngine,
+)
+from .trading_desks import (
+    AiAgentLensEngine,
+    HedgeFundDebateDesk,
+    JaneStreetMarketMakerEngine,
+    SmartMoneyConceptsEngine,
+)
 from .warehouse import ParquetMarketWarehouse
 
 if TYPE_CHECKING:
@@ -94,7 +115,7 @@ class TerminalFunctionsEngine:
         )
         self.askb = askb or AskBCopilotEngine(supervisor=supervisor)
         self.chart_studio = chart_studio or ChartStudioEngine(
-            supervisor.config.db_path, market_hub=market_hub
+            supervisor.config.db_path, market_hub=market_hub, news_wire=news_wire
         )
         self.quant_stack = quant_stack or QuantStackEngine(
             market_hub=market_hub, db_path=supervisor.config.db_path
@@ -106,6 +127,27 @@ class TerminalFunctionsEngine:
             rms=self.rms,
         )
         self.predictions = PredictionMarketsFeed(allow_network=market_hub.allow_network)
+        # Terminal v3 Institutional Desks & Quant Engines
+        self.alt_data = AlternativeDataEngine(market_hub=market_hub)
+        self.fx_myq = FxMyQuotesEngine(market_hub=market_hub)
+        self.imap_tree = WeightedImapTreemapEngine(market_hub=market_hub, news_wire=news_wire)
+        self.regional_wei = RegionalWeiAndExtendedHoursEngine(market_hub=market_hub)
+        self.world_events = WorldEventsFuturetestEngine(market_hub=market_hub)
+        self.hf_debate = HedgeFundDebateDesk(market_hub=market_hub, news_wire=news_wire, rms=self.rms)
+        self.smc_engine = SmartMoneyConceptsEngine(market_hub=market_hub)
+        self.ai_lens = AiAgentLensEngine(market_hub=market_hub, db_path=supervisor.config.db_path)
+        self.market_maker = JaneStreetMarketMakerEngine(market_hub=market_hub)
+        self.order_flow = OrderFlowDeskEngine(market_hub=market_hub)
+        self.qflib = QfLibTearsheetEngine(market_hub=market_hub)
+        self.mc_replay = MonteCarloForecastAndReplayEngine(market_hub=market_hub)
+        self.factor_lab = StrategyFactorLabEngine(market_hub=market_hub)
+        self.zbot = ZScoreKellyEngine(market_hub=market_hub)
+        self.quant_mind = QuantMindKnowledgeEngine(
+            db_path=supervisor.config.db_path,
+            news_wire=news_wire,
+            rms=self.rms,
+            allow_network=market_hub.allow_network,
+        )
         self._lock = threading.RLock()
         self._deep_intel_cache: tuple[float, dict[str, Any]] | None = None
         self._watchlists: dict[str, list[str]] = {
@@ -422,6 +464,15 @@ class TerminalFunctionsEngine:
             "CHARTS": "G",
             "MAPS": "MAPS",
             "MAP": "MAPS",
+            "BMAP": "MAPS",
+            "BMAPV": "MAPS",
+            "SHIP": "MAPS",
+            "SHIPS": "MAPS",
+            "TNKS": "MAPS",
+            "TANKERS": "MAPS",
+            "VESSEL": "MAPS",
+            "VESSELS": "MAPS",
+            "OILMAP": "MAPS",
             "OPT": "OPT",
             "OPTIMIZE": "OPT",
             "ML": "ML",
@@ -489,6 +540,36 @@ class TerminalFunctionsEngine:
             "BT": "BQNT",
             "CBR": "BECO",
             "GC": "BECO",
+            # Terminal v3 Institutional Desks & Wall Street Commands
+            "ALTD": "ALTD",
+            "MYQ": "MYQ",
+            "SWAPS": "MYQ",
+            "EXT": "EXT",
+            "EVENTS": "EVENTS",
+            "FUTURETEST": "EVENTS",
+            "DEBATE": "DEBATE",
+            "DESK": "DEBATE",
+            "DESKS": "DESKS",
+            "SMC": "SMC",
+            "WAVES": "SMC",
+            "HOLOGRAM": "SMC",
+            "LENS": "LENS",
+            "MM": "MM",
+            "JANESTREET": "MM",
+            "FAN": "FAN",
+            "SIM": "FAN",
+            "KRONOS": "FAN",
+            "SWEEP": "SWEEP",
+            "LIEDETECTOR": "SWEEP",
+            "FLOW": "FLOW",
+            "BOOKMAP": "FLOW",
+            "TEAR": "TEAR",
+            "QFLIB": "TEAR",
+            "FACTORS": "FACTORS",
+            "RDAGENT": "FACTORS",
+            "ZBOT": "ZBOT",
+            "QMIND": "QMIND",
+            "QUANTMIND": "QMIND",
         }
 
         if len(tokens) == 1:
@@ -533,6 +614,8 @@ class TerminalFunctionsEngine:
                 "payload": self.askb.ask(ask_q),
                 "timestamp": utc_now_iso(),
             }
+        if first in ("BMAP", "MAPS", "MAP", "SHIP", "TNKS"):
+            return self._dispatch_macro_function(cleaned, "MAPS")
         if self.market_hub.get_quote(first) is not None:
             fn = (
                 second
@@ -562,9 +645,132 @@ class TerminalFunctionsEngine:
                     "SPLC",
                     "EXPO",
                     "SEAS",
+                    "ALTD",
+                    "MYQ",
+                    "DEBATE",
+                    "SMC",
+                    "LENS",
+                    "MM",
+                    "FAN",
+                    "SIM",
+                    "SWEEP",
+                    "FLOW",
+                    "TEAR",
+                    "FACTORS",
                 )
                 else "DES"
             )
+            if fn == "ALTD":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "ALTD",
+                    "title": f"{first} — Alternative Data (ALTD)",
+                    "payload": self.alt_data.get_altd_chart(symbol=first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "MYQ":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "MYQ",
+                    "title": f"{first} — FX Swaps & Multi-Dealer Quotes (MYQ)",
+                    "payload": self.fx_myq.build_myq_board(pair=first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "DEBATE":
+                eq = max(1_000.0, float(self.supervisor._last_account.equity))
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "DEBATE",
+                    "title": f"{first} — Multi-Agent Hedge Fund Debate (DEBATE)",
+                    "payload": self.hf_debate.run_debate(symbol=first, equity_usd=eq),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "SMC":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "SMC",
+                    "title": f"{first} — SMC Waves, Liquidity Map & Hologram (SMC)",
+                    "payload": self.smc_engine.analyze(symbol=first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "LENS":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "LENS",
+                    "title": f"{first} — AI Agent Lens Candle Packet (LENS)",
+                    "payload": self.ai_lens.build_packet(symbol=first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "MM":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "MM",
+                    "title": f"{first} — Jane Street Market Maker & Vol Surface (MM)",
+                    "payload": self.market_maker.simulate(symbol=first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn in ("FAN", "SIM"):
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "FAN",
+                    "title": f"{first} — 1,000-Path Forecast Fan & Pre-Trade Replay (FAN)",
+                    "payload": self.mc_replay.forecast_and_replay(symbol=first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "SWEEP":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "SWEEP",
+                    "title": f"{first} — 10,000-Path Lie Detector & Fragility Sweep (SWEEP)",
+                    "payload": self.mc_replay.run_lie_detector_and_sweep(symbol=first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "FLOW":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "FLOW",
+                    "title": f"{first} — Institutional Order Flow & Wall Spoof Monitor (FLOW)",
+                    "payload": self.order_flow.get_order_flow(symbol=first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "TEAR":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "TEAR",
+                    "title": f"{first} — QF-Lib Institutional Tearsheet (TEAR)",
+                    "payload": self.qflib.build_tearsheet(closed_trades=[], strategy_symbol=first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "FACTORS":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "FACTORS",
+                    "title": f"{first} — 6-Category Walk-Forward Factor Lab (FACTORS)",
+                    "payload": self.factor_lab.run_factor_lab(symbol=first),
+                    "timestamp": utc_now_iso(),
+                }
             if fn in ("ANR", "OMON", "RV", "ERN", "CATL", "FIL", "DISC", "RDCF", "HDS", "SPLC", "EXPO", "SEAS"):
                 norm_fn = "ERN" if fn == "CATL" else ("FIL" if fn == "DISC" else ("HDS" if fn in ("SPLC", "EXPO", "SEAS") else fn))
                 return {
@@ -861,6 +1067,67 @@ class TerminalFunctionsEngine:
                 "universe_h1": self.warehouse.query_universe_stats("H1"),
             }
             title = "DuckDB + Parquet Market Warehouse"
+        elif fn == "ALTD":
+            payload = self.alt_data.get_altd_chart(preset_id="US_RETAIL")
+            title = "Alternative Data — Foot Traffic & Web Traffic (ALTD)"
+        elif fn == "MYQ":
+            payload = self.fx_myq.build_myq_board(pair="EURUSD")
+            title = "FX Multi-Dealer Quotes & Standard Swaps Ladder (MYQ)"
+        elif fn == "EXT":
+            payload = self.regional_wei.build_regional_wei()
+            title = "Regional WEI & 23/5 Extended-Hours Liquidity Analytics (EXT)"
+        elif fn == "EVENTS":
+            eq = max(1_000.0, float(self.supervisor._last_account.equity))
+            payload = self.world_events.run_futuretest(
+                event_id="OIL_SHOCK_40",
+                equity_usd=eq,
+                open_positions=[p.to_dict() for p in self.supervisor._all_open_positions()],
+                holdings=[h.to_dict() for h in self.port_engine.list_holdings()],
+            )
+            title = "World Events & Historical Futuretests Stress Lab (EVENTS)"
+        elif fn in ("DEBATE", "DESKS"):
+            eq = max(1_000.0, float(self.supervisor._last_account.equity))
+            payload = self.hf_debate.run_debate(symbol="XAUUSD", equity_usd=eq)
+            title = "Wall Street Hedge Fund Debate Desk (DEBATE)"
+        elif fn == "SMC":
+            payload = self.smc_engine.analyze(symbol="BTCUSDT")
+            title = "TradingView Premium SMC — Waves, Liquidity Map & Hologram (SMC)"
+        elif fn == "LENS":
+            payload = {
+                "packet": self.ai_lens.build_packet(symbol="EURUSD"),
+                "scanner": self.ai_lens.scan_universe(),
+                "decisions": self.ai_lens.list_decisions(limit=15),
+            }
+            title = "AI Agent Lens — Closed-Candle Scorer & Paper Ledger (LENS)"
+        elif fn == "MM":
+            payload = self.market_maker.simulate(symbol="BTCUSDT")
+            title = "Jane Street ETC '22 Market Maker & Implied Vol Surface (MM)"
+        elif fn == "FAN":
+            payload = self.mc_replay.forecast_and_replay(symbol="BTCUSDT")
+            title = "1,000-Path Probabilistic Forecast Fan & Pre-Trade Replay (FAN)"
+        elif fn == "SWEEP":
+            payload = self.mc_replay.run_lie_detector_and_sweep(symbol="BTCUSDT")
+            title = "10,000-Path Block-Bootstrap Lie Detector & Fragility Sweep (SWEEP)"
+        elif fn == "FLOW":
+            payload = self.order_flow.get_order_flow(symbol="BTCUSDT")
+            title = "Institutional Order Flow — Heatmap, 3/3 Confluence & Wall Spoofing (FLOW)"
+        elif fn == "TEAR":
+            eq = max(1_000.0, float(self.supervisor._last_account.equity))
+            payload = self.qflib.build_tearsheet(
+                closed_trades=self.supervisor.store.list_closed_trades(limit=500),
+                initial_equity=eq,
+            )
+            title = "QF-Lib Institutional Tearsheet (Monthly Heatmap, Yearly Bars, Q-Q)"
+        elif fn == "FACTORS":
+            payload = self.factor_lab.run_factor_lab(symbol="XAUUSD")
+            title = "Autonomous 6-Category Factor Lab & 5-Factor Market-Neutral (FACTORS)"
+        elif fn == "ZBOT":
+            eq = max(1_000.0, float(self.supervisor._last_account.equity))
+            payload = self.zbot.run_zbot_dashboard(equity_usd=eq)
+            title = "Z-Score Mean-Reversion, Fractional Kelly & Decision Trace (ZBOT)"
+        elif fn == "QMIND":
+            payload = self.quant_mind.query_knowledge()
+            title = "QuantMind Financial Knowledge Graph & Wall St Playbook Vault (QMIND)"
         else:
             payload = {"episodes": self.supervisor.search_memory("", limit=25)}
             title = "Episodic Market Memory"

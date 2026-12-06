@@ -29,7 +29,9 @@ from ..venues.base import VenueAdapter
 from .kenya_nse_scraper import KenyaNSEScraper
 from .models import MarketQuote, MarketSegment
 
-_US_SINGLE_STOCKS = frozenset({"AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META"})
+_US_SINGLE_STOCKS = frozenset(
+    {"AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA", "AVGO", "AMD", "NFLX", "QQQ", "SPY"}
+)
 
 if TYPE_CHECKING:
     from .warehouse import ParquetMarketWarehouse
@@ -56,13 +58,23 @@ _YAHOO_SYMBOL_MAP: dict[str, str] = {
     "XAGUSD": "SI=F",
     "WTI": "CL=F",
     "BRENT": "BZ=F",
+    "NATGAS": "NG=F",
+    "US3M": "^IRX",
+    "US5Y": "^FVX",
     "US10Y": "^TNX",
+    "US30Y": "^TYX",
     "AAPL": "AAPL",
     "MSFT": "MSFT",
     "NVDA": "NVDA",
     "GOOGL": "GOOGL",
     "AMZN": "AMZN",
     "META": "META",
+    "TSLA": "TSLA",
+    "AVGO": "AVGO",
+    "AMD": "AMD",
+    "NFLX": "NFLX",
+    "QQQ": "QQQ",
+    "SPY": "SPY",
 }
 
 _HTTP_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
@@ -143,8 +155,20 @@ _MACRO_INDICES_COMMODITIES_SEED: tuple[tuple[str, str, MarketSegment, str, float
     ("XAGUSD", "Spot Silver (oz)", MarketSegment.COMMODITIES, "Precious Metals", 31.18, 30.82, 3),
     ("WTI", "WTI Crude Oil", MarketSegment.COMMODITIES, "Energy", 69.85, 70.40, 2),
     ("BRENT", "Brent Crude Oil", MarketSegment.COMMODITIES, "Energy", 73.42, 73.95, 2),
-    ("US10Y", "US 10-Year Treasury Yield (%)", MarketSegment.RATES, "Sovereign Rates", 4.24, 4.28, 3),
-    ("US2Y", "US 2-Year Treasury Yield (%)", MarketSegment.RATES, "Sovereign Rates", 4.18, 4.21, 3),
+    ("NATGAS", "Henry Hub Natural Gas", MarketSegment.COMMODITIES, "Energy", 3.12, 3.06, 3),
+    ("US3M", "US 3-Month Treasury Bill (%)", MarketSegment.RATES, "US Treasury", 4.32, 4.34, 3),
+    ("US2Y", "US 2-Year Treasury Yield (%)", MarketSegment.RATES, "US Treasury", 4.18, 4.21, 3),
+    ("US5Y", "US 5-Year Treasury Yield (%)", MarketSegment.RATES, "US Treasury", 4.14, 4.17, 3),
+    ("US10Y", "US 10-Year Treasury Yield (%)", MarketSegment.RATES, "US Treasury", 4.24, 4.28, 3),
+    ("US30Y", "US 30-Year Treasury Yield (%)", MarketSegment.RATES, "US Treasury", 4.46, 4.50, 3),
+    ("CA_POL", "Bank of Canada Policy Rate (%)", MarketSegment.RATES, "Canada GoC", 2.50, 2.50, 2),
+    ("CA2Y", "Canada 2-Year GoC Benchmark (%)", MarketSegment.RATES, "Canada GoC", 3.44, 3.44, 3),
+    ("CA3Y", "Canada 3-Year GoC Benchmark (%)", MarketSegment.RATES, "Canada GoC", 3.52, 3.52, 3),
+    ("CA5Y", "Canada 5-Year GoC Benchmark (%)", MarketSegment.RATES, "Canada GoC", 3.61, 3.61, 3),
+    ("CA7Y", "Canada 7-Year GoC Benchmark (%)", MarketSegment.RATES, "Canada GoC", 3.68, 3.68, 3),
+    ("CA10Y", "Canada 10-Year GoC Benchmark (%)", MarketSegment.RATES, "Canada GoC", 3.84, 3.84, 3),
+    ("CA30Y", "Canada Long-Term GoC Benchmark (%)", MarketSegment.RATES, "Canada GoC", 4.18, 4.18, 3),
+    ("CA_RRB", "Canada Real Return Bond (%)", MarketSegment.RATES, "Canada GoC", 2.03, 2.03, 3),
     ("KE_CBR", "CBK Central Bank Rate (%)", MarketSegment.RATES, "Kenya CBK", 8.75, 8.75, 2),
     ("KE_TB91", "Kenya 91-Day T-Bill Yield (%)", MarketSegment.RATES, "Kenya CBK", 8.75, 8.76, 3),
     ("KE_TB182", "Kenya 182-Day T-Bill Yield (%)", MarketSegment.RATES, "Kenya CBK", 9.18, 9.20, 3),
@@ -155,6 +179,12 @@ _MACRO_INDICES_COMMODITIES_SEED: tuple[tuple[str, str, MarketSegment, str, float
     ("GOOGL", "Alphabet Inc.", MarketSegment.INDICES, "US Mega-Cap Tech", 176.50, 174.90, 2),
     ("AMZN", "Amazon.com Inc.", MarketSegment.INDICES, "US Consumer Tech", 208.30, 205.80, 2),
     ("META", "Meta Platforms Inc.", MarketSegment.INDICES, "US Comm Services", 594.20, 588.40, 2),
+    ("TSLA", "Tesla Inc.", MarketSegment.INDICES, "US Auto / AI", 352.40, 346.10, 2),
+    ("AVGO", "Broadcom Inc.", MarketSegment.INDICES, "US Semiconductors", 174.80, 171.90, 2),
+    ("AMD", "Advanced Micro Devices", MarketSegment.INDICES, "US Semiconductors", 141.20, 139.40, 2),
+    ("NFLX", "Netflix Inc.", MarketSegment.INDICES, "US Comm Services", 885.50, 879.00, 2),
+    ("QQQ", "Invesco QQQ Trust (NASDAQ-100 ETF)", MarketSegment.INDICES, "US Tech ETF", 509.20, 505.80, 2),
+    ("SPY", "SPDR S&P 500 ETF Trust", MarketSegment.INDICES, "US Broad ETF", 603.40, 601.10, 2),
 )
 
 
@@ -325,6 +355,18 @@ class MarketDataHub:
         self._bar_cache: dict[tuple[str, str], tuple[float, list[dict[str, float]]]] = {}
         self._last_refresh_mono: dict[str, float] = {}
         self._last_venue_sync_mono: float = 0.0
+        self._http = httpx.Client(
+            headers=_HTTP_HEADERS,
+            timeout=4.0,
+            follow_redirects=True,
+            limits=httpx.Limits(max_connections=24, max_keepalive_connections=12),
+        )
+        self._canada_macro: dict[str, Any] = {
+            "central_bank": "Bank of Canada (BoC)",
+            "policy_rate_pct": 2.50,
+            "obs_date": "",
+            "source": "boc_baseline",
+        }
         self._crypto_global: dict[str, Any] = {
             "total_market_cap_usd": 3_180_000_000_000.0,
             "total_volume_24h_usd": 112_500_000_000.0,
@@ -430,18 +472,18 @@ class MarketDataHub:
                 change_pct=pct,
                 high_24h=max(px, prev) * 1.006,
                 low_24h=min(px, prev) * 0.994,
-                currency="KES" if sym.startswith("KE_") else "USD",
+                currency="KES" if sym.startswith("KE_") else ("CAD" if sym.startswith("CA") else "USD"),
                 sector=sec,
                 digits=digs,
                 source="baseline",
             )
 
     def sync_from_primary_venue(self, *, force: bool = False) -> None:
-        """Overlay live quotes from connected MT5 / Simulated venue (3s throttle to keep UI snappy)."""
+        """Overlay live quotes from connected MT5 / Simulated venue (1s throttle for real-time speed)."""
         if self.primary_venue is None:
             return
         now_m = time.monotonic()
-        if not force and (now_m - self._last_venue_sync_mono) < 3.0:
+        if not force and (now_m - self._last_venue_sync_mono) < 1.0:
             return
         self._last_venue_sync_mono = now_m
         with self._lock:
@@ -480,15 +522,15 @@ class MarketDataHub:
         now_mono = time.monotonic()
 
         def _fetch_crypto() -> str:
-            if not force and (now_mono - self._last_refresh_mono.get("crypto", 0.0)) < self.cache_ttl_seconds:
+            if not force and (now_mono - self._last_refresh_mono.get("crypto", 0.0)) < min(8.0, self.cache_ttl_seconds):
                 return "cached"
             try:
                 crypto_syms = [q.symbol for q in self._quotes.values() if q.market is MarketSegment.CRYPTO]
                 sym_param = "[" + ",".join(f'"{s}"' for s in crypto_syms) + "]"
-                resp = httpx.get(
+                resp = self._http.get(
                     "https://api.binance.com/api/v3/ticker/24hr",
                     params={"symbols": sym_param},
-                    timeout=3.5,
+                    timeout=3.0,
                 )
                 if resp.status_code == 200:
                     rows = resp.json()
@@ -641,10 +683,16 @@ class MarketDataHub:
             return "baseline"
 
         def _fetch_yahoo_core() -> str:
-            if not force and (now_mono - self._last_refresh_mono.get("yahoo_core", 0.0)) < max(120.0, self.cache_ttl_seconds):
+            if not force and (now_mono - self._last_refresh_mono.get("yahoo_core", 0.0)) < min(25.0, self.cache_ttl_seconds):
                 return "cached"
-            yahoo_targets = ("NAS100", "SPX500", "DXY", "XAUUSD", "WTI", "US10Y", "EURUSD", "GBPUSD", "USDJPY")
-            with ThreadPoolExecutor(max_workers=6) as pool:
+            yahoo_targets = (
+                "NAS100", "SPX500", "US30", "UK100", "DAX40", "DXY",
+                "XAUUSD", "XAGUSD", "WTI", "BRENT", "NATGAS",
+                "US3M", "US5Y", "US10Y", "US30Y",
+                "EURUSD", "GBPUSD", "USDJPY", "USDCAD", "AUDUSD",
+                "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AVGO", "AMD", "QQQ", "SPY",
+            )
+            with ThreadPoolExecutor(max_workers=12) as pool:
                 results = list(pool.map(lambda s: self._fetch_yahoo_bars(s, 60), yahoo_targets))
             refreshed = sum(1 for r in results if r)
             if refreshed > 0:
@@ -653,12 +701,12 @@ class MarketDataHub:
             return "cached"
 
         def _fetch_fred() -> str:
-            if not force and (now_mono - self._last_refresh_mono.get("fred_rates", 0.0)) < max(600.0, self.cache_ttl_seconds):
+            if not force and (now_mono - self._last_refresh_mono.get("fred_rates", 0.0)) < max(180.0, self.cache_ttl_seconds):
                 return "cached"
             fred_ok = 0
-            for sym, series_id in (("US2Y", "DGS2"), ("US10Y", "DGS10")):
+            for sym, series_id in (("US2Y", "DGS2"), ("US5Y", "DGS5"), ("US10Y", "DGS10"), ("US30Y", "DGS30")):
                 try:
-                    fr = httpx.get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}", timeout=3.0)
+                    fr = self._http.get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}", timeout=3.0)
                     if fr.status_code == 200:
                         lines = [ln.strip() for ln in fr.text.splitlines() if ln.strip() and not ln.startswith("DATE")]
                         vals = [float(ln.split(",")[1]) for ln in lines[-10:] if "," in ln and ln.split(",")[1] not in (".", "")]
@@ -681,22 +729,117 @@ class MarketDataHub:
                 return f"fred:{fred_ok}"
             return "cached"
 
-        # Execute all 6 independent provider groups concurrently for 4-5x faster live refresh
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        def _fetch_bank_of_canada() -> str:
+            """Fetch LIVE official Canadian Government benchmark bond yields & BoC policy rate via Valet API."""
+            if not force and (now_mono - self._last_refresh_mono.get("boc_bonds", 0.0)) < max(180.0, self.cache_ttl_seconds):
+                return "cached"
+            boc_map = {
+                "BD.CDN.2YR.DQ.YLD": "CA2Y",
+                "BD.CDN.3YR.DQ.YLD": "CA3Y",
+                "BD.CDN.5YR.DQ.YLD": "CA5Y",
+                "BD.CDN.7YR.DQ.YLD": "CA7Y",
+                "BD.CDN.10YR.DQ.YLD": "CA10Y",
+                "BD.CDN.LONG.DQ.YLD": "CA30Y",
+                "BD.CDN.RRB.DQ.YLD": "CA_RRB",
+            }
+            updated = 0
+            try:
+                rb = self._http.get(
+                    "https://www.bankofcanada.ca/valet/observations/group/bond_yields_benchmark/json?recent=5",
+                    timeout=4.5,
+                )
+                if rb.status_code == 200:
+                    obs = rb.json().get("observations") or []
+                    if obs:
+                        now_iso = utc_now_iso()
+                        latest_d = str(obs[-1].get("d", ""))
+                        with self._lock:
+                            for s_key, q_sym in boc_map.items():
+                                series_vals = [
+                                    float(o[s_key]["v"])
+                                    for o in obs
+                                    if s_key in o and isinstance(o[s_key], dict) and o[s_key].get("v") not in (None, "")
+                                ]
+                                if series_vals and q_sym in self._quotes:
+                                    q = self._quotes[q_sym]
+                                    q.price = series_vals[-1]
+                                    if len(series_vals) >= 2:
+                                        q.prev_close = series_vals[-2]
+                                    q.change = q.price - q.prev_close
+                                    q.change_pct = (q.change / q.prev_close) * 100.0 if q.prev_close else 0.0
+                                    q.source = "bank_of_canada_valet"
+                                    q.updated_at = now_iso
+                                    updated += 1
+                            self._canada_macro["obs_date"] = latest_d
+                            self._canada_macro["source"] = "bank_of_canada_valet"
+            except Exception:
+                pass
+            try:
+                rp = self._http.get(
+                    "https://www.bankofcanada.ca/valet/observations/V39079/json?recent=3",
+                    timeout=4.0,
+                )
+                if rp.status_code == 200:
+                    obs_p = rp.json().get("observations") or []
+                    p_vals = [
+                        float(o["V39079"]["v"])
+                        for o in obs_p
+                        if "V39079" in o and isinstance(o["V39079"], dict) and o["V39079"].get("v") not in (None, "")
+                    ]
+                    if p_vals and "CA_POL" in self._quotes:
+                        with self._lock:
+                            q = self._quotes["CA_POL"]
+                            q.price = p_vals[-1]
+                            if len(p_vals) >= 2:
+                                q.prev_close = p_vals[-2]
+                            q.change = q.price - q.prev_close
+                            q.change_pct = (q.change / q.prev_close) * 100.0 if q.prev_close else 0.0
+                            q.source = "bank_of_canada_valet"
+                            q.updated_at = utc_now_iso()
+                            self._canada_macro["policy_rate_pct"] = p_vals[-1]
+                            updated += 1
+            except Exception:
+                pass
+            if updated > 0:
+                self._last_refresh_mono["boc_bonds"] = now_mono
+                return f"bank_of_canada_valet:{updated}"
+            return "cached"
+
+        # Execute all 7 independent provider groups concurrently for ultra-fast live refresh
+        with ThreadPoolExecutor(max_workers=7) as pool:
             f_crypto = pool.submit(_fetch_crypto)
             f_cg = pool.submit(_fetch_coingecko)
             f_fx = pool.submit(_fetch_forex_kes)
             f_nse = pool.submit(_fetch_nse_kenya)
             f_yh = pool.submit(_fetch_yahoo_core)
             f_fred = pool.submit(_fetch_fred)
+            f_boc = pool.submit(_fetch_bank_of_canada)
             status["crypto"] = f_crypto.result()
             status["crypto_global"] = f_cg.result()
             status["forex_kes"] = f_fx.result()
             status["nse"] = f_nse.result()
             status["indices_fx"] = f_yh.result()
             status["fred_rates"] = f_fred.result()
+            status["boc_canada_bonds"] = f_boc.result()
 
         return status
+
+    def get_live_tick_snapshot(self) -> dict[str, dict[str, Any]]:
+        """Lightweight quote snapshot for sub-second SSE live price ticks in the terminal UI."""
+        self.sync_from_primary_venue()
+        with self._lock:
+            return {
+                sym: {
+                    "price": round(q.price, q.digits),
+                    "change": round(q.change, q.digits),
+                    "change_pct": round(q.change_pct, 2),
+                    "digits": q.digits,
+                    "currency": q.currency,
+                    "source": q.source,
+                    "updated_at": q.updated_at,
+                }
+                for sym, q in self._quotes.items()
+            }
 
     def _fetch_binance_bars(
         self, sym: str, count: int, *, timeframe: str = "H1"
@@ -705,10 +848,10 @@ class MarketDataHub:
         tf = timeframe.upper().strip()
         b_int = interval_map.get(tf, "1h")
         try:
-            resp = httpx.get(
+            resp = self._http.get(
                 "https://api.binance.com/api/v3/klines",
                 params={"symbol": sym, "interval": b_int, "limit": max(20, min(count, 200))},
-                timeout=4.0,
+                timeout=3.5,
             )
             if resp.status_code != 200:
                 return []
@@ -753,11 +896,10 @@ class MarketDataHub:
             "W1": ("2y", "1wk"),
         }.get(tf, ("5d", "1h"))
         try:
-            resp = httpx.get(
+            resp = self._http.get(
                 f"https://query1.finance.yahoo.com/v8/finance/chart/{y_sym}",
                 params={"range": y_params[0], "interval": y_params[1]},
-                headers=_HTTP_HEADERS,
-                timeout=4.0,
+                timeout=3.5,
             )
             if resp.status_code != 200:
                 return []
@@ -816,7 +958,16 @@ class MarketDataHub:
                     q = self._quotes.get(sym)
                     if q is not None and not q.source.startswith("venue:"):
                         px = float(meta.get("regularMarketPrice") or bars[-1]["close"])
-                        prev = float(meta.get("chartPreviousClose") or meta.get("previousClose") or q.prev_close)
+                        # Prefer true 1-day previous close; chartPreviousClose on multi-week charts is 1mo+ stale!
+                        prev_raw = meta.get("regularMarketPreviousClose") or meta.get("previousClose")
+                        if prev_raw and float(prev_raw) > 0:
+                            prev = float(prev_raw)
+                        elif len(bars) >= 2:
+                            # Estimate 1-session prior close from fetched bars (last D1 bar or ~1 trading day back on H1)
+                            back_idx = -2 if tf in ("D1", "W1") else max(-len(bars), -min(len(bars), 8))
+                            prev = float(bars[back_idx]["close"])
+                        else:
+                            prev = q.prev_close
                         if px > 0:
                             q.price = px
                             if prev > 0:
@@ -968,16 +1119,18 @@ class MarketDataHub:
             ("INDICES", "Global Equity Indices", MarketSegment.INDICES),
             ("COMMODITIES", "Metals & Energy", MarketSegment.COMMODITIES),
             ("CRYPTO", "Digital Assets (24/7)", MarketSegment.CRYPTO),
+            ("US_EQUITIES", "NASDAQ-100 & US Mega-Cap Equities", MarketSegment.INDICES),
             ("NSE_KENYA", "NSE Kenya Blue Chips", MarketSegment.NSE_KENYA),
-            ("RATES", "Sovereign Yields & CBK", MarketSegment.RATES),
+            ("RATES", "Sovereign Yields (US / Canada GoC / CBK)", MarketSegment.RATES),
         )
         all_tiles: list[dict[str, Any]] = []
         for gid, label, seg in group_specs:
             qs = self.list_quotes(market=seg)
             if seg is MarketSegment.NSE_KENYA:
                 qs = [q for q in qs if q.sector != "Index"][:16]
+            elif gid == "US_EQUITIES":
+                qs = [q for q in qs if q.symbol in _US_SINGLE_STOCKS]
             elif seg is MarketSegment.INDICES:
-                # De-emphasize individual US single stocks in primary heatgrids; keep macro indices only
                 qs = [q for q in qs if q.symbol not in _US_SINGLE_STOCKS]
             tiles = [
                 {
@@ -1047,6 +1200,10 @@ class MarketDataHub:
             q for q in self.list_quotes(market=MarketSegment.INDICES)
             if q.symbol not in _US_SINGLE_STOCKS
         ]
+        us_equities = [
+            q for q in self.list_quotes(market=MarketSegment.INDICES)
+            if q.symbol in _US_SINGLE_STOCKS
+        ]
         commodities = self.list_quotes(market=MarketSegment.COMMODITIES)
         rates = self.list_quotes(market=MarketSegment.RATES)
 
@@ -1098,8 +1255,10 @@ class MarketDataHub:
                 "sectors": sorted({q.sector for q in nse_stocks if q.sector}),
             },
             "global_indices": [q.to_dict() for q in indices],
+            "us_equities": [q.to_dict() for q in sorted(us_equities, key=lambda x: abs(x.change_pct), reverse=True)],
             "commodities": [q.to_dict() for q in commodities],
             "rates": [q.to_dict() for q in rates],
+            "canada_macro": dict(self._canada_macro),
             "usdkes": round(self.usdkes_rate(), 2),
             "updated_at": utc_now_iso(),
         }

@@ -25,70 +25,14 @@ from .market_hub import MarketDataHub
 from .models import MarketSegment, PortfolioHolding
 
 
+_LEGACY_DEMO_HOLDING_IDS: frozenset[str] = frozenset(
+    {"hld_nse_scom", "hld_nse_eqty", "hld_nse_kcb", "hld_ke_tbill", "hld_btc_spot"}
+)
+
+
 def default_personal_holdings() -> list[PortfolioHolding]:
-    """Starter personal multi-asset portfolio template (editable/removable via PORT API)."""
-    return [
-        PortfolioHolding(
-            holding_id="hld_nse_scom",
-            symbol="SCOM",
-            name="Safaricom PLC",
-            market=MarketSegment.NSE_KENYA,
-            sector="Telecommunication",
-            quantity=10_000.0,
-            avg_cost=16.50,
-            currency="KES",
-            annual_yield_pct=6.72,
-            notes="Core NSE Kenya telecom & M-Pesa holding",
-        ),
-        PortfolioHolding(
-            holding_id="hld_nse_eqty",
-            symbol="EQTY",
-            name="Equity Group Holdings PLC",
-            market=MarketSegment.NSE_KENYA,
-            sector="Banking",
-            quantity=3_000.0,
-            avg_cost=44.00,
-            currency="KES",
-            annual_yield_pct=8.47,
-            notes="NSE Tier-1 regional bank dividend holding",
-        ),
-        PortfolioHolding(
-            holding_id="hld_nse_kcb",
-            symbol="KCB",
-            name="KCB Group PLC",
-            market=MarketSegment.NSE_KENYA,
-            sector="Banking",
-            quantity=2_500.0,
-            avg_cost=38.50,
-            currency="KES",
-            annual_yield_pct=7.23,
-            notes="NSE Tier-1 banking exposure",
-        ),
-        PortfolioHolding(
-            holding_id="hld_ke_tbill",
-            symbol="KE_TB91",
-            name="Kenya 91-Day Treasury Bill",
-            market=MarketSegment.RATES,
-            sector="Kenya Sovereign Fixed Income",
-            quantity=500_000.0,
-            avg_cost=1.0,
-            currency="KES",
-            annual_yield_pct=8.75,
-            notes="CBK DhowCSD sovereign yield reserve",
-        ),
-        PortfolioHolding(
-            holding_id="hld_btc_spot",
-            symbol="BTCUSDT",
-            name="Bitcoin Spot Reserve",
-            market=MarketSegment.CRYPTO,
-            sector="Digital Assets",
-            quantity=0.15,
-            avg_cost=82_000.0,
-            currency="USD",
-            annual_yield_pct=0.0,
-            notes="Long-term spot Bitcoin allocation",
-        ),
-    ]
+    """Start with zero fake/demo holdings — portfolio reflects live MT5 + user-added real holdings only."""
+    return []
 
 
 def _pearson(xs: Sequence[float], ys: Sequence[float]) -> float:
@@ -149,9 +93,14 @@ class PortfolioAnalyticsEngine:
         if not isinstance(raw, list):
             return
         with self._lock:
-            loaded = [PortfolioHolding.from_dict(x) for x in raw if isinstance(x, dict) and "symbol" in x]
-            if loaded:
-                self._holdings = {h.holding_id: h for h in loaded}
+            loaded = [
+                PortfolioHolding.from_dict(x)
+                for x in raw
+                if isinstance(x, dict)
+                and "symbol" in x
+                and str(x.get("holding_id", "")) not in _LEGACY_DEMO_HOLDING_IDS
+            ]
+            self._holdings = {h.holding_id: h for h in loaded}
 
     def compute_correlation_matrix(
         self,
@@ -322,6 +271,7 @@ class PortfolioAnalyticsEngine:
             {
                 "scenario": "USD Surge (+5%) & KES Depreciation (-6%)",
                 "impact_usd": round(-nse_val * 0.06 - rates_val * 0.06 - open_notional * 0.012, 2),
+                "impact_kes": round((-nse_val * 0.06 - rates_val * 0.06 - open_notional * 0.012) * usdkes, 2),
                 "impact_pct": round(
                     ((-nse_val * 0.06 - rates_val * 0.06 - open_notional * 0.012) / safe_nav) * 100.0,
                     2,
@@ -330,17 +280,22 @@ class PortfolioAnalyticsEngine:
             {
                 "scenario": "Crypto Winter Flash Crash (-30%)",
                 "impact_usd": round(-crypto_val * 0.30, 2),
+                "impact_kes": round(-crypto_val * 0.30 * usdkes, 2),
                 "impact_pct": round((-crypto_val * 0.30 / safe_nav) * 100.0, 2),
             },
             {
                 "scenario": "NSE Kenya Equity Pullback (-15%)",
                 "impact_usd": round(-nse_val * 0.15, 2),
+                "impact_kes": round(-nse_val * 0.15 * usdkes, 2),
                 "impact_pct": round((-nse_val * 0.15 / safe_nav) * 100.0, 2),
             },
             {
                 "scenario": "Global Risk-Off Shock (Equities -10%, Crypto -20%, Bots Hit Daily Cap)",
                 "impact_usd": round(
                     -nse_val * 0.10 - crypto_val * 0.20 - bot_equity_usd * 0.025, 2
+                ),
+                "impact_kes": round(
+                    (-nse_val * 0.10 - crypto_val * 0.20 - bot_equity_usd * 0.025) * usdkes, 2
                 ),
                 "impact_pct": round(
                     ((-nse_val * 0.10 - crypto_val * 0.20 - bot_equity_usd * 0.025) / safe_nav) * 100.0,
@@ -351,14 +306,22 @@ class PortfolioAnalyticsEngine:
 
         # 5. Deterministic Portfolio Commentary (Bloomberg PORT AI Commentary equivalent)
         top_mkt = market_allocation[0] if market_allocation else {"market": "CASH", "weight_pct": 100.0}
-        commentary = (
-            f"Unified Net Worth stands at ${total_nav_usd:,.2f} (KES {total_nav_kes:,.0f} @ {usdkes:.2f}). "
-            f"Largest allocation is {top_mkt['market']} ({top_mkt['weight_pct']}%), with "
-            f"${personal_value_usd:,.2f} in personal multi-asset holdings (NSE Kenya, CBK T-Bills & Spot Crypto) "
-            f"generating an estimated ${projected_annual_income_usd:,.2f}/yr "
-            f"(KES {projected_annual_income_usd * usdkes:,.0f}/yr) in passive dividend & Treasury yield. "
-            f"1-Day 95% Parametric VaR is ${var_95_usd:,.2f} ({(var_95_usd / safe_nav) * 100:.2f}% of NAV)."
-        )
+        if holdings:
+            commentary = (
+                f"Unified Net Worth stands at ${total_nav_usd:,.2f} (KES {total_nav_kes:,.0f} @ {usdkes:.2f}). "
+                f"Largest allocation is {top_mkt['market']} ({top_mkt['weight_pct']}%), with "
+                f"${personal_value_usd:,.2f} across {len(holdings)} live personal holding(s) "
+                f"generating an estimated ${projected_annual_income_usd:,.2f}/yr "
+                f"(KES {projected_annual_income_usd * usdkes:,.0f}/yr) in passive dividend & bond yield. "
+                f"1-Day 95% Parametric VaR is ${var_95_usd:,.2f} ({(var_95_usd / safe_nav) * 100:.2f}% of NAV)."
+            )
+        else:
+            commentary = (
+                f"Live MT5 Autonomous Trading Desk Equity stands at ${bot_equity_usd:,.2f} "
+                f"(KES {total_nav_kes:,.0f} @ {usdkes:.2f}). No personal holdings added yet — "
+                f"use + Add Holding to track real equities, bonds, or spot crypto alongside your live MT5 account. "
+                f"1-Day 95% Parametric VaR is ${var_95_usd:,.2f} ({(var_95_usd / safe_nav) * 100:.2f}% of NAV)."
+            )
 
         return {
             "summary": {

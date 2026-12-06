@@ -29,6 +29,12 @@
     commodities: { type: "commodities", title: "Commodities & Chokepoints", code: "CHOKE", defaultSpan: 6, defaultTall: 0, linkable: false },
     directory: { type: "directory", title: "Function Directory & Watchlists", code: "DOCS", defaultSpan: 6, defaultTall: 0, linkable: false },
     bots: { type: "bots", title: "Live Bots & FX Crosses", code: "BOTS", defaultSpan: 6, defaultTall: 0, linkable: false },
+    altd: { type: "altd", title: "Alternative Data (ALTD)", code: "ALTD", defaultSpan: 6, defaultTall: 0, linkable: true },
+    imap_tree: { type: "imap_tree", title: "Weighted IMAP Treemap", code: "IMAP", defaultSpan: 6, defaultTall: 0, linkable: false },
+    myq: { type: "myq", title: "FX Swaps Ladder (MYQ)", code: "MYQ", defaultSpan: 6, defaultTall: 0, linkable: false },
+    debate: { type: "debate", title: "Hedge Fund Debate Desk", code: "DEBATE", defaultSpan: 6, defaultTall: 0, linkable: true },
+    flow: { type: "flow", title: "Order Flow & 3/3 Confluence", code: "FLOW", defaultSpan: 6, defaultTall: 0, linkable: true },
+    fan_sim: { type: "fan_sim", title: "1k-Path Forecast & Replay", code: "FAN", defaultSpan: 6, defaultTall: 0, linkable: true },
   };
 
   const PRESETS = {
@@ -62,6 +68,14 @@
       { id: "w_mov", type: "movers", span: 6, tall: 0, link: "none" },
       { id: "w_ply", type: "poly", span: 6, tall: 0, link: "none" },
       { id: "w_nws", type: "news", span: 12, tall: 0, link: "amber" },
+    ],
+    wallst: [
+      { id: "w_altd", type: "altd", span: 6, tall: 0, link: "amber" },
+      { id: "w_deb", type: "debate", span: 6, tall: 0, link: "cyan" },
+      { id: "w_flw", type: "flow", span: 6, tall: 0, link: "cyan" },
+      { id: "w_fan", type: "fan_sim", span: 6, tall: 0, link: "cyan" },
+      { id: "w_myq", type: "myq", span: 6, tall: 0, link: "none" },
+      { id: "w_trm", type: "imap_tree", span: 6, tall: 0, link: "none" },
     ],
   };
 
@@ -412,6 +426,12 @@
       else if (w.type === "commodities") await renderCommoditiesWidget(body, force);
       else if (w.type === "directory") await renderDirectoryWidget(body, force);
       else if (w.type === "bots") await renderBotsWidget(body, force);
+      else if (w.type === "altd") await renderAltdWidget(w, body);
+      else if (w.type === "imap_tree") await renderImapTreeWidget(body);
+      else if (w.type === "myq") await renderMyqWidget(body);
+      else if (w.type === "debate") await renderDebateWidget(w, body);
+      else if (w.type === "flow") await renderFlowWidget(w, body);
+      else if (w.type === "fan_sim") await renderFanWidget(w, body);
     } catch (err) {
       body.innerHTML = `<div class="neg mono" style="font-size:11px;padding:8px">Widget error: ${esc(err.message || err)}</div>`;
     }
@@ -693,75 +713,21 @@
       data = await apiGet(`/api/terminal/chart/${encodeURIComponent(sym)}?timeframe=${tf}&count=${cnt}`);
       wbState.cache.chart[cacheKey] = data;
     }
-    const bars = data.bars || [];
+    const fullBars = data.bars || [];
     const q = data.quote || {};
-    if (bars.length < 2) {
+    if (fullBars.length < 2) {
       container.innerHTML = `<div class="muted mono" style="font-size:11px;padding:12px">No chart bars for ${esc(sym)}</div>`;
       return;
     }
-
-    const W = 560, H = 200, padL = 8, padR = 54, padT = 12, padB = 34;
-    const plotW = W - padL - padR, plotH = H - padT - padB;
-    const highs = bars.map((b) => Number(b.high));
-    const lows = bars.map((b) => Number(b.low));
-    const maxP = Math.max(...highs), minP = Math.min(...lows);
-    const span = Math.max(maxP - minP, 1e-6);
-    const xOf = (i) => padL + (i / Math.max(1, bars.length - 1)) * plotW;
-    const yOf = (p) => padT + ((maxP - p) / span) * plotH;
     const digs = q.digits != null ? q.digits : 2;
     const mode = wbState.widgetState.chartMode || "candle";
-
-    let svgBody = "";
-    // Horizontal gridlines
-    for (let g = 0; g <= 4; g++) {
-      const py = padT + (g / 4) * plotH;
-      const pv = maxP - (g / 4) * span;
-      svgBody += `<line x1="${padL}" y1="${py}" x2="${W - padR}" y2="${py}" stroke="rgba(255,255,255,0.06)" />`;
-      svgBody += `<text x="${W - padR + 4}" y="${py + 3}" fill="#8b949e" font-size="9" font-family="monospace">${pv.toFixed(digs)}</text>`;
-    }
-
-    if (mode === "area") {
-      const pts = bars.map((b, i) => `${xOf(i).toFixed(1)},${yOf(Number(b.close)).toFixed(1)}`).join(" ");
-      const firstC = Number(bars[0].close), lastC = Number(bars[bars.length - 1].close);
-      const col = lastC >= firstC ? "#00d26a" : "#ff3b30";
-      svgBody += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="1.8" />`;
-      svgBody += `<polygon points="${padL},${padT + plotH} ${pts} ${xOf(bars.length - 1).toFixed(1)},${padT + plotH}" fill="${col}" fill-opacity="0.12" />`;
-    } else {
-      const cw = Math.max(2, Math.min(8, plotW / bars.length - 1.2));
-      bars.forEach((b, i) => {
-        const cx = xOf(i);
-        const o = Number(b.open), h = Number(b.high), l = Number(b.low), c = Number(b.close);
-        const col = c >= o ? "#00d26a" : "#ff3b30";
-        svgBody += `<line x1="${cx.toFixed(1)}" y1="${yOf(h).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yOf(l).toFixed(1)}" stroke="${col}" stroke-width="1" />`;
-        const top = Math.min(yOf(o), yOf(c));
-        const bh = Math.max(1.2, Math.abs(yOf(c) - yOf(o)));
-        svgBody += `<rect x="${(cx - cw / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${cw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${col}" />`;
-      });
-    }
-
-    // Volume strip at bottom
-    const vols = bars.map((b) => Number(b.volume || 0));
-    const maxV = Math.max(...vols, 1);
-    const vBase = H - 6;
-    const vH = 22;
-    const vw = Math.max(1.5, plotW / bars.length - 1);
-    bars.forEach((b, i) => {
-      const vh = (Number(b.volume || 0) / maxV) * vH;
-      const col = Number(b.close) >= Number(b.open) ? "rgba(0,210,106,0.35)" : "rgba(255,59,48,0.35)";
-      svgBody += `<rect x="${(xOf(i) - vw / 2).toFixed(1)}" y="${(vBase - vh).toFixed(1)}" width="${vw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${col}" />`;
-    });
-
-    const last = bars[bars.length - 1];
-    const first = bars[0];
-    const rngPct = ((Number(last.close) - Number(first.close)) / Math.max(Number(first.close), 1e-9)) * 100;
+    const W = 540, H = 210, padL = 10, padR = 56, padT = 12, padB = 26;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const dataKey = `wb:${sym}:${rangeKey}:${fullBars.length}`;
 
     container.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:6px">
-        <div class="mono" style="font-size:11px">
-          <strong style="color:var(--amber)">${esc(sym)}</strong>
-          <span style="margin-left:6px">${fmtNum(last.close, digs)}</span>
-          <span class="${clsPnl(rngPct)}" style="margin-left:6px">${fmtPct(rngPct)} (${esc(rangeKey)})</span>
-        </div>
+        <div class="mono wb-chart-hud" style="font-size:11px"></div>
         <div style="display:flex;gap:4px">
           <div class="seg-group">
             ${["1D", "1W", "1M", "3M", "6M", "1Y"].map((rk) => `<button type="button" class="seg-btn ${rangeKey === rk ? "active" : ""}" data-crng="${rk}">${rk}</button>`).join("")}
@@ -772,8 +738,98 @@
           </div>
         </div>
       </div>
-      <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:205px;display:block;background:var(--bg);border:1px solid var(--border);border-radius:4px">${svgBody}</svg>
+      <svg class="wb-interactive-svg" viewBox="0 0 ${W} ${H}" style="width:100%;height:205px;display:block;background:var(--bg);border:1px solid var(--border);border-radius:4px"></svg>
     `;
+
+    const svgEl = container.querySelector(".wb-interactive-svg");
+    const hudEl = container.querySelector(".wb-chart-hud");
+
+    const drawSlice = () => {
+      if (!svgEl || fullBars.length < 2) return;
+      const FX = window.JervisChartFX;
+      const vp = FX && fullBars.length >= 16 ? FX.getViewport(svgEl, dataKey, fullBars.length) : { start: 0, end: fullBars.length };
+      const bars = fullBars.slice(vp.start, vp.end);
+      const highs = bars.map((b) => Number(b.high));
+      const lows = bars.map((b) => Number(b.low));
+      const maxP = Math.max(...highs), minP = Math.min(...lows);
+      const span = Math.max(maxP - minP, 1e-6);
+      const xOf = (i) => padL + (i / Math.max(1, bars.length - 1)) * plotW;
+      const yOf = (p) => padT + ((maxP - p) / span) * plotH;
+
+      let svgBody = "";
+      for (let g = 0; g <= 4; g++) {
+        const py = padT + (g / 4) * plotH;
+        const pv = maxP - (g / 4) * span;
+        svgBody += `<line x1="${padL}" y1="${py}" x2="${W - padR}" y2="${py}" stroke="rgba(255,255,255,0.06)" />`;
+        svgBody += `<text x="${W - padR + 4}" y="${py + 3}" fill="#8b949e" font-size="9" font-family="monospace">${pv.toFixed(digs)}</text>`;
+      }
+      if (mode === "area") {
+        const pts = bars.map((b, i) => `${xOf(i).toFixed(1)},${yOf(Number(b.close)).toFixed(1)}`).join(" ");
+        const firstC = Number(bars[0].close), lastC = Number(bars[bars.length - 1].close);
+        const col = lastC >= firstC ? "#00d26a" : "#ff3b30";
+        svgBody += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="1.8" />`;
+        svgBody += `<polygon points="${padL},${padT + plotH} ${pts} ${xOf(bars.length - 1).toFixed(1)},${padT + plotH}" fill="${col}" fill-opacity="0.12" />`;
+      } else {
+        const cw = Math.max(2, Math.min(8, plotW / bars.length - 1.2));
+        bars.forEach((b, i) => {
+          const cx = xOf(i);
+          const o = Number(b.open), h = Number(b.high), l = Number(b.low), c = Number(b.close);
+          const col = c >= o ? "#00d26a" : "#ff3b30";
+          svgBody += `<line x1="${cx.toFixed(1)}" y1="${yOf(h).toFixed(1)}" x2="${cx.toFixed(1)}" y2="${yOf(l).toFixed(1)}" stroke="${col}" stroke-width="1" />`;
+          const top = Math.min(yOf(o), yOf(c));
+          const bh = Math.max(1.2, Math.abs(yOf(c) - yOf(o)));
+          svgBody += `<rect x="${(cx - cw / 2).toFixed(1)}" y="${top.toFixed(1)}" width="${cw.toFixed(1)}" height="${bh.toFixed(1)}" fill="${col}" />`;
+        });
+      }
+      const vols = bars.map((b) => Number(b.volume || 0));
+      const maxV = Math.max(...vols, 1);
+      const vBase = H - 6, vH = 20;
+      const vw = Math.max(1.5, plotW / bars.length - 1);
+      bars.forEach((b, i) => {
+        const vh = (Number(b.volume || 0) / maxV) * vH;
+        const col = Number(b.close) >= Number(b.open) ? "rgba(0,210,106,0.35)" : "rgba(255,59,48,0.35)";
+        svgBody += `<rect x="${(xOf(i) - vw / 2).toFixed(1)}" y="${(vBase - vh).toFixed(1)}" width="${vw.toFixed(1)}" height="${vh.toFixed(1)}" fill="${col}" />`;
+      });
+      svgEl.innerHTML = svgBody;
+
+      const last = bars[bars.length - 1], first = bars[0];
+      const rngPct = ((Number(last.close) - Number(first.close)) / Math.max(Number(first.close), 1e-9)) * 100;
+      const setHud = (b) => {
+        if (!hudEl || !b) return;
+        hudEl.innerHTML = `<strong style="color:var(--amber)">${esc(sym)}</strong> <span style="margin-left:4px">${fmtNum(b.close, digs)}</span> <span class="${clsPnl(rngPct)}" style="margin-left:4px">${fmtPct(rngPct)} (${esc(rangeKey)})</span>`;
+      };
+      setHud(last);
+
+      if (FX) {
+        FX.attachInteractiveViewport(svgEl, {
+          dataKey,
+          totalLen: fullBars.length,
+          sliceStart: vp.start,
+          sliceLen: bars.length,
+          width: W,
+          height: H,
+          pad: { l: padL, r: padR, t: padT, b: padB },
+          minVal: minP,
+          maxVal: maxP,
+          formatY: (v) => Number(v).toFixed(digs),
+          getXLabel: (idx) => (bars[idx] ? FX.fmtTs(bars[idx].ts) || `#${vp.start + idx + 1}` : ""),
+          getTooltipHtml: (idx) => {
+            const b = bars[idx];
+            if (!b) return "";
+            const chg = Number(b.open) > 0 ? ((Number(b.close) - Number(b.open)) / Number(b.open)) * 100 : 0;
+            return `<div class="jtv-tt-head"><span>${esc(sym)}</span><span>${esc(FX.fmtTs(b.ts) || `#${vp.start + idx + 1}`)}</span></div>
+              <div class="jtv-tt-row"><span>O → C</span><strong class="${chg >= 0 ? "pos" : "neg"}">${Number(b.open).toFixed(digs)} → ${Number(b.close).toFixed(digs)} (${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%)</strong></div>
+              <div class="jtv-tt-row"><span>H / L</span><strong>${Number(b.high).toFixed(digs)} / ${Number(b.low).toFixed(digs)}</strong></div>
+              <div class="jtv-tt-row"><span>Vol</span><strong>${Math.round(Number(b.volume || 0)).toLocaleString()}</strong></div>`;
+          },
+          onHover: (idx) => setHud(bars[idx]),
+          onLeave: () => setHud(last),
+          onViewportChange: () => drawSlice(),
+        });
+      }
+    };
+
+    drawSlice();
 
     container.querySelectorAll("[data-crng]").forEach((b) => {
       b.addEventListener("click", () => {
@@ -1519,6 +1575,87 @@
         </tbody>
       </table>
     `;
+  }
+
+  // ==================== 15-20. TERMINAL v3 WALL STREET DESK WIDGETS ====================
+  function openFullDesk(cmd) {
+    if (window.JervisDesksPro?.routeGoCommand) window.JervisDesksPro.routeGoCommand(cmd);
+  }
+
+  async function renderAltdWidget(w, body) {
+    const sym = symbolForWidget(w);
+    const data = await apiGet(`/api/terminal/v3/altd?symbol=${encodeURIComponent(sym)}`);
+    body.innerHTML = `
+      <div class="item-head" style="margin-bottom:6px"><strong style="font-size:11px">${esc(data.title)}</strong><button type="button" class="btn-secondary wb-open-desk" data-dcmd="ALTD">Open ALTD</button></div>
+      <table class="data-table compact-tbl mono">
+        <thead><tr><th>Peer</th><th class="num">Foot YoY</th><th class="num">Web YoY</th><th class="num">Spread</th><th>Signal</th></tr></thead>
+        <tbody>${(data.divergence_table || []).map((r) => `<tr><td><strong>${esc(r.symbol)}</strong></td><td class="num ${clsPnl(r.foot_yoy)}">${r.foot_yoy}%</td><td class="num ${clsPnl(r.web_yoy)}">${r.web_yoy}%</td><td class="num ${clsPnl(r.web_minus_foot)}">${r.web_minus_foot}pp</td><td>${esc(r.signal)}</td></tr>`).join("")}</tbody>
+      </table>`;
+    body.querySelector(".wb-open-desk")?.addEventListener("click", () => openFullDesk(`${sym} ALTD`));
+  }
+
+  async function renderImapTreeWidget(body) {
+    const data = await apiGet("/api/terminal/v3/imap-treemap?universe=ALL");
+    body.innerHTML = `
+      <div class="item-head" style="margin-bottom:6px"><span class="mono muted">${data.tile_count} weighted tiles</span><button type="button" class="btn-secondary wb-open-desk" data-dcmd="ALTD">Full Treemap</button></div>
+      <table class="data-table compact-tbl mono">
+        <thead><tr><th>Sector</th><th class="num">Assets</th><th class="num">Wtd Chg %</th></tr></thead>
+        <tbody>${(data.sectors || []).map((s) => `<tr><td><strong>${esc(s.sector)}</strong></td><td class="num">${s.count}</td><td class="num ${clsPnl(s.avg_change_pct)}">${fmtPct(s.avg_change_pct)}</td></tr>`).join("")}</tbody>
+      </table>`;
+    body.querySelector(".wb-open-desk")?.addEventListener("click", () => openFullDesk("ALTD"));
+  }
+
+  async function renderMyqWidget(body) {
+    const data = await apiGet("/api/terminal/v3/myq?pair=USDKES");
+    body.innerHTML = `
+      <div class="item-head" style="margin-bottom:6px"><span class="mono"><strong>${esc(data.pair)}</strong> Spot ${data.spot} (${data.rate_diff_bps >= 0 ? "+" : ""}${data.rate_diff_bps} bps)</span><button type="button" class="btn-secondary wb-open-desk" data-dcmd="MYQ">Open MYQ</button></div>
+      <table class="data-table compact-tbl mono">
+        <thead><tr><th>Tenor</th><th class="num">Bid Pts</th><th class="num">Ask Pts</th><th class="num">Outright</th></tr></thead>
+        <tbody>${(data.standard_swaps || []).slice(0, 7).map((s) => `<tr><td><strong>${esc(s.tenor)}</strong></td><td class="num pos">${s.bid_pts}</td><td class="num neg">${s.ask_pts}</td><td class="num">${s.outright_bid}/${s.outright_ask}</td></tr>`).join("")}</tbody>
+      </table>`;
+    body.querySelector(".wb-open-desk")?.addEventListener("click", () => openFullDesk("USDKES MYQ"));
+  }
+
+  async function renderDebateWidget(w, body) {
+    const sym = symbolForWidget(w) || "XAUUSD";
+    const resp = await fetch("/api/terminal/v3/debate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol: sym }) });
+    const d = await resp.json();
+    body.innerHTML = `
+      <div class="item-head" style="margin-bottom:6px"><span class="pill ${d.verdict === "GO" ? "green" : d.verdict === "NO-GO" ? "red" : "amber"}">${esc(d.verdict)}</span> <strong class="mono">${esc(d.symbol)} ${esc(d.side)} (${d.conviction_score}/100)</strong><button type="button" class="btn-secondary wb-open-desk">Full Debate</button></div>
+      <div class="wb-kpi-grid">
+        <div class="wb-kpi"><div class="wb-kpi-lbl">Entry / Stop</div><div class="wb-kpi-val mono">${d.trade_plan?.entry} / ${d.trade_plan?.stop}</div></div>
+        <div class="wb-kpi"><div class="wb-kpi-lbl">TP1 / TP2</div><div class="wb-kpi-val mono pos">${d.trade_plan?.tp1_1_5r} / ${d.trade_plan?.tp2_3_0r}</div></div>
+        <div class="wb-kpi"><div class="wb-kpi-lbl">TimesFM Scalar</div><div class="wb-kpi-val mono">${d.vol_sizing?.vol_scalar}x ($${d.vol_sizing?.recommended_notional_usd})</div></div>
+      </div>`;
+    body.querySelector(".wb-open-desk")?.addEventListener("click", () => openFullDesk(`${sym} DEBATE`));
+  }
+
+  async function renderFlowWidget(w, body) {
+    const sym = symbolForWidget(w) || "BTCUSDT";
+    const d = await apiGet(`/api/terminal/v3/order-flow/${encodeURIComponent(sym)}`);
+    body.innerHTML = `
+      <div class="item-head" style="margin-bottom:6px"><span class="mono"><strong>${esc(d.symbol)}</strong> Imb <b class="${clsPnl(d.book_imbalance_pct)}">${d.book_imbalance_pct >= 0 ? "+" : ""}${d.book_imbalance_pct}%</b></span><button type="button" class="btn-secondary wb-open-desk">Open FLOW</button></div>
+      <div class="muted mono" style="font-size:10px;margin-bottom:4px">Naked Levels: ${(d.naked_levels || []).slice(0, 3).map((l) => `${l.type} ${l.price}`).join(" · ") || "None"}</div>
+      <table class="data-table compact-tbl mono">
+        <thead><tr><th>Wall</th><th>Level</th><th class="num">Peak $</th></tr></thead>
+        <tbody>${(d.wall_events || []).slice(0, 5).map((ev) => `<tr><td><span class="pill ${ev.status === "PULLED" ? "red" : ev.status === "EATEN" ? "green" : "amber"}">${esc(ev.status)}</span></td><td>${esc(ev.side)} @ ${ev.price}</td><td class="num">$${Number(ev.peak_usd).toLocaleString()}</td></tr>`).join("")}</tbody>
+      </table>`;
+    body.querySelector(".wb-open-desk")?.addEventListener("click", () => openFullDesk(`${sym} FLOW`));
+  }
+
+  async function renderFanWidget(w, body) {
+    const sym = symbolForWidget(w) || "BTCUSDT";
+    const resp = await fetch("/api/terminal/v3/fan-replay", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol: sym }) });
+    const d = await resp.json();
+    const rp = d.replay || {};
+    body.innerHTML = `
+      <div class="item-head" style="margin-bottom:6px"><span class="pill ${rp.verdict === "PASS" ? "green" : rp.verdict === "BLOCK" ? "red" : "amber"}">REPLAY: ${esc(rp.verdict)}</span> <span class="mono">${d.pct_ending_higher}% Up</span><button type="button" class="btn-secondary wb-open-desk">Open FAN</button></div>
+      <div class="wb-kpi-grid">
+        <div class="wb-kpi"><div class="wb-kpi-lbl">1k Sim Target 1st</div><div class="wb-kpi-val pos">${rp.simulated_1000?.target_first_pct}%</div></div>
+        <div class="wb-kpi"><div class="wb-kpi-lbl">1k Sim Stop 1st</div><div class="wb-kpi-val neg">${rp.simulated_1000?.stop_first_pct}%</div></div>
+        <div class="wb-kpi"><div class="wb-kpi-lbl">Expected R</div><div class="wb-kpi-val ${clsPnl(rp.simulated_1000?.expected_r)}">${rp.simulated_1000?.expected_r}R</div></div>
+      </div>`;
+    body.querySelector(".wb-open-desk")?.addEventListener("click", () => openFullDesk(`${sym} FAN`));
   }
 
   // ==================== INIT & PUBLIC HOOKS ====================

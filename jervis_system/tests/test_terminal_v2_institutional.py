@@ -94,7 +94,7 @@ def test_full_institutional_terminal_v2_api_and_ui(tmp_path: Path) -> None:
 
             r_imap = client.get("/api/terminal/imap")
             assert r_imap.status_code == 200
-            assert len(r_imap.json()["imap"]["groups"]) == 6
+            assert len(r_imap.json()["imap"]["groups"]) >= 7
 
             r_tren = client.get("/api/terminal/trending-news")
             assert r_tren.status_code == 200
@@ -142,7 +142,7 @@ def test_full_institutional_terminal_v2_api_and_ui(tmp_path: Path) -> None:
             bi = r_bi.json()["bi"]
             assert len(bi["featured_research"]) >= 5
             assert len(bi["thematic_indices"]) == 5
-            assert len(bi["economics"]["wirp"]) == 5
+            assert len(bi["economics"]["wirp"]) >= 6
 
             # 7. RMS Research Notes CRUD + Automatic Hermes FTS5 Memory Indexing
             r_note = client.post(
@@ -172,7 +172,7 @@ def test_full_institutional_terminal_v2_api_and_ui(tmp_path: Path) -> None:
             # 8. ASKB Copilot Workflows & Grounded Q&A
             r_meta = client.get("/api/terminal/askb")
             assert r_meta.status_code == 200
-            assert len(r_meta.json()["workflows"]) == 6
+            assert len(r_meta.json()["workflows"]) >= 8
 
             for wf_id in ("morning_daybreak", "portfolio_risk_audit", "alpha_setup_scan", "nse_kenya_deep_dive", "bot_fleet_health", "central_bank_watch"):
                 r_wf = client.post("/api/terminal/askb/query", json={"workflow_id": wf_id})

@@ -1004,10 +1004,18 @@ class JervisSupervisor:
                     and self.watchdog.config.auto_pause_on_fail_safe
                     and self.kill_switch.mode is SystemMode.RUNNING
                 ):
-                    self.kill_switch.pause_all(
-                        reason=f"Watchdog FAIL_SAFE auto-pause: {wd_snap.fail_safe_reason}",
-                        actor="watchdog",
-                    )
+                    # On live connected MT5, do not kill trading solely for missing EA heartbeats
+                    # (e.g., weekend/closed market or EA not yet reloaded); hard failures still auto-pause.
+                    hard_failed = [
+                        p
+                        for p in wd_snap.probes
+                        if (not p.ok) and p.name != "bot_heartbeats"
+                    ]
+                    if hard_failed or self.sim_venue is not None:
+                        self.kill_switch.pause_all(
+                            reason=f"Watchdog FAIL_SAFE auto-pause: {wd_snap.fail_safe_reason}",
+                            actor="watchdog",
+                        )
 
             # 5D. Phase 3/Epic B Multi-Timeframe Regime + FreqAI DI & Bandit + Drift Evaluation
             if advance_sim or self.sim_venue is None:
@@ -1300,7 +1308,11 @@ class JervisSupervisor:
         self, *, reason: str = "Resumed from Control Center", actor: str = "operator"
     ) -> SystemMode:
         with self._lock:
+            self.watchdog.reset_budget()
             mode = self.kill_switch.resume(reason=reason, actor=actor)
+            self._config_version += 1
+            self._persist_control_state()
+            self._publish_control_packet(force=True)
             self.step(advance_sim=False)
             return mode
 

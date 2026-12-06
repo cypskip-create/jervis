@@ -240,6 +240,53 @@
       } catch (_) {}
     };
     es.addEventListener("state", onStateEvent);
+    es.addEventListener("quotes_tick", (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        const quotes = msg.quotes || {};
+        Object.entries(quotes).forEach(([sym, q]) => {
+          const chip = document.querySelector(`#live-ticker-tape .tape-chip[data-tapesym="${sym}"]`);
+          if (chip) {
+            const prev = state.lastTapePrices[sym];
+            const px = Number(q.price);
+            const chg = Number(q.change_pct || 0);
+            const spans = chip.querySelectorAll("span");
+            if (spans.length >= 2) {
+              const pfx = q.currency === "KES" && sym !== "NASI" ? "KES " : sym.endsWith("USDT") ? "$" : "";
+              spans[0].textContent = `${pfx}${px.toLocaleString(undefined, { maximumFractionDigits: q.digits ?? 2 })}`;
+              spans[1].textContent = `${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%`;
+              spans[1].className = clsSign(chg);
+            }
+            if (prev != null && px !== prev) {
+              chip.classList.remove("flash-up", "flash-dn");
+              void chip.offsetWidth;
+              chip.classList.add(px > prev ? "flash-up" : "flash-dn");
+            }
+            state.lastTapePrices[sym] = px;
+          }
+        });
+      } catch (_) {}
+    });
+    es.addEventListener("news_tick", (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        const heads = msg.headlines || [];
+        if (heads.length && state.terminalHome) {
+          state.terminalHome.top_news = heads;
+          const wire = $("obs-news-wire");
+          if (wire) {
+            const globalNews = heads.filter((n) => n.category !== "NSE_KENYA");
+            const showNews = globalNews.length ? globalNews : heads;
+            wire.innerHTML = showNews
+              .slice(0, 8)
+              .map(
+                (n) => `<div class="item-card"><div class="item-head"><span class="pill">${esc(n.category)}</span><span class="pill ${n.sentiment === "BULLISH" ? "green" : n.sentiment === "BEARISH" ? "red" : ""}">${esc(n.sentiment)}</span></div><div>${n.url ? `<a href="${esc(n.url)}" target="_blank" rel="noopener" style="color:var(--text);text-decoration:none"><strong>${esc(n.title)}</strong></a>` : `<strong>${esc(n.title)}</strong>`}</div><div class="muted">${esc(n.source)} · ${(n.tickers || []).join(", ")}</div></div>`
+              )
+              .join("");
+          }
+        }
+      } catch (_) {}
+    });
     es.onmessage = onStateEvent;
     es.onerror = () => {
       if ($("conn-dot")) $("conn-dot").className = "dot amber";
@@ -382,10 +429,10 @@
     const head = $(headId);
     if (!svg || !pack) return;
     const q = pack.quote || {};
-    const bars = pack.bars || [];
+    const fullBars = pack.bars || [];
     const sym = pack.symbol || q.symbol || "—";
     const chgPct = Number(q.change_pct || 0);
-    const px = Number(q.price || (bars.length ? bars[bars.length - 1].close : 0));
+    const px = Number(q.price || (fullBars.length ? fullBars[fullBars.length - 1].close : 0));
     const digs = Number(q.digits != null ? q.digits : px >= 100 ? 2 : 4);
     const curPrefix = q.currency === "KES" ? "KES " : q.market === "CRYPTO" ? "$" : "";
 
@@ -400,14 +447,19 @@
 
     const wrap = svg.parentElement;
     const w = Math.max(240, (wrap && wrap.clientWidth) || 320);
-    const h = 142;
-    const pad = { l: 48, r: 8, t: 10, b: 18 };
+    const h = 148;
+    const pad = { l: 10, r: 54, t: 10, b: 18 };
     svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
 
-    if (bars.length < 2) {
+    if (fullBars.length < 2) {
       svg.innerHTML = `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" fill="var(--muted)" font-size="11">Loading chart…</text>`;
       return;
     }
+
+    const FX = window.JervisChartFX;
+    const dataKey = `mkt:${svgId}:${sym}:${fullBars.length}`;
+    const vp = FX && fullBars.length >= 16 ? FX.getViewport(svg, dataKey, fullBars.length) : { start: 0, end: fullBars.length };
+    const bars = fullBars.slice(vp.start, vp.end);
 
     const closes = bars.map((b) => Number(b.close));
     let minV = Math.min(...closes);
@@ -416,9 +468,13 @@
       minV *= 0.999;
       maxV *= 1.001;
     }
+    const span = maxV - minV;
+    minV -= span * 0.04;
+    maxV += span * 0.04;
+
     const iw = w - pad.l - pad.r;
     const ih = h - pad.t - pad.b;
-    const xAt = (i) => pad.l + (i / (closes.length - 1)) * iw;
+    const xAt = (i) => pad.l + (i / Math.max(1, closes.length - 1)) * iw;
     const yAt = (v) => pad.t + ((maxV - v) / (maxV - minV)) * ih;
 
     const isUp = closes[closes.length - 1] >= closes[0];
@@ -429,39 +485,52 @@
     for (let g = 0; g <= 2; g++) {
       const gv = minV + ((maxV - minV) * g) / 2;
       const gy = yAt(gv);
-      body += `<line x1="${pad.l}" y1="${gy}" x2="${w - pad.r}" y2="${gy}" stroke="var(--border)" stroke-dasharray="2,2" />`;
-      body += `<text x="${pad.l - 5}" y="${gy + 3}" text-anchor="end" fill="var(--muted)" font-size="9.5">${gv.toFixed(digs > 2 ? 3 : 1)}</text>`;
+      body += `<line x1="${pad.l}" y1="${gy.toFixed(1)}" x2="${w - pad.r}" y2="${gy.toFixed(1)}" stroke="var(--border)" stroke-dasharray="2,2" />`;
+      body += `<text x="${w - pad.r + 4}" y="${(gy + 3).toFixed(1)}" fill="var(--muted)" font-size="9" font-family="var(--font-mono)">${gv.toFixed(digs > 2 ? 3 : 1)}</text>`;
     }
     const pts = closes.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
     const baseY = h - pad.b;
     body += `<polygon points="${pad.l},${baseY} ${pts} ${xAt(closes.length - 1).toFixed(1)},${baseY}" fill="url(#${gid})" />`;
     body += `<polyline points="${pts}" fill="none" stroke="${stroke}" stroke-width="1.6" stroke-linejoin="round" />`;
-    body += `<line class="mc-vl" x1="0" y1="${pad.t}" x2="0" y2="${baseY}" stroke="var(--text-dim)" stroke-dasharray="2,2" visibility="hidden" />`;
-    body += `<circle class="mc-dot" cx="0" cy="0" r="3" fill="${stroke}" visibility="hidden" />`;
     svg.innerHTML = body;
 
-    svg.onpointermove = (e) => {
-      const rect = svg.getBoundingClientRect();
-      const rel = Math.max(0, Math.min(iw, e.clientX - rect.left - pad.l));
-      const idx = Math.max(0, Math.min(bars.length - 1, Math.round((rel / Math.max(iw, 1)) * (bars.length - 1))));
-      const cx = xAt(idx);
-      const cy = yAt(closes[idx]);
-      const vl = svg.querySelector(".mc-vl");
-      const dt = svg.querySelector(".mc-dot");
-      if (vl) { vl.setAttribute("x1", cx); vl.setAttribute("x2", cx); vl.setAttribute("visibility", "visible"); }
-      if (dt) { dt.setAttribute("cx", cx); dt.setAttribute("cy", cy); dt.setAttribute("visibility", "visible"); }
-      const b = bars[idx];
-      const tsStr = b.ts > 1e8 ? new Date(b.ts * 1000).toISOString().slice(5, 16).replace("T", " ") : `Bar ${idx + 1}`;
-      const barPct = closes[0] ? ((closes[idx] - closes[0]) / closes[0]) * 100 : chgPct;
-      renderHead(closes[idx], barPct, tsStr);
-    };
-    svg.onpointerleave = () => {
-      const vl = svg.querySelector(".mc-vl");
-      const dt = svg.querySelector(".mc-dot");
-      if (vl) vl.setAttribute("visibility", "hidden");
-      if (dt) dt.setAttribute("visibility", "hidden");
-      renderHead(px, chgPct, q.name || "");
-    };
+    if (FX) {
+      FX.attachInteractiveViewport(svg, {
+        dataKey,
+        totalLen: fullBars.length,
+        sliceStart: vp.start,
+        sliceLen: bars.length,
+        width: w,
+        height: h,
+        pad,
+        minVal: minV,
+        maxVal: maxV,
+        formatY: (v) => Number(v).toFixed(digs > 2 ? 3 : 2),
+        getXLabel: (localIdx) => {
+          const b = bars[localIdx];
+          return b && Number(b.ts) > 1e8 ? FX.fmtTs(b.ts).slice(5) : `#${vp.start + localIdx + 1}`;
+        },
+        onHover: (localIdx) => {
+          const b = bars[localIdx];
+          if (!b) return;
+          const tsStr = Number(b.ts) > 1e8 ? FX.fmtTs(b.ts).slice(5) : `Bar ${vp.start + localIdx + 1}`;
+          const barPct = closes[0] ? ((closes[localIdx] - closes[0]) / closes[0]) * 100 : chgPct;
+          renderHead(closes[localIdx], barPct, tsStr);
+        },
+        onLeave: () => renderHead(px, chgPct, q.name || ""),
+        getTooltipHtml: (localIdx) => {
+          const b = bars[localIdx];
+          if (!b) return "";
+          const dt = Number(b.ts) > 1e8 ? FX.fmtTs(b.ts) : `Bar #${vp.start + localIdx + 1}`;
+          const c = Number(b.close), o = Number(b.open ?? c), hi = Number(b.high ?? c), lo = Number(b.low ?? c);
+          const barChg = o > 0 ? ((c - o) / o) * 100 : 0;
+          return `<div class="tt-head"><span>${esc(sym)}</span><span class="mono muted">${esc(dt)}</span></div>
+            <div class="tt-row"><span>Open → Close</span><strong class="${barChg >= 0 ? "pos" : "neg"}">${curPrefix}${o.toFixed(digs)} → ${curPrefix}${c.toFixed(digs)}</strong></div>
+            <div class="tt-row"><span>High / Low</span><strong>${curPrefix}${hi.toFixed(digs)} / ${curPrefix}${lo.toFixed(digs)}</strong></div>`;
+        },
+        onViewportChange: () => renderMarketChart(svgId, headId, pack),
+      });
+    }
   }
 
   async function loadMarketChart(bucket, sym) {
@@ -476,7 +545,7 @@
       b.classList.toggle("active", b.getAttribute("data-sym") === sym)
     );
     try {
-      const res = await api(`/api/terminal/chart/${encodeURIComponent(sym)}?count=60`);
+      const res = await api(`/api/terminal/chart/${encodeURIComponent(sym)}?count=120`);
       state.marketCharts[bucket].data = res;
       renderMarketChart(svgId, headId, res);
     } catch (err) {
@@ -634,37 +703,68 @@
         <div class="kpi-cell"><div class="kpi-label">Closed / WR%</div><div class="kpi-val" style="font-size:15px">${b.closed_trades_count}t · ${b.closed_win_rate}%</div></div>
       `;
     }
-    const spark = b.sparkline || [];
+    const fullSpark = b.sparkline || [];
     const sSvg = $("obs-bots-spark-svg");
-    if (sSvg) {
-      if (spark.length >= 2) {
-        const vals = spark.map((x) => Number(x.cum_pnl));
-        const mn = Math.min(...vals, 0);
-        const mx = Math.max(...vals, 0) + 1e-6;
-        const pts = spark
-          .map((x, i) => {
-            const px = 8 + (i / (spark.length - 1)) * 404;
-            const py = 82 - ((Number(x.cum_pnl) - mn) / (mx - mn)) * 72;
-            return `${px.toFixed(1)},${py.toFixed(1)}`;
-          })
-          .join(" ");
-        const col = vals[vals.length - 1] >= 0 ? "var(--green)" : "var(--red)";
-        sSvg.innerHTML = `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2" />`;
-      } else {
+    const drawBotSpark = () => {
+      if (!sSvg) return;
+      if (fullSpark.length < 2) {
         sSvg.innerHTML = `<text x="210" y="48" text-anchor="middle" fill="var(--muted)" font-size="11">Awaiting closed bot trades for sparkline…</text>`;
+        return;
       }
-    }
+      const FX = window.JervisChartFX;
+      const W = 420, H = 86, pad = { l: 8, r: 52, t: 8, b: 14 };
+      const dataKey = `obsspark:${fullSpark.length}`;
+      const vp = FX && fullSpark.length >= 16 ? FX.getViewport(sSvg, dataKey, fullSpark.length) : { start: 0, end: fullSpark.length };
+      const spark = fullSpark.slice(vp.start, vp.end);
+      const vals = spark.map((x) => Number(x.cum_pnl));
+      const mn = Math.min(...vals, 0);
+      const mx = Math.max(...vals, 0) + 1e-6;
+      const iw = W - pad.l - pad.r, ih = H - pad.t - pad.b;
+      const pts = spark
+        .map((x, i) => {
+          const px = pad.l + (i / Math.max(1, spark.length - 1)) * iw;
+          const py = pad.t + ((mx - Number(x.cum_pnl)) / (mx - mn)) * ih;
+          return `${px.toFixed(1)},${py.toFixed(1)}`;
+        })
+        .join(" ");
+      const col = vals[vals.length - 1] >= 0 ? "var(--green)" : "var(--red)";
+      sSvg.innerHTML = `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2" />`;
+      if (FX) {
+        FX.attachInteractiveViewport(sSvg, {
+          dataKey,
+          totalLen: fullSpark.length,
+          sliceStart: vp.start,
+          sliceLen: spark.length,
+          width: W,
+          height: H,
+          pad,
+          minVal: mn,
+          maxVal: mx,
+          formatY: (v) => fmtMoney(v, true),
+          getXLabel: (localIdx) => String(spark[localIdx]?.date || `#${vp.start + localIdx + 1}`).slice(5, 16),
+          getTooltipHtml: (localIdx) => {
+            const pt = spark[localIdx];
+            if (!pt) return "";
+            return `<div class="tt-head"><span>Bot Fleet Equity</span><span class="mono muted">${esc(String(pt.date || `#${vp.start + localIdx + 1}`).slice(0, 16))}</span></div>
+              <div class="tt-row"><span>Cumulative P&amp;L</span><strong class="${clsSign(pt.cum_pnl)}">${fmtMoney(pt.cum_pnl, true)}</strong></div>`;
+          },
+          onViewportChange: drawBotSpark,
+        });
+      }
+    };
+    drawBotSpark();
 
-    // 2. Unified Portfolio Summary (USD & KES)
+    // 2. Unified Portfolio Summary (USD & KES — Live MT5 Equity + Real User Holdings Only)
     if ($("obs-port-summary")) {
+      const hasPersonal = Number(ps.personal_holdings_usd || 0) > 0;
       $("obs-port-summary").innerHTML = `
         <div class="item-card">
-          <div class="item-head"><strong>Total Net Worth (Bots + Personal)</strong><span class="mono"><strong>${fmtMoney(ps.total_nav_usd, false)}</strong></span></div>
+          <div class="item-head"><strong>${hasPersonal ? "Total Net Worth (Live MT5 + Holdings)" : "Live MT5 Account Equity"}</strong><span class="mono"><strong>${fmtMoney(ps.total_nav_usd, false)}</strong></span></div>
           <div class="mono muted">KES ${Number(ps.total_nav_kes || 0).toLocaleString()} @ USD/KES ${ps.usdkes_rate}</div>
         </div>
         <div class="item-card">
           <div class="item-head"><span>1-Day 95% VaR / CVaR</span><span class="mono">${fmtMoney(pr.var_95_1d_usd, false)} (${pr.var_95_1d_pct}%)</span></div>
-          <div class="muted">Est. Passive Dividend &amp; T-Bill Income: ${fmtMoney(ps.projected_annual_income_usd, false)}/yr</div>
+          <div class="muted">${hasPersonal ? `Est. Passive Yield: ${fmtMoney(ps.projected_annual_income_usd, false)}/yr` : "Zero demo holdings · Click + Add Holding to track real equities, bonds, or spot assets"}</div>
         </div>
       `;
     }
@@ -770,17 +870,27 @@
       $("obs-news-wire").innerHTML = showNews
         .slice(0, 8)
         .map(
-          (n) => `<div class="item-card"><div class="item-head"><span class="pill">${esc(n.category)}</span><span class="pill ${n.sentiment === "BULLISH" ? "green" : n.sentiment === "BEARISH" ? "red" : ""}">${esc(n.sentiment)}</span></div><div><strong>${esc(n.title)}</strong></div><div class="muted">${esc(n.source)} · ${(n.tickers || []).join(", ")}</div></div>`
+          (n) => `<div class="item-card"><div class="item-head"><span class="pill">${esc(n.category)}</span><span class="pill ${n.sentiment === "BULLISH" ? "green" : n.sentiment === "BEARISH" ? "red" : ""}">${esc(n.sentiment)}</span></div><div>${n.url ? `<a href="${esc(n.url)}" target="_blank" rel="noopener" style="color:var(--text);text-decoration:none"><strong>${esc(n.title)}</strong></a>` : `<strong>${esc(n.title)}</strong>`}</div><div class="muted">${esc(n.source)} · ${(n.tickers || []).join(", ")}</div></div>`
         )
         .join("");
     }
     if ($("obs-indices-strip")) {
-      const gIdx = [...(m.global_indices || []), ...(m.commodities || []).slice(0, 3)];
+      const gIdx = [
+        ...(m.global_indices || []).slice(0, 5),
+        ...(m.us_equities || []).slice(0, 5),
+        ...(m.commodities || []).slice(0, 4),
+      ];
       $("obs-indices-strip").innerHTML = gIdx
         .map(
-          (q) => `<div class="item-card"><div class="item-head"><strong>${esc(q.symbol)} · ${esc(q.name)}</strong><span class="mono ${clsSign(q.change_pct)}">${q.price} (${q.change_pct >= 0 ? "+" : ""}${q.change_pct}%)</span></div></div>`
+          (q) => `<div class="item-card clickable-row" data-idxsym="${esc(q.symbol)}"><div class="item-head"><strong>${esc(q.symbol)} · ${esc(q.name)}</strong><span class="mono ${clsSign(q.change_pct)}">${q.price} (${q.change_pct >= 0 ? "+" : ""}${q.change_pct}%)</span></div></div>`
         )
         .join("");
+      $("obs-indices-strip").querySelectorAll("[data-idxsym]").forEach((row) =>
+        row.addEventListener("click", () => {
+          const sym = row.getAttribute("data-idxsym");
+          if (sym && window.JervisTerminalPro?.openChartSymbol) window.JervisTerminalPro.openChartSymbol(sym);
+        })
+      );
     }
   }
 
@@ -793,14 +903,17 @@
       ...(markets.nse_kenya?.stocks || []),
       ...(markets.forex?.quotes || []),
       ...(markets.global_indices || []),
+      ...(markets.us_equities || []),
       ...(markets.commodities || []),
+      ...(markets.rates || []),
       ...(markets.crypto?.quotes || []),
     ].forEach((q) => {
       if (q && q.symbol) bySym[q.symbol] = q;
     });
     const order = [
-      "NASI", "SCOM", "EQTY", "KCB", "EABL", "SCBK", "USDKES",
-      "EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "NAS100", "BTCUSDT", "ETHUSDT", "SOLUSDT",
+      "NASI", "SCOM", "EQTY", "KCB", "USDKES",
+      "EURUSD", "GBPUSD", "USDJPY", "XAUUSD", "BRENT", "WTI",
+      "NAS100", "NVDA", "AAPL", "MSFT", "TSLA", "US10Y", "CA10Y", "BTCUSDT", "ETHUSDT",
     ];
     const keSet = new Set(["NASI", "SCOM", "EQTY", "KCB", "EABL", "SCBK", "USDKES"]);
     tape.innerHTML = order
@@ -975,28 +1088,145 @@
     return n.toLocaleString();
   }
 
-  function downloadCsvRows(filename, headers, rows) {
+  async function downloadCsvRows(filename, headers, rows) {
     const cell = (x) => `"${String(x ?? "").replaceAll('"', '""')}"`;
     const lines = [headers.map(cell).join(","), ...rows.map((r) => r.map(cell).join(","))];
-    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const csvText = lines.join("\n");
+    if (window.pywebview?.api?.save_text_file) {
+      try {
+        const res = await window.pywebview.api.save_text_file(filename, csvText);
+        if (res?.ok) toast(`Saved ${filename} → ${res.path}`);
+        else if (!res?.cancelled) toast(`Export error: ${res?.error || "Could not save file"}`);
+        return;
+      } catch (err) {
+        toast(`Export error: ${err.message || err}`);
+        return;
+      }
+    }
+    const blob = new Blob([csvText], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = filename;
+    document.body.appendChild(a);
     a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1200);
+    toast(`Downloaded ${filename}`);
   }
 
-  function renderTearsheetSvg(svgEl, hudEl, bars, q) {
+  async function downloadUrlAsFile(url, filename) {
+    try {
+      const resp = await fetch(url);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const text = await resp.text();
+      if (window.pywebview?.api?.save_text_file) {
+        const res = await window.pywebview.api.save_text_file(filename, text);
+        if (res?.ok) toast(`Saved ${filename} → ${res.path}`);
+        else if (!res?.cancelled) toast(`Export error: ${res?.error || "Could not save file"}`);
+        return;
+      }
+      const blob = new Blob([text], { type: "text/csv;charset=utf-8;" });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 1200);
+      toast(`Downloaded ${filename}`);
+    } catch (err) {
+      toast(`Download failed: ${err.message || err}`);
+    }
+  }
+
+  async function copyText(text, btn = null, label = "Copied to clipboard") {
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(String(text || ""));
+        copied = true;
+      }
+    } catch (_) {}
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = String(text || "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        copied = document.execCommand("copy");
+        ta.remove();
+      } catch (_) {}
+    }
+    if (btn) {
+      const orig = btn.dataset.origLabel || btn.textContent;
+      btn.dataset.origLabel = orig;
+      btn.textContent = copied ? "✓ Copied!" : "Copy failed";
+      btn.classList.remove("btn-flash-ok");
+      void btn.offsetWidth;
+      if (copied) btn.classList.add("btn-flash-ok");
+      setTimeout(() => {
+        btn.textContent = orig;
+        btn.classList.remove("btn-flash-ok");
+      }, 1400);
+    }
+    toast(copied ? label : "Clipboard copy blocked by browser");
+    return copied;
+  }
+
+  async function withButtonFeedback(btn, busyLabel, asyncFn, doneToast = null) {
+    const orig = btn ? btn.textContent : null;
+    if (btn) {
+      btn.disabled = true;
+      btn.classList.add("btn-busy");
+      if (busyLabel) btn.textContent = busyLabel;
+    }
+    try {
+      const result = await asyncFn();
+      if (btn) {
+        btn.classList.remove("btn-flash-ok");
+        void btn.offsetWidth;
+        btn.classList.add("btn-flash-ok");
+        setTimeout(() => btn.classList.remove("btn-flash-ok"), 600);
+      }
+      if (typeof doneToast === "function") {
+        const msg = doneToast(result);
+        if (msg) toast(msg);
+      } else if (typeof doneToast === "string" && doneToast) {
+        toast(doneToast);
+      }
+      return result;
+    } catch (err) {
+      toast(`Action failed: ${err?.message || err}`);
+      return null;
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.classList.remove("btn-busy");
+        if (orig !== null) btn.textContent = orig;
+      }
+    }
+  }
+
+  function renderTearsheetSvg(svgEl, hudEl, fullBars, q) {
     if (!svgEl) return;
     const w = Math.max(360, svgEl.parentElement?.clientWidth || 720);
     const h = 195;
-    const pad = { l: 58, r: 14, t: 12, b: 22 };
+    const pad = { l: 58, r: 58, t: 12, b: 22 };
     svgEl.setAttribute("viewBox", `0 0 ${w} ${h}`);
-    if (!bars || bars.length < 2) {
+    if (!fullBars || fullBars.length < 2) {
       svgEl.innerHTML = `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" fill="var(--muted)" font-size="11">No price history available.</text>`;
       return;
     }
+    const FX = window.JervisChartFX;
+    const dataKey = `ts:${q?.symbol || "SYM"}:${fullBars.length}`;
+    const vp = FX && fullBars.length >= 16 ? FX.getViewport(svgEl, dataKey, fullBars.length) : { start: 0, end: fullBars.length };
+    const bars = fullBars.slice(vp.start, vp.end);
+
     const digs = Number(q?.digits != null ? q.digits : 2);
     const closes = bars.map((b) => Number(b.close));
     let minV = Math.min(...bars.map((b) => Number(b.low || b.close)));
@@ -1009,17 +1239,14 @@
     const ih = h - pad.t - pad.b;
     const xAt = (i) => pad.l + ((i + 0.5) / bars.length) * iw;
     const yAt = (v) => pad.t + ((maxV - v) / (maxV - minV)) * ih;
-    const isUp = closes[closes.length - 1] >= closes[0];
-    const stroke = isUp ? "var(--pos)" : "var(--neg)";
 
     let body = "";
     for (let g = 0; g <= 4; g++) {
       const gv = minV + ((maxV - minV) * g) / 4;
       const gy = yAt(gv);
       body += `<line x1="${pad.l}" y1="${gy}" x2="${w - pad.r}" y2="${gy}" stroke="var(--chart-grid)" stroke-dasharray="2,2" />`;
-      body += `<text x="${pad.l - 6}" y="${gy + 3.5}" text-anchor="end" fill="var(--muted)" font-size="10">${gv.toFixed(digs)}</text>`;
+      body += `<text x="${w - pad.r + 5}" y="${gy + 3.5}" fill="var(--muted)" font-size="9.5" font-family="var(--font-mono)">${gv.toFixed(digs)}</text>`;
     }
-    const baseY = h - pad.b;
     const cw = Math.max(2.2, Math.min(10, (iw / bars.length) * 0.62));
     bars.forEach((b, i) => {
       const cx = xAt(i);
@@ -1042,15 +1269,12 @@
       return `${xAt(i).toFixed(1)},${yAt(ema).toFixed(1)}`;
     }).join(" ");
     body += `<polyline points="${emaPts}" fill="none" stroke="var(--amber)" stroke-width="1.3" opacity="0.9" />`;
-    body += `<line class="ts-vl" x1="0" y1="${pad.t}" x2="0" y2="${baseY}" stroke="var(--text-dim)" stroke-dasharray="3,3" visibility="hidden" />`;
-    body += `<line class="ts-hl" x1="${pad.l}" y1="0" x2="${w - pad.r}" y2="0" stroke="var(--text-dim)" stroke-dasharray="3,3" visibility="hidden" />`;
-    body += `<circle class="ts-dot" cx="0" cy="0" r="3.8" fill="${stroke}" stroke="var(--bg)" stroke-width="1.5" visibility="hidden" />`;
     svgEl.innerHTML = body;
 
     const showBar = (idx) => {
-      if (!hudEl) return;
+      if (!hudEl || !bars[idx]) return;
       const b = bars[idx];
-      const dt = b.ts > 1e8 ? new Date(b.ts * 1000).toISOString().slice(0, 16).replace("T", " ") : `Bar #${idx + 1}`;
+      const dt = b.ts > 1e8 ? new Date(b.ts * 1000).toISOString().slice(0, 16).replace("T", " ") : `Bar #${vp.start + idx + 1}`;
       hudEl.innerHTML =
         `<span>${esc(dt)}</span>` +
         `<span>O <strong>${Number(b.open).toFixed(digs)}</strong></span>` +
@@ -1061,29 +1285,33 @@
     };
     showBar(bars.length - 1);
 
-    svgEl.onpointermove = (e) => {
-      const rect = svgEl.getBoundingClientRect();
-      const rel = Math.max(0, Math.min(iw, e.clientX - rect.left - pad.l));
-      const idx = Math.max(0, Math.min(bars.length - 1, Math.round((rel / Math.max(iw, 1)) * (bars.length - 1))));
-      const cx = xAt(idx);
-      const cy = yAt(closes[idx]);
-      const vl = svgEl.querySelector(".ts-vl");
-      const hl = svgEl.querySelector(".ts-hl");
-      const dt = svgEl.querySelector(".ts-dot");
-      if (vl) { vl.setAttribute("x1", cx); vl.setAttribute("x2", cx); vl.setAttribute("visibility", "visible"); }
-      if (hl) { hl.setAttribute("y1", cy); hl.setAttribute("y2", cy); hl.setAttribute("visibility", "visible"); }
-      if (dt) { dt.setAttribute("cx", cx); dt.setAttribute("cy", cy); dt.setAttribute("visibility", "visible"); }
-      showBar(idx);
-    };
-    svgEl.onpointerleave = () => {
-      const vl = svgEl.querySelector(".ts-vl");
-      const hl = svgEl.querySelector(".ts-hl");
-      const dt = svgEl.querySelector(".ts-dot");
-      if (vl) vl.setAttribute("visibility", "hidden");
-      if (hl) hl.setAttribute("visibility", "hidden");
-      if (dt) dt.setAttribute("visibility", "hidden");
-      showBar(bars.length - 1);
-    };
+    if (FX) {
+      FX.attachInteractiveViewport(svgEl, {
+        dataKey,
+        totalLen: fullBars.length,
+        sliceStart: vp.start,
+        sliceLen: bars.length,
+        width: w,
+        height: h,
+        pad,
+        minVal: minV,
+        maxVal: maxV,
+        formatY: (v) => Number(v).toFixed(digs),
+        getXLabel: (idx) => (bars[idx] ? FX.fmtTs(bars[idx].ts) || `#${vp.start + idx + 1}` : ""),
+        getTooltipHtml: (idx) => {
+          const b = bars[idx];
+          if (!b) return "";
+          const chg = Number(b.open) > 0 ? ((Number(b.close) - Number(b.open)) / Number(b.open)) * 100 : 0;
+          return `<div class="jtv-tt-head"><span>${esc(q?.symbol || "Chart")}</span><span>${esc(FX.fmtTs(b.ts) || `#${vp.start + idx + 1}`)}</span></div>
+            <div class="jtv-tt-row"><span>O → C</span><strong class="${chg >= 0 ? "pos" : "neg"}">${Number(b.open).toFixed(digs)} → ${Number(b.close).toFixed(digs)} (${chg >= 0 ? "+" : ""}${chg.toFixed(2)}%)</strong></div>
+            <div class="jtv-tt-row"><span>H / L</span><strong>${Number(b.high).toFixed(digs)} / ${Number(b.low).toFixed(digs)}</strong></div>
+            <div class="jtv-tt-row"><span>Vol</span><strong>${fmtCompactNum(b.volume)}</strong></div>`;
+        },
+        onHover: (idx) => showBar(idx),
+        onLeave: () => showBar(bars.length - 1),
+        onViewportChange: () => renderTearsheetSvg(svgEl, hudEl, fullBars, q),
+      });
+    }
   }
 
   function renderNewsListHtml(items) {
@@ -1350,7 +1578,7 @@
         h.name,
         h.market,
         h.quantity,
-        `${h.currency} ${h.current_price}`,
+        `${h.currency} ${h.live_price ?? h.current_price ?? h.avg_cost}`,
         fmtMoney(h.market_value_usd, false),
         { html: `${h.unrealized_pnl_pct >= 0 ? "+" : ""}${h.unrealized_pnl_pct}%`, cls: clsSign(h.unrealized_pnl_pct) },
       ]);
@@ -1360,6 +1588,9 @@
         `${s.impact_pct >= 0 ? "+" : ""}${s.impact_pct}%`,
         `KES ${Number(s.impact_kes || 0).toLocaleString()}`,
       ]);
+      const holdingsHtml = hRows.length
+        ? buildExcelTableHtml(["Symbol", "Asset", "Market", "Qty", "Price", "Value (USD)", "Return %"], hRows, new Set([3, 4, 5, 6]))
+        : `<div class="item-card muted" style="padding:10px 12px">No personal holdings added yet — portfolio reflects 100% live MT5 account equity (${fmtMoney(sum.bot_equity_usd, false)}). Use <strong>+ Add Holding</strong> to add real equities, sovereign bonds, or spot crypto.</div>`;
       bodyHtml = `
         <div class="sheet-kpi-strip">
           <div class="sheet-kpi"><div class="sheet-kpi-k">Total NAV (USD)</div><div class="sheet-kpi-v">${fmtMoney(sum.total_nav_usd, false)}</div></div>
@@ -1367,8 +1598,8 @@
           <div class="sheet-kpi"><div class="sheet-kpi-k">1D 95% VaR</div><div class="sheet-kpi-v">${fmtMoney(rk.var_95_1d_usd, false)} (${rk.var_95_1d_pct}%)</div></div>
           <div class="sheet-kpi"><div class="sheet-kpi-k">Projected Yield/Yr</div><div class="sheet-kpi-v">${fmtMoney(sum.projected_annual_income_usd, false)}</div></div>
         </div>
-        <div class="sub-head">Holdings</div>
-        ${buildExcelTableHtml(["Symbol", "Asset", "Market", "Qty", "Price", "Value (USD)", "Return %"], hRows, new Set([3, 4, 5, 6]))}
+        <div class="sub-head">Personal Holdings (Live Only)</div>
+        ${holdingsHtml}
         <div class="sub-head">Stress Tests</div>
         ${buildExcelTableHtml(["Scenario", "Impact (USD)", "Impact %", "Impact (KES)"], stRows, new Set([1, 2, 3]))}`;
     } else if (fn === "TOP" || fn === "CN") {
@@ -1573,7 +1804,7 @@
     `;
   }
 
-  // ---- Interactive 4-Mode SVG Chart with Crosshair & Click-and-Drag Range Scrubber ----
+  // ---- Interactive 4-Mode SVG Chart with TradingView Zoom, Pan, Crosshair & Axis Pills ----
   function renderPerfChart() {
     const svg = $("perf-chart-svg");
     const wrap = $("perf-chart-wrap");
@@ -1581,10 +1812,10 @@
 
     const w = Math.max(320, wrap.clientWidth || 680);
     const h = 250;
-    const pad = { l: 56, r: 16, t: 16, b: 28 };
+    const pad = { l: 16, r: 62, t: 16, b: 26 };
     svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
 
-    const curve =
+    const fullCurve =
       state.chartMode === "daily"
         ? (state.analytics.daily_series || []).map((d, i) => ({
             idx: i,
@@ -1609,10 +1840,15 @@
             return { idx: i, label: pt.date, val: Number(val), raw: pt };
           });
 
-    if (!curve.length) {
+    if (!fullCurve.length) {
       svg.innerHTML = `<text x="${w / 2}" y="${h / 2}" text-anchor="middle" fill="var(--muted)" font-size="12">No closed trades yet for this filter.</text>`;
       return;
     }
+
+    const FX = window.JervisChartFX;
+    const dataKey = `perf:${state.chartMode}:${state.unit}:${fullCurve.length}`;
+    const vp = FX && fullCurve.length >= 16 ? FX.getViewport(svg, dataKey, fullCurve.length) : { start: 0, end: fullCurve.length };
+    const curve = fullCurve.slice(vp.start, vp.end);
 
     const vals = curve.map((c) => c.val);
     let minV = Math.min(...vals, state.chartMode === "balance" ? vals[0] : 0);
@@ -1627,21 +1863,21 @@
       curve.length === 1 ? pad.l + iw / 2 : pad.l + (i / (curve.length - 1)) * iw;
     const yAt = (v) => pad.t + ((maxV - v) / (maxV - minV)) * ih;
 
+    const fmtAxis = (gv) =>
+      state.chartMode === "drawdown" || state.unit === "%"
+        ? `${Number(gv).toFixed(1)}%`
+        : state.unit === "R"
+        ? `${Number(gv).toFixed(1)}R`
+        : state.privacy
+        ? "•••"
+        : `$${Number(gv).toFixed(0)}`;
+
     let body = "";
-    // Horizontal gridlines
     for (let g = 0; g <= 4; g++) {
       const gv = minV + ((maxV - minV) * g) / 4;
       const gy = yAt(gv);
-      const lbl =
-        state.chartMode === "drawdown" || state.unit === "%"
-          ? `${gv.toFixed(1)}%`
-          : state.unit === "R"
-          ? `${gv.toFixed(1)}R`
-          : state.privacy
-          ? "•••"
-          : `$${gv.toFixed(0)}`;
-      body += `<line x1="${pad.l}" y1="${gy}" x2="${w - pad.r}" y2="${gy}" stroke="var(--border)" stroke-dasharray="3,3" />`;
-      body += `<text x="${pad.l - 6}" y="${gy + 4}" text-anchor="end" fill="var(--muted)" font-size="10">${lbl}</text>`;
+      body += `<line x1="${pad.l}" y1="${gy.toFixed(1)}" x2="${w - pad.r}" y2="${gy.toFixed(1)}" stroke="var(--border)" stroke-dasharray="3,3" />`;
+      body += `<text x="${w - pad.r + 5}" y="${(gy + 3.5).toFixed(1)}" fill="var(--muted)" font-size="9.5" font-family="var(--font-mono)">${fmtAxis(gv)}</text>`;
     }
 
     if (state.chartMode === "daily") {
@@ -1653,116 +1889,52 @@
         const bh = Math.max(2, Math.abs(y - zeroY));
         const top = pt.val >= 0 ? y : zeroY;
         const fill = pt.val >= 0 ? "var(--green)" : "var(--red)";
-        body += `<rect x="${cx}" y="${top}" width="${bw}" height="${bh}" rx="2" fill="${fill}" opacity="0.85" />`;
+        body += `<rect x="${cx.toFixed(1)}" y="${top.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${fill}" opacity="0.85" />`;
       });
     } else {
       const pts = curve.map((c, i) => `${xAt(i).toFixed(1)},${yAt(c.val).toFixed(1)}`).join(" ");
       const isPos = state.chartMode !== "drawdown" && curve[curve.length - 1].val >= (state.chartMode === "balance" ? curve[0].val : 0);
       const stroke = isPos ? "var(--pos)" : "var(--neg)";
       const baseY = yAt(state.chartMode === "balance" ? minV : 0);
-      const area = `${pad.l},${baseY} ${pts} ${xAt(curve.length - 1)},${baseY}`;
+      const area = `${pad.l},${baseY.toFixed(1)} ${pts} ${xAt(curve.length - 1).toFixed(1)},${baseY.toFixed(1)}`;
       body += `<defs><linearGradient id="eqGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${stroke}" stop-opacity="0.24"/><stop offset="100%" stop-color="${stroke}" stop-opacity="0.01"/></linearGradient></defs>`;
       body += `<polygon points="${area}" fill="url(#eqGrad)" />`;
       body += `<polyline points="${pts}" fill="none" stroke="${stroke}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" />`;
     }
-
-    // Active drag selection shading
-    if (state.dragStartIdx !== null && state.dragEndIdx !== null && state.chartMode !== "daily") {
-      const a = Math.min(state.dragStartIdx, state.dragEndIdx);
-      const b = Math.max(state.dragStartIdx, state.dragEndIdx);
-      if (b > a) {
-        const x1 = xAt(a);
-        const x2 = xAt(b);
-        const deltaPnl = curve[b].raw.cum_pnl - curve[a].raw.cum_pnl;
-        const col = deltaPnl >= 0 ? "var(--pos)" : "var(--neg)";
-        body += `<rect x="${x1}" y="${pad.t}" width="${x2 - x1}" height="${ih}" fill="${col}" opacity="0.14" />`;
-        body += `<line x1="${x1}" y1="${pad.t}" x2="${x1}" y2="${h - pad.b}" stroke="${col}" stroke-dasharray="4,2" />`;
-        body += `<line x1="${x2}" y1="${pad.t}" x2="${x2}" y2="${h - pad.b}" stroke="${col}" stroke-dasharray="4,2" />`;
-      }
-    }
-
-    body += `<line id="ch-vline" x1="0" y1="${pad.t}" x2="0" y2="${h - pad.b}" stroke="var(--text-dim)" stroke-dasharray="3,3" visibility="hidden" />`;
-    body += `<line id="ch-hline" x1="${pad.l}" y1="0" x2="${w - pad.r}" y2="0" stroke="var(--text-dim)" stroke-dasharray="3,3" visibility="hidden" />`;
-    body += `<circle id="ch-dot" cx="0" cy="0" r="4" fill="var(--pos)" stroke="var(--bg)" stroke-width="1.5" visibility="hidden" />`;
     svg.innerHTML = body;
+    $("chart-tooltip")?.classList.add("hidden");
 
-    const nearestIdx = (clientX) => {
-      const rect = svg.getBoundingClientRect();
-      const rel = Math.max(0, Math.min(iw, clientX - rect.left - pad.l));
-      const frac = iw > 0 ? rel / iw : 0;
-      return Math.max(0, Math.min(curve.length - 1, Math.round(frac * (curve.length - 1))));
-    };
-
-    const tooltip = $("chart-tooltip");
-    svg.onpointerdown = (e) => {
-      if (state.chartMode === "daily") return;
-      state.isChartDragging = true;
-      state.dragStartIdx = nearestIdx(e.clientX);
-      state.dragEndIdx = state.dragStartIdx;
-    };
-    svg.onpointermove = (e) => {
-      const idx = nearestIdx(e.clientX);
-      const pt = curve[idx];
-      const cx = xAt(idx);
-      const cy = yAt(pt.val);
-      const vl = svg.querySelector("#ch-vline");
-      const hl = svg.querySelector("#ch-hline");
-      const dt = svg.querySelector("#ch-dot");
-      if (vl) {
-        vl.setAttribute("x1", cx);
-        vl.setAttribute("x2", cx);
-        vl.setAttribute("visibility", "visible");
-      }
-      if (hl) {
-        hl.setAttribute("y1", cy);
-        hl.setAttribute("y2", cy);
-        hl.setAttribute("visibility", "visible");
-      }
-      if (dt) {
-        dt.setAttribute("cx", cx);
-        dt.setAttribute("cy", cy);
-        dt.setAttribute("visibility", "visible");
-      }
-
-      if (state.isChartDragging && state.dragStartIdx !== null) {
-        state.dragEndIdx = idx;
-        const a = Math.min(state.dragStartIdx, state.dragEndIdx);
-        const b = Math.max(state.dragStartIdx, state.dragEndIdx);
-        if (b > a) {
-          const slice = curve.slice(a + 1, b + 1).map((c) => c.raw);
-          const dPnl = curve[b].raw.cum_pnl - curve[a].raw.cum_pnl;
-          const wins = slice.filter((x) => x.trade_pnl > 0).length;
-          const wr = slice.length ? (wins / slice.length) * 100 : 0;
-          const maxDd = Math.max(...slice.map((x) => x.drawdown_pct), 0);
-          $("chart-scrub-hud").innerHTML =
-            `<span>Range <strong>${esc(curve[a].label)} → ${esc(curve[b].label)}</strong></span>` +
-            `<span>Δ <strong class="${clsSign(dPnl)}">${fmtMoney(dPnl, true)}</strong></span>` +
-            `<span><strong>${slice.length}</strong> trades (${wr.toFixed(0)}% WR)</span>` +
-            `<span>Max DD <strong>-${maxDd.toFixed(2)}%</strong></span>`;
-        }
-        renderPerfChart();
-        return;
-      }
-
-      if (state.chartMode !== "daily") {
-        const r = pt.raw;
-        $("chart-scrub-hud").innerHTML =
-          `<span>${esc(String(r.date || "").slice(0, 16))}</span>` +
-          `<strong>#${r.index} · ${esc(r.symbol)} ${esc(r.direction || "")}</strong>` +
-          `<span>Trade <strong class="${clsSign(r.trade_pnl)}">${fmtMoney(r.trade_pnl, true)} (${r.trade_r >= 0 ? "+" : ""}${Number(r.trade_r || 0).toFixed(2)}R)</strong></span>` +
-          `<span>Cum P&amp;L <strong class="${clsSign(r.cum_pnl)}">${fmtMoney(r.cum_pnl, true)}</strong></span>` +
-          `<span>Balance <strong>${fmtMoney(r.balance, false)}</strong></span>` +
-          `<span>DD <strong>-${Math.abs(Number(r.drawdown_pct || 0)).toFixed(2)}%</strong></span>`;
-      }
-
-      if (tooltip) {
-        tooltip.classList.remove("hidden");
-        const rect = wrap.getBoundingClientRect();
-        const flipLeft = cx > w * 0.62;
-        tooltip.style.left = `${Math.max(8, flipLeft ? cx - 210 : cx + 14)}px`;
-        tooltip.style.top = `${Math.max(8, Math.min(rect.height - 125, cy - 28))}px`;
-        tooltip.innerHTML =
-          state.chartMode === "daily"
+    if (FX) {
+      FX.attachInteractiveViewport(svg, {
+        dataKey,
+        totalLen: fullCurve.length,
+        sliceStart: vp.start,
+        sliceLen: curve.length,
+        width: w,
+        height: h,
+        pad,
+        minVal: minV,
+        maxVal: maxV,
+        formatY: fmtAxis,
+        getXLabel: (localIdx) => String(curve[localIdx]?.label || "").slice(5, 16) || `#${vp.start + localIdx + 1}`,
+        onHover: (localIdx) => {
+          const pt = curve[localIdx];
+          if (!pt || state.chartMode === "daily") return;
+          const r = pt.raw;
+          if ($("chart-scrub-hud")) {
+            $("chart-scrub-hud").innerHTML =
+              `<span>${esc(String(r.date || "").slice(0, 16))}</span>` +
+              `<strong>#${r.index} · ${esc(r.symbol)} ${esc(r.direction || "")}</strong>` +
+              `<span>Trade <strong class="${clsSign(r.trade_pnl)}">${fmtMoney(r.trade_pnl, true)} (${r.trade_r >= 0 ? "+" : ""}${Number(r.trade_r || 0).toFixed(2)}R)</strong></span>` +
+              `<span>Cum P&amp;L <strong class="${clsSign(r.cum_pnl)}">${fmtMoney(r.cum_pnl, true)}</strong></span>` +
+              `<span>Balance <strong>${fmtMoney(r.balance, false)}</strong></span>` +
+              `<span>DD <strong>-${Math.abs(Number(r.drawdown_pct || 0)).toFixed(2)}%</strong></span>`;
+          }
+        },
+        getTooltipHtml: (localIdx) => {
+          const pt = curve[localIdx];
+          if (!pt) return "";
+          return state.chartMode === "daily"
             ? `<div class="tt-head"><span>${esc(pt.label)}</span><span>${pt.raw.trades}t</span></div>
                <div class="tt-row"><span>Daily Net</span><strong class="${clsSign(pt.raw.net_pnl)}">${fmtMoney(pt.raw.net_pnl, true)}</strong></div>
                <div class="tt-row"><span>Win Rate</span><strong>${pt.raw.wins}W · ${pt.raw.total_r}R</strong></div>`
@@ -1772,21 +1944,10 @@
                <div class="tt-row"><span>Cumulative</span><strong class="${clsSign(pt.raw.cum_pnl)}">${fmtMoney(pt.raw.cum_pnl, true)} (${Number(pt.raw.cum_return_pct || 0) >= 0 ? "+" : ""}${Number(pt.raw.cum_return_pct || 0).toFixed(2)}%)</strong></div>
                <div class="tt-row"><span>Balance</span><strong>${fmtMoney(pt.raw.balance, false)}</strong></div>
                <div class="tt-row"><span>Drawdown</span><strong>-${Math.abs(Number(pt.raw.drawdown_pct || 0)).toFixed(2)}%</strong></div>`;
-      }
-    };
-    svg.onpointerup = () => {
-      state.isChartDragging = false;
-    };
-    svg.onpointerleave = () => {
-      if (tooltip) tooltip.classList.add("hidden");
-      const vl = svg.querySelector("#ch-vline");
-      const hl = svg.querySelector("#ch-hline");
-      const dt = svg.querySelector("#ch-dot");
-      if (vl) vl.setAttribute("visibility", "hidden");
-      if (hl) hl.setAttribute("visibility", "hidden");
-      if (dt) dt.setAttribute("visibility", "hidden");
-      if (state.isChartDragging) state.isChartDragging = false;
-    };
+        },
+        onViewportChange: () => renderPerfChart(),
+      });
+    }
   }
 
   // ---- 6-Pillar Jervis Score Hexagonal Radar ----
@@ -1819,11 +1980,23 @@
       .map((p, i) => pt(i, Math.max(0.05, p.score / 100)).map((v) => v.toFixed(1)).join(","))
       .join(" ");
     out += `<polygon points="${dataPoly}" fill="var(--accent)" fill-opacity="0.22" stroke="var(--accent)" stroke-width="2" />`;
+    const radarPts = [];
     pillars.forEach((p, i) => {
       const [x, y] = pt(i, Math.max(0.05, p.score / 100));
-      out += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="var(--accent)"><title>${esc(p.label)}: ${p.score}/100 (${p.weight}% wt)</title></circle>`;
+      const [ox, oy] = pt(i, 1.0);
+      out += `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.5" fill="var(--accent)"></circle>`;
+      const tipHtml = `<div class="tt-head"><span>${esc(p.label)}</span><span class="mono pos">${Number(p.score).toFixed(1)}/100</span></div>
+          <div class="tt-row"><span>Pillar Weight</span><strong>${p.weight}%</strong></div>
+          <div class="tt-row"><span>Weighted Contrib</span><strong>${((Number(p.score) * Number(p.weight)) / 100).toFixed(1)} pts</strong></div>`;
+      radarPts.push({ x, y, html: tipHtml });
+      if (Math.hypot(ox - x, oy - y) > 10) {
+        radarPts.push({ x: ox, y: oy, html: tipHtml });
+      }
     });
     svg.innerHTML = out;
+    if (window.JervisChartFX && radarPts.length) {
+      window.JervisChartFX.attachPointTooltip(svg, radarPts, { width: 260, height: 220, maxDist: 56 });
+    }
 
     // Bot Split Strip (matches exact 4-row layout in screenshot)
     const strip = $("bot-split-strip");
@@ -2070,18 +2243,29 @@
     const step = (w - padL - padR) / Math.max(rows.length, 1);
     const bw = Math.max(5, step * 0.68);
     let out = `<line x1="${padL}" y1="${midY}" x2="${w - padR}" y2="${midY}" stroke="var(--border)" />`;
+    const tipPts = [];
     rows.forEach((r, i) => {
       const val = Number(r.net_pnl || 0);
       const bh = (Math.abs(val) / maxAbs) * halfH;
       const x = padL + i * step + (step - bw) / 2;
       const y = val >= 0 ? midY - bh : midY;
       const col = val >= 0 ? "var(--green)" : "var(--red)";
-      out += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, bh).toFixed(1)}" rx="2" fill="${col}" opacity="0.85"><title>${esc(r[labelKey])}: ${fmtMoney(val, true)} (${r.trades}t, ${r.win_rate}% WR)</title></rect>`;
+      out += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(1, bh).toFixed(1)}" rx="2" fill="${col}" opacity="0.85"></rect>`;
+      tipPts.push({
+        x: x + bw / 2,
+        y: val >= 0 ? y : y + Math.max(1, bh),
+        html: `<div class="tt-head"><span>${esc(r[labelKey])}</span><span class="mono muted">${r.trades}t</span></div>
+          <div class="tt-row"><span>Net P&amp;L</span><strong class="${clsSign(val)}">${fmtMoney(val, true)}</strong></div>
+          <div class="tt-row"><span>Win Rate</span><strong>${r.win_rate}%</strong></div>`,
+      });
       if (rows.length <= 8 || i % 3 === 0) {
         out += `<text x="${(x + bw / 2).toFixed(1)}" y="${h - 8}" text-anchor="middle" fill="var(--muted)" font-size="9">${esc(String(r[labelKey]).slice(0, 5))}</text>`;
       }
     });
     svg.innerHTML = out;
+    if (window.JervisChartFX && tipPts.length) {
+      window.JervisChartFX.attachPointTooltip(svg, tipPts, { width: w, height: h, maxDist: 44 });
+    }
   }
 
   function renderMaeMfeScatter() {
@@ -2100,13 +2284,32 @@
       <text x="${w / 2}" y="${h - 6}" text-anchor="middle" fill="var(--muted)" font-size="10">MAE (Adverse R)</text>
       <text x="12" y="${h / 2}" text-anchor="middle" fill="var(--muted)" font-size="10" transform="rotate(-90 12 ${h / 2})">MFE (Favorable R)</text>
     `;
+    const scPts = [];
     pts.forEach((p) => {
       const cx = pad.l + (Number(p.mae_r || 0) / maxX) * iw;
       const cy = h - pad.b - (Number(p.mfe_r || 0) / maxY) * ih;
       const col = p.outcome === "WIN" ? "var(--green)" : "var(--red)";
-      out += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4" fill="${col}" opacity="0.78"><title>${esc(p.canonical_symbol)} ${p.r_multiple}R | MAE=${p.mae_r}R, MFE=${p.mfe_r}R</title></circle>`;
+      out += `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4" fill="${col}" opacity="0.78"></circle>`;
+      scPts.push({
+        x: cx,
+        y: cy,
+        trade: p,
+        html: `<div class="tt-head"><span>${esc(p.canonical_symbol)} ${esc(p.direction || "")}</span><span class="${p.outcome === "WIN" ? "pos" : "neg"}">${esc(p.outcome)}</span></div>
+          <div class="tt-row"><span>Net / R</span><strong class="${clsSign(p.net_pnl)}">${fmtMoney(p.net_pnl, true)} (${p.r_multiple}R)</strong></div>
+          <div class="tt-row"><span>MAE / MFE</span><strong>${p.mae_r}R / ${p.mfe_r}R</strong></div>`,
+      });
     });
     svg.innerHTML = out;
+    if (window.JervisChartFX && scPts.length) {
+      window.JervisChartFX.attachPointTooltip(svg, scPts, {
+        width: w,
+        height: h,
+        maxDist: 36,
+        onClick: (pt) => {
+          if (pt.trade?.position_id) openTradeDrawer(pt.trade.position_id);
+        },
+      });
+    }
 
     const excs = state.live?.intelligence?.excursions || {};
     const items = Object.values(excs).filter((e) => e.sample_trades > 0);
@@ -2628,9 +2831,27 @@
 
   // ---- Wire Controls ----
   function bindEvents() {
-    // Live Scroll-Position HUD (rail + percentage + active section title in sticky footer)
+    // Global Tactile Press Feedback for EVERY interactive button across the entire app
+    document.addEventListener(
+      "pointerdown",
+      (e) => {
+        const target = e.target?.closest?.(
+          "button, .btn-primary, .btn-secondary, .btn-danger, .seg-btn, .nav-btn, .gloom-ws-btn, .scope-btn, .unit-btn, .cmd-chip, .askb-pill, .ap-pill, .go-btn, .icon-btn, .mkt-tab, .wb-btn, .wb-tab, .preset-btn, .tape-chip, .imap-tile, .tm-tile"
+        );
+        if (!target || target.disabled) return;
+        target.classList.add("btn-pressed");
+        const clear = () => target.classList.remove("btn-pressed");
+        setTimeout(clear, 160);
+      },
+      { passive: true }
+    );
+
+    // Live Scroll-Position HUD (rAF-throttled, fixed-width badge -> zero footer reflow/jitter!)
     const contentEl = document.querySelector("main.content");
+    let hudRaf = 0;
+    let lastHudText = "";
     function updateScrollHud() {
+      hudRaf = 0;
       const rail = $("scroll-progress-rail");
       const pill = $("scroll-pos-pill");
       if (!contentEl || !rail || !pill) return;
@@ -2638,27 +2859,20 @@
       const st = contentEl.scrollTop;
       const pct = maxScroll > 4 ? Math.min(100, Math.round((st / maxScroll) * 100)) : 0;
       rail.style.width = `${pct}%`;
-      // Find first visible card/widget title inside active view
-      let secLbl = "";
-      const activeView = document.querySelector(".view.active");
-      if (activeView) {
-        const cTop = contentEl.getBoundingClientRect().top;
-        const heads = activeView.querySelectorAll(".card-title, .wb-wtitle");
-        for (const h of heads) {
-          const r = h.getBoundingClientRect();
-          if (r.bottom >= cTop + 10) {
-            secLbl = (h.textContent || "").replace(/^::\s*/, "").trim().slice(0, 22);
-            break;
-          }
-        }
+      const nextText = maxScroll <= 4 ? "↕ ALL" : pct === 0 ? "↕ TOP" : pct >= 99 ? "↕ END" : `↕ ${pct}%`;
+      if (nextText !== lastHudText) {
+        lastHudText = nextText;
+        pill.textContent = nextText;
       }
-      const posWord = maxScroll <= 4 ? "ALL" : pct === 0 ? "TOP" : pct >= 99 ? "END" : `${pct}%`;
-      pill.textContent = secLbl ? `↕ ${posWord} · ${secLbl}` : `↕ ${posWord} · ${pct}%`;
+      pill.title = `Workspace scroll position: ${pct}%`;
+    }
+    function scheduleScrollHud() {
+      if (!hudRaf) hudRaf = requestAnimationFrame(updateScrollHud);
     }
     if (contentEl) {
-      contentEl.addEventListener("scroll", updateScrollHud, { passive: true });
-      window.addEventListener("resize", updateScrollHud, { passive: true });
-      setTimeout(updateScrollHud, 250);
+      contentEl.addEventListener("scroll", scheduleScrollHud, { passive: true });
+      window.addEventListener("resize", scheduleScrollHud, { passive: true });
+      setTimeout(scheduleScrollHud, 250);
     }
 
     // Sidebar navigation
@@ -2690,11 +2904,17 @@
     $("btn-open-bot-dashboard")?.addEventListener("click", () =>
       document.querySelector('.nav-btn[data-view="dashboard"]')?.click()
     );
-    $("btn-refresh-markets")?.addEventListener("click", async () => {
-      await api("/api/terminal/markets/refresh", { method: "POST" });
-      toast("Refreshed market data, NSE Kenya & news feeds");
-      refreshObservatoryData();
-    });
+    $("btn-refresh-markets")?.addEventListener("click", () =>
+      withButtonFeedback(
+        $("btn-refresh-markets"),
+        "Refreshing…",
+        async () => {
+          await api("/api/terminal/markets/refresh", { method: "POST" });
+          await refreshObservatoryData();
+        },
+        "Refreshed market data, NSE Kenya & news feeds"
+      )
+    );
     document.querySelectorAll("#movers-scope-group .seg-btn").forEach((b) =>
       b.addEventListener("click", () => {
         document.querySelectorAll("#movers-scope-group .seg-btn").forEach((x) => x.classList.toggle("active", x === b));
@@ -2862,9 +3082,17 @@
     ["tl-symbol", "tl-outcome", "tl-direction", "tl-shadow"].forEach((id) =>
       $(id).addEventListener("change", refreshObservatoryData)
     );
-    $("btn-export-csv").addEventListener("click", () => {
-      window.location.href = `/api/observatory/export/csv?bot=${encodeURIComponent(state.botScope)}`;
-    });
+    $("btn-export-csv").addEventListener("click", () =>
+      withButtonFeedback(
+        $("btn-export-csv"),
+        "Exporting…",
+        () =>
+          downloadUrlAsFile(
+            `/api/observatory/export/csv?bot=${encodeURIComponent(state.botScope)}`,
+            `jervis_trades_${state.botScope}.csv`
+          )
+      )
+    );
     $("btn-view-all-trades").addEventListener("click", () =>
       document.querySelector('.nav-btn[data-view="tradelog"]').click()
     );
@@ -2873,44 +3101,88 @@
     );
 
     // Autopilot & Evolution Actions
-    $("btn-run-rollover").addEventListener("click", async () => {
-      await api("/api/autopilot/rollover", { method: "POST" });
-      toast("Daily Rollover + Nightly Dreamer completed");
-      refreshAll();
-    });
-    $("btn-run-evolution").addEventListener("click", async () => {
-      await api("/api/autopilot/evolution", { method: "POST" });
-      toast("Weekend Evolution 5-Gate Gauntlet completed");
-      refreshAll();
-    });
-    $("btn-run-dream").addEventListener("click", async () => {
-      await api("/api/memory/dream", { method: "POST", body: JSON.stringify({ allow_llm: false }) });
-      toast("Dream consolidation indexed into FTS5 Memory");
-      refreshAll();
-    });
-    $("btn-memory-search").addEventListener("click", async () => {
-      const q = encodeURIComponent(($("memory-search-input").value || "").trim());
-      const res = await api(`/api/memory/search?q=${q}`);
-      renderMemoryEpisodes(res.episodes || []);
-    });
+    $("btn-run-rollover").addEventListener("click", () =>
+      withButtonFeedback(
+        $("btn-run-rollover"),
+        "Running…",
+        async () => {
+          await api("/api/autopilot/rollover", { method: "POST" });
+          await refreshAll();
+        },
+        "Daily Rollover + Nightly Dreamer completed"
+      )
+    );
+    $("btn-run-evolution").addEventListener("click", () =>
+      withButtonFeedback(
+        $("btn-run-evolution"),
+        "Evolving…",
+        async () => {
+          await api("/api/autopilot/evolution", { method: "POST" });
+          await refreshAll();
+        },
+        "Weekend Evolution 5-Gate Gauntlet completed"
+      )
+    );
+    $("btn-run-dream").addEventListener("click", () =>
+      withButtonFeedback(
+        $("btn-run-dream"),
+        "Dreaming…",
+        async () => {
+          await api("/api/memory/dream", { method: "POST", body: JSON.stringify({ allow_llm: false }) });
+          await refreshAll();
+        },
+        "Dream consolidation indexed into FTS5 Memory"
+      )
+    );
+    $("btn-memory-search").addEventListener("click", () =>
+      withButtonFeedback(
+        $("btn-memory-search"),
+        "Searching…",
+        async () => {
+          const q = encodeURIComponent(($("memory-search-input").value || "").trim());
+          const res = await api(`/api/memory/search?q=${q}`);
+          renderMemoryEpisodes(res.episodes || []);
+          return res.episodes?.length || 0;
+        },
+        (n) => `Found ${n} matching memory episode(s)`
+      )
+    );
 
     // System Mode & Emergency Flatten
-    $("btn-resume-sys").addEventListener("click", async () => {
-      await api("/api/system/resume", { method: "POST", body: JSON.stringify({ reason: "Observatory Resume" }) });
-      toast("System resumed RUNNING");
-      refreshAll();
-    });
-    $("btn-pause-sys").addEventListener("click", async () => {
-      await api("/api/system/pause", { method: "POST", body: JSON.stringify({ reason: "Observatory Pause" }) });
-      toast("System PAUSED");
-      refreshAll();
-    });
+    $("btn-resume-sys").addEventListener("click", () =>
+      withButtonFeedback(
+        $("btn-resume-sys"),
+        "Resuming…",
+        async () => {
+          await api("/api/system/resume", { method: "POST", body: JSON.stringify({ reason: "Observatory Resume" }) });
+          await refreshAll();
+        },
+        "System resumed RUNNING"
+      )
+    );
+    $("btn-pause-sys").addEventListener("click", () =>
+      withButtonFeedback(
+        $("btn-pause-sys"),
+        "Pausing…",
+        async () => {
+          await api("/api/system/pause", { method: "POST", body: JSON.stringify({ reason: "Observatory Pause" }) });
+          await refreshAll();
+        },
+        "System PAUSED"
+      )
+    );
     if ($("btn-watchdog-reset")) {
-      $("btn-watchdog-reset").addEventListener("click", async () => {
-        await api("/api/ops/watchdog/reset", { method: "POST" });
-        toast("Watchdog recovery budget reset");
-        refreshAll();
-      });
+      $("btn-watchdog-reset").addEventListener("click", () =>
+        withButtonFeedback(
+          $("btn-watchdog-reset"),
+          "Resetting…",
+          async () => {
+            await api("/api/ops/watchdog/reset", { method: "POST" });
+            await refreshAll();
+          },
+          "Watchdog recovery budget reset"
+        )
+      );
     }
     $("btn-emergency-flatten").addEventListener("click", () => {
       $("flatten-confirm-input").value = "";
@@ -3031,6 +3303,9 @@
     fmtMoney,
     clsSign,
     downloadCsvRows,
+    downloadUrlAsFile,
+    copyText,
+    withButtonFeedback,
     runTerminalCommand,
     refreshObservatoryData,
     switchView(viewId) {
@@ -3065,28 +3340,48 @@
 
     $("btn-desk-popout")?.addEventListener("click", async () => {
       const curView = state.view || "workbench";
-      if (window.pywebview?.api?.open_detached_window) {
-        await window.pywebview.api.open_detached_window(curView, `Jervis Terminal — ${curView.toUpperCase()}`);
-        toast(`Opened detached ${curView.toUpperCase()} desktop window`);
-      } else {
-        window.open(`${window.location.origin}/?desktop=1&view=${encodeURIComponent(curView)}`, "_blank", "width=1280,height=820");
+      try {
+        if (window.pywebview?.api?.open_detached_window) {
+          await window.pywebview.api.open_detached_window(curView, `Jervis Terminal — ${curView.toUpperCase()}`);
+          toast(`Opened detached ${curView.toUpperCase()} desktop window`);
+        } else {
+          window.open(`${window.location.origin}/?desktop=1&view=${encodeURIComponent(curView)}`, "_blank", "width=1280,height=820");
+          toast(`Opened ${curView.toUpperCase()} in new window`);
+        }
+      } catch (err) {
+        toast(`Pop Out failed: ${err?.message || err}`);
       }
     });
     $("btn-desk-pin")?.addEventListener("click", async () => {
       if (!window.pywebview?.api?.toggle_always_on_top) return toast("Always-on-top requires Desktop App mode");
-      const res = await window.pywebview.api.toggle_always_on_top();
-      const btn = $("btn-desk-pin");
-      btn?.classList.toggle("active", Boolean(res?.always_on_top));
-      btn?.setAttribute("aria-pressed", res?.always_on_top ? "true" : "false");
-      toast(res?.always_on_top ? "Window pinned Always-on-Top" : "Window unpinned");
+      try {
+        const res = await window.pywebview.api.toggle_always_on_top();
+        const btn = $("btn-desk-pin");
+        btn?.classList.toggle("active", Boolean(res?.always_on_top));
+        btn?.setAttribute("aria-pressed", res?.always_on_top ? "true" : "false");
+        toast(res?.always_on_top ? "Window pinned Always-on-Top" : "Window unpinned");
+      } catch (err) {
+        toast(`Pin failed: ${err?.message || err}`);
+      }
     });
     $("btn-desk-fullscreen")?.addEventListener("click", async () => {
-      if (window.pywebview?.api?.toggle_fullscreen) {
-        await window.pywebview.api.toggle_fullscreen();
-      } else if (!document.fullscreenElement) {
-        document.documentElement.requestFullscreen?.();
-      } else {
-        document.exitFullscreen?.();
+      const btn = $("btn-desk-fullscreen");
+      try {
+        if (window.pywebview?.api?.toggle_fullscreen) {
+          await window.pywebview.api.toggle_fullscreen();
+          btn?.classList.toggle("active");
+          toast("Toggled fullscreen mode");
+        } else if (!document.fullscreenElement) {
+          await document.documentElement.requestFullscreen?.();
+          btn?.classList.add("active");
+          toast("Entered fullscreen");
+        } else {
+          await document.exitFullscreen?.();
+          btn?.classList.remove("active");
+          toast("Exited fullscreen");
+        }
+      } catch (err) {
+        toast(`Fullscreen error: ${err?.message || err}`);
       }
     });
   })();

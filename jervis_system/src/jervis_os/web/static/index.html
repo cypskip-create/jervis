@@ -15,7 +15,7 @@
   </script>
   <title>Jervis Autonomous Trading OS v2 — Terminal Workstation</title>
   <link rel="icon" type="image/x-icon" href="/static/jervis_icon.ico" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.3" />
 </head>
 <body>
   <div class="app-shell">
@@ -53,6 +53,10 @@
         <button type="button" class="nav-btn" data-view="quant">
           <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 12.5L5.5 7l3 3L13.5 3.5"/><circle cx="5.5" cy="7" r="1.2" fill="currentColor"/><circle cx="8.5" cy="10" r="1.2" fill="currentColor"/><circle cx="13.5" cy="3.5" r="1.2" fill="currentColor"/></svg>
           <span>Quant Lab</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="desks">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="9" rx="1.2"/><path d="M5 14h6M8 11.5V14M4 8.5l2.5-2.5 2 1.8L12 4.5"/></svg>
+          <span>Wall St Desks</span>
         </button>
         <button type="button" class="nav-btn" data-view="journal">
           <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="11" rx="1.5"/><path d="M5 1.8v2.4M11 1.8v2.4M2 6.5h12"/></svg>
@@ -101,77 +105,11 @@
         </div>
 
         <div class="topbar-controls">
-          <form id="global-go-form" class="go-bar" autocomplete="off">
+          <form id="global-go-form" class="go-bar" autocomplete="off" style="position:relative">
             <span class="go-prefix">&gt;</span>
-            <input type="text" id="global-go-input" class="go-input" list="go-command-list" placeholder="EURUSD GP, BI, BQNT… (Ctrl+K)" aria-label="Terminal GO command" />
+            <input type="text" id="global-go-input" class="go-input" placeholder="NVDA GP, BMAP V, CA10Y WB, ASKB… (Ctrl+K)" aria-label="Terminal GO command" />
             <button type="submit" class="go-btn">GO</button>
-            <datalist id="go-command-list">
-              <option value="SCOM GP"></option>
-              <option value="SCOM FA"></option>
-              <option value="SCOM ANR"></option>
-              <option value="SCOM OMON"></option>
-              <option value="SCOM RV"></option>
-              <option value="SCOM ERN"></option>
-              <option value="SCOM FIL"></option>
-              <option value="SCOM HDS"></option>
-              <option value="SCOM SPLC"></option>
-              <option value="WORKBENCH"></option>
-              <option value="WEI"></option>
-              <option value="SECP"></option>
-              <option value="SOVR"></option>
-              <option value="CHOKE"></option>
-              <option value="DOCS"></option>
-              <option value="MMF"></option>
-              <option value="FG"></option>
-              <option value="RRG"></option>
-              <option value="KELLY"></option>
-              <option value="EQTY FA"></option>
-              <option value="KCB FA"></option>
-              <option value="EABL FA"></option>
-              <option value="SCBK FA"></option>
-              <option value="NSE"></option>
-              <option value="MOST"></option>
-              <option value="POLY"></option>
-              <option value="EURUSD GP"></option>
-              <option value="XAUUSD GP"></option>
-              <option value="NAS100 GP"></option>
-              <option value="BTCUSDT GP"></option>
-              <option value="USDKES GP"></option>
-              <option value="G"></option>
-              <option value="G1"></option>
-              <option value="G2"></option>
-              <option value="G3"></option>
-              <option value="GIP"></option>
-              <option value="MAPS"></option>
-              <option value="IMAP"></option>
-              <option value="OPT"></option>
-              <option value="ML"></option>
-              <option value="OVME"></option>
-              <option value="YAS"></option>
-              <option value="EMSX"></option>
-              <option value="LEDGER"></option>
-              <option value="BTCUSDT DEPTH"></option>
-              <option value="BI"></option>
-              <option value="BECO"></option>
-              <option value="INDX"></option>
-              <option value="BQNT"></option>
-              <option value="BQL"></option>
-              <option value="PORT"></option>
-              <option value="CORR"></option>
-              <option value="RMS"></option>
-              <option value="TOP"></option>
-              <option value="TREN"></option>
-              <option value="ECO"></option>
-              <option value="FXC"></option>
-              <option value="CRYP"></option>
-              <option value="MACRO"></option>
-              <option value="VOL"></option>
-              <option value="HRP"></option>
-              <option value="ALPHA"></option>
-              <option value="ASKB"></option>
-              <option value="WAREHOUSE"></option>
-              <option value="BOTS"></option>
-            </datalist>
+            <div id="go-autocomplete-menu" class="go-ac-menu hidden" role="listbox" aria-label="Terminal GO command suggestions"></div>
           </form>
 
           <button type="button" id="btn-open-askb" class="askb-pill" title="Open ASKB Research Copilot (Alt+A)">ASKB</button>
@@ -659,6 +597,8 @@
               <label class="inline-check"><input type="checkbox" class="cb-study" data-study="bb" /> Bollinger</label>
               <label class="inline-check"><input type="checkbox" class="cb-study" data-study="sr" checked /> PWH/PWL/WO</label>
               <label class="inline-check"><input type="checkbox" class="cb-study" data-study="positions" checked /> MT5 Entry/SL/TP</label>
+              <label class="inline-check"><input type="checkbox" class="cb-study" data-study="smc_waves" /> SMC Waves</label>
+              <label class="inline-check"><input type="checkbox" class="cb-study" data-study="smc_liq" /> Liq Pools</label>
               <div class="seg-group" id="pro-subpanel-group" style="margin-left:auto">
                 <button type="button" class="seg-btn active" data-sub="volume">Vol</button>
                 <button type="button" class="seg-btn" data-sub="rsi">RSI 14</button>
@@ -845,24 +785,28 @@
             </div>
           </section>
 
-          <!-- Upgraded Global Macro & Policy Map (MAPS <GO>) + Region Inspector -->
-          <section class="card contain-region gloom-pane">
-            <div class="card-head">
+          <!-- Upgraded Global BMAP <GO>: Live Maritime Tankers AIS, Chokepoints, 10Y Yields, FX & Macro Map -->
+          <section class="card contain-region gloom-pane" id="bmap-section">
+            <div class="card-head" style="flex-wrap:wrap;gap:6px">
               <div class="title-row">
-                <h2 class="card-title gloom-title">:: Global Macro &amp; Policy Map (MAPS)</h2>
-                <span class="card-sub" id="maps-selected-summary">Kenya (NSE / CBK) highlighted · Click any node to inspect</span>
+                <h2 class="card-title gloom-title">:: Global BMAP — Maritime Tankers, Oil, Yields &amp; Macro</h2>
+                <span class="card-sub" id="maps-selected-summary">Live AIS vessels, oil chokepoints &amp; sovereign yields · Scroll to zoom, drag to pan, double-click reset</span>
               </div>
-              <div class="head-actions">
+              <div class="head-actions" style="flex-wrap:wrap">
                 <div class="seg-group" id="maps-layer-group" role="group" aria-label="Map metric layer">
-                  <button type="button" class="seg-btn active" data-layer="policy">Policy Rate</button>
-                  <button type="button" class="seg-btn" data-layer="real">Real Rate</button>
+                  <button type="button" class="seg-btn active" data-layer="maritime">Maritime &amp; Oil (BMAP V)</button>
+                  <button type="button" class="seg-btn" data-layer="policy">Policy Rate</button>
+                  <button type="button" class="seg-btn" data-layer="yield10y">10Y Yield</button>
+                  <button type="button" class="seg-btn" data-layer="fx">FX 1D%</button>
                   <button type="button" class="seg-btn" data-layer="equity">Equity 1D%</button>
+                  <button type="button" class="seg-btn" data-layer="real">Real Rate</button>
                   <button type="button" class="seg-btn" data-layer="gdp">GDP %</button>
                 </div>
                 <div class="seg-group" id="maps-region-group" role="group" aria-label="Map region filter">
                   <button type="button" class="seg-btn active" data-reg="ALL">Global</button>
                   <button type="button" class="seg-btn" data-reg="Africa">Africa &amp; KE</button>
-                  <button type="button" class="seg-btn" data-reg="Europe">Europe</button>
+                  <button type="button" class="seg-btn" data-reg="MiddleEast">Hormuz / Suez</button>
+                  <button type="button" class="seg-btn" data-reg="Europe">Europe &amp; AIS</button>
                   <button type="button" class="seg-btn" data-reg="Americas">Americas</button>
                   <button type="button" class="seg-btn" data-reg="Asia-Pacific">Asia</button>
                 </div>
@@ -874,7 +818,7 @@
                 <div id="maps-hover-tip" class="chart-tooltip hidden"></div>
               </div>
               <aside class="maps-inspector" id="maps-inspector-card">
-                <div class="muted mono" style="font-size:11px">Click any country marker on the map…</div>
+                <div class="muted mono" style="font-size:11px">Click any country, oil chokepoint, or live AIS vessel…</div>
               </aside>
             </div>
           </section>
@@ -908,6 +852,7 @@
                 <button type="button" class="seg-btn" data-preset="kenya_nse">Kenya NSE</button>
                 <button type="button" class="seg-btn" data-preset="macro">Global Macro</button>
                 <button type="button" class="seg-btn" data-preset="monitor">Trading Monitor</button>
+                <button type="button" class="seg-btn" data-preset="wallst">Wall St Quant</button>
               </div>
               <span class="wb-link-status mono" id="wb-linked-ticker-pill" title="Active linked security across all Amber-linked panes">🔗 SCOM:NSE</span>
               <form id="wb-ticker-jump-form" class="wb-jump-form" autocomplete="off">
@@ -1115,12 +1060,16 @@
             </div>
 
             <div class="card contain-region">
-              <div class="card-head"><h2 class="card-title">Bond &amp; Kenya T-Bill Yield Pricer (YAS)</h2></div>
+              <div class="card-head"><h2 class="card-title">Bond &amp; Sovereign Yield Pricer (YAS — Canada GoC / Kenya T-Bill / USD)</h2></div>
               <form id="quant-yas-form" class="filter-bar">
-                <select id="yas-mode" class="ctrl-select"><option value="KENYA_TBILL">Kenya T-Bill (KES)</option><option value="COUPON_BOND">Coupon Bond</option></select>
+                <select id="yas-mode" class="ctrl-select">
+                  <option value="KENYA_TBILL">Kenya T-Bill (KES)</option>
+                  <option value="CANADA_GOC">Canada GoC Bond (CAD)</option>
+                  <option value="COUPON_BOND">US / Global Coupon Bond</option>
+                </select>
                 <input type="number" id="yas-fv" class="ctrl-input mono" style="width:96px" value="500000" step="1000" title="Face Value" />
                 <input type="number" id="yas-yield" class="ctrl-input mono" style="width:68px" value="8.75" step="0.05" title="Yield %" />
-                <select id="yas-tenor" class="ctrl-select"><option value="91">91d</option><option value="182">182d</option><option value="364">364d</option></select>
+                <select id="yas-tenor" class="ctrl-select"><option value="91">91d / 2Y</option><option value="182">182d / 5Y</option><option value="364">364d / 10Y</option></select>
                 <button type="submit" class="btn-primary">Calculate</button>
               </form>
               <div id="quant-yas-out" class="sheet-kpi-strip"></div>
@@ -1171,6 +1120,551 @@
               <div id="quant-l1-output" class="stack-list"></div>
             </div>
           </section>
+        </section>
+
+        <!-- ================= VIEW 2E: WALL STREET MULTI-DESK WORKSTATION (v3) ================= -->
+        <section id="view-desks" class="view">
+          <section class="card" style="padding-bottom:10px">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Wall Street Institutional Multi-Desk Suite (Terminal v3)</h2>
+                <span class="card-sub">ALTD · MYQ · Weighted IMAP · 4-Agent Debate · SMC/AI Lens · 1k/10k Monte Carlo · Order Flow · QF-Lib · Jane St MM · QuantMind</span>
+              </div>
+            </div>
+            <div class="seg-group desks-tabs" id="desks-tab-bar" role="tablist" aria-label="Wall Street Desks">
+              <button type="button" class="seg-btn active" data-dtab="altd">ALTD · IMAP · MYQ · WEI</button>
+              <button type="button" class="seg-btn" data-dtab="debate">01 Hedge Fund Desk</button>
+              <button type="button" class="seg-btn" data-dtab="smc_lens">03/04 SMC &amp; AI Lens</button>
+              <button type="button" class="seg-btn" data-dtab="forecast">06 Forecast &amp; 10k MC</button>
+              <button type="button" class="seg-btn" data-dtab="flow">07 Order Flow</button>
+              <button type="button" class="seg-btn" data-dtab="lab">08 QF-Lib · Factors · ZBot</button>
+              <button type="button" class="seg-btn" data-dtab="mm">05 Jane St MM</button>
+              <button type="button" class="seg-btn" data-dtab="qmind">QuantMind &amp; Vault</button>
+            </div>
+          </section>
+
+          <!-- PANE 1: ALTD <GO> + IMAP WEIGHTED TREEMAP + MYQ FX SWAPS + REGIONAL WEI/EXT + EVENTS -->
+          <div id="desk-pane-altd" class="desk-pane">
+            <section class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">ALTD &lt;GO&gt; — Alternative Data (Foot Traffic vs Web Traffic YoY %)</h2>
+                  <span class="card-sub mono" id="altd-title-meta">Placer.ai Footfall &amp; Similarweb Web Traffic</span>
+                </div>
+                <div class="head-actions">
+                  <select id="altd-preset-select" class="ctrl-select mono">
+                    <option value="US_RETAIL" selected>US Retail Apparel (GPS / AEO / ANF)</option>
+                    <option value="KENYA_NSE">Kenya NSE Blue Chips (SCOM / EQTY / KCB)</option>
+                    <option value="US_BIG_TECH">US Big Tech &amp; AI (NVDA / MSFT / AMZN)</option>
+                    <option value="CRYPTO_MACRO">Digital Assets &amp; Gold (BTC / SOL / XAU)</option>
+                  </select>
+                </div>
+              </div>
+              <svg id="altd-chart-svg" class="desk-svg" style="width:100%;height:420px"></svg>
+              <form id="altd-callout-form" class="filter-bar" style="margin-top:8px">
+                <input type="text" id="altd-callout-label" class="ctrl-input" style="flex:1" placeholder="Add vertical catalyst callout banner (e.g. 'Earnings beat + viral campaign')…" />
+                <input type="text" id="altd-callout-sym" class="ctrl-input mono" style="width:86px" value="AEO" placeholder="Symbol" />
+                <select id="altd-callout-layer" class="ctrl-select"><option value="web">Web Traffic</option><option value="foot">Foot Traffic</option></select>
+                <input type="number" id="altd-callout-pos" class="ctrl-input mono" style="width:74px" min="0.1" max="0.95" step="0.05" value="0.80" title="Timeline position (0.1–0.95)" />
+                <button type="submit" class="btn-secondary">+ Add Callout</button>
+              </form>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="Alternative Data Divergence Table" style="margin-top:8px">
+                <table class="data-table">
+                  <thead><tr><th>Peer</th><th class="num">Foot Traffic YoY</th><th class="num">Web Traffic YoY</th><th class="num">Web − Foot Spread</th><th class="num">13W Web Momentum</th><th>Signal</th></tr></thead>
+                  <tbody id="altd-div-body"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="card desk-card-deferred">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">IMAP HEATMAP &lt;GO&gt; — Market-Cap Weighted Sector Treemap</h2>
+                  <span class="card-sub mono" id="imap-tree-meta">Sized by weight · Colored −3% to +3% · Click tile to chart</span>
+                </div>
+                <div class="seg-group" id="imap-uni-tabs">
+                  <button type="button" class="seg-btn active" data-uni="ALL">All Markets</button>
+                  <button type="button" class="seg-btn" data-uni="NSE">NSE Kenya</button>
+                  <button type="button" class="seg-btn" data-uni="FX_MACRO">FX &amp; Macro</button>
+                  <button type="button" class="seg-btn" data-uni="CRYPTO">Crypto</button>
+                </div>
+              </div>
+              <div id="imap-treemap-canvas" class="treemap-canvas" role="region" aria-label="Market Cap Weighted Treemap"></div>
+            </section>
+
+            <section class="grid-2 desk-card-deferred">
+              <div class="card">
+                <div class="card-head">
+                  <div class="title-row">
+                    <h2 class="card-title">MYQ &lt;GO&gt; — FX Multi-Dealer Swaps &amp; Quotes</h2>
+                    <span class="card-sub mono" id="myq-meta">Standard Swaps Tenor Ladder</span>
+                  </div>
+                  <div class="head-actions">
+                    <select id="myq-pair-select" class="ctrl-select mono">
+                      <option value="EURUSD" selected>EURUSD</option><option value="GBPUSD">GBPUSD</option>
+                      <option value="USDJPY">USDJPY</option><option value="USDKES">USDKES</option>
+                      <option value="XAUUSD">XAUUSD</option><option value="AUDUSD">AUDUSD</option>
+                    </select>
+                    <select id="myq-room-select" class="ctrl-select mono">
+                      <option value="ALL">All Rooms</option><option value="JPM">JPM FX</option>
+                      <option value="CITI">CITI FX</option><option value="STANCHART">STANCHART NBO</option>
+                      <option value="KCB">KCB TREASURY</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="table-wrap" tabindex="0" role="region" aria-label="FX Standard Swaps Tenor Ladder">
+                  <table class="data-table">
+                    <thead><tr><th>Tenor</th><th class="num">Bid Pts</th><th class="num">Ask Pts</th><th class="num">Outright Fwd</th><th class="num">Carry</th><th>Best Dealers</th></tr></thead>
+                    <tbody id="myq-swaps-body"></tbody>
+                  </table>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin:10px 0 6px">
+                  <span class="sub-head" style="margin:0">Dealer Chat Feed &amp; Depth</span>
+                  <div class="seg-group" id="myq-lower-tabs">
+                    <button type="button" class="seg-btn active" data-myqtab="history">History</button>
+                    <button type="button" class="seg-btn" data-myqtab="depth">Market Depth</button>
+                  </div>
+                </div>
+                <div id="myq-lower-body" class="table-wrap" tabindex="0" role="region" aria-label="FX Quote History and Depth"></div>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <div class="title-row">
+                    <h2 class="card-title">EVENTS &lt;GO&gt; — World Events &amp; Futuretest Stress Lab</h2>
+                    <span class="card-sub">Replay historical macro/geopolitical shocks onto your live book</span>
+                  </div>
+                  <select id="futuretest-select" class="ctrl-select mono">
+                    <option value="OIL_SHOCK_40" selected>Oil Supply Shock (+40% Crude)</option>
+                    <option value="TARIFF_TRADE_WAR">Tariff Trade War Escalation</option>
+                    <option value="FED_HAWKISH_SURGE">Fed +150bps Hawkish Surge</option>
+                    <option value="LIQUIDITY_CRASH_2020">2020 Dash-for-Cash Crash</option>
+                    <option value="BANK_STRESS_SVB">Banking Stress / SVB Flight</option>
+                    <option value="KENYA_EUROBOND_FX_SHOCK">Kenya Eurobond &amp; KES Shock</option>
+                  </select>
+                </div>
+                <div id="futuretest-summary" style="margin-bottom:8px"></div>
+                <div class="table-wrap" tabindex="0" role="region" aria-label="Futuretest Stress Breakdown">
+                  <table class="data-table">
+                    <thead><tr><th>Asset</th><th>Book</th><th>Side</th><th class="num">Notional</th><th class="num">Shock</th><th class="num">Impact ($)</th></tr></thead>
+                    <tbody id="futuretest-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+
+            <section class="card desk-card-deferred">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Regional WEI (RMI · 2Day Sparklines · %AVAT · YTD%Cur) &amp; 23/5 Extended-Hours</h2>
+                </div>
+              </div>
+              <div id="regional-wei-container" class="wei-regions-grid"></div>
+              <div class="sub-head" style="margin-top:12px">23/5 US Equities Extended-Hours Liquidity, Spreads &amp; Price Discovery (EXT &lt;GO&gt;)</div>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="23/5 Extended Hours Analytics">
+                <table class="data-table">
+                  <thead><tr><th>Session Window</th><th class="num">Vol Share</th><th class="num">Avg Spread</th><th class="num">Volatility</th><th class="num">Price Discovery</th><th>Dominant Flow</th></tr></thead>
+                  <tbody id="ext-23-5-body"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <!-- PANE 2: DESK 01 — HEDGE FUND DEBATE COMMITTEE -->
+          <div id="desk-pane-debate" class="desk-pane hidden">
+            <section class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Desk 01 — Multi-Agent Hedge Fund Debate &amp; TimesFM Vol-Scaled Sizing (DEBATE &lt;GO&gt;)</h2>
+                  <span class="card-sub">Neon Thesis → Hydrogen Walk-Forward &amp; RV Forecast → Argon Bull/Bear/Risk → Carbon Verdict</span>
+                </div>
+              </div>
+              <form id="debate-form" class="filter-bar">
+                <input type="text" id="debate-sym" class="ctrl-input mono" style="width:110px" value="XAUUSD" placeholder="Symbol" />
+                <select id="debate-tf" class="ctrl-select mono"><option value="H1" selected>H1</option><option value="H4">H4</option><option value="D1">D1</option></select>
+                <label class="inline-check">Base Risk % <input type="number" id="debate-risk" class="ctrl-input mono" style="width:70px" value="0.5" min="0.1" max="2.0" step="0.1" /></label>
+                <button type="submit" class="btn-primary">Run 4-Agent Debate</button>
+                <button type="button" id="btn-copy-pine" class="btn-secondary" style="margin-left:auto">Copy .pine v6</button>
+                <button type="button" id="btn-debate-emsx" class="askb-pill">Send to Paper EMSX</button>
+              </form>
+              <div id="debate-verdict-banner" style="margin:10px 0"></div>
+              <div id="debate-agents-grid" class="agents-grid"></div>
+              <div class="grid-2" style="margin-top:12px">
+                <div>
+                  <div class="sub-head">Multi-Asset Efficient Frontier (Risk vs Return · MAX SHARPE)</div>
+                  <svg id="debate-frontier-svg" class="desk-svg" style="width:100%;height:220px"></svg>
+                </div>
+                <div>
+                  <div class="sub-head">Exportable TradingView Pine Script v6 Overlay</div>
+                  <pre id="debate-pine-code" class="code-box mono"></pre>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- PANE 3: DESK 03 SMC + DESK 04 AI AGENT LENS -->
+          <div id="desk-pane-smc_lens" class="desk-pane hidden">
+            <section class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Desk 03 — TradingView Premium SMC (Waves 2.3×ATR · Liquidity Map · Hologram)</h2>
+                  <span class="card-sub">Strictly closed-candle zero-repaint execution engine</span>
+                </div>
+                <form id="smc-form" class="head-actions">
+                  <input type="text" id="smc-sym" class="ctrl-input mono" style="width:102px" value="BTCUSDT" />
+                  <select id="smc-tf" class="ctrl-select mono"><option value="M15">M15</option><option value="H1" selected>H1</option><option value="H4">H4</option><option value="D1">D1</option></select>
+                  <button type="submit" class="btn-primary">Analyze SMC</button>
+                </form>
+              </div>
+              <div id="smc-confluence-hud" class="hud-strip" style="margin-bottom:8px"></div>
+              <svg id="smc-chart-svg" class="desk-svg" style="width:100%;height:370px"></svg>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="SMC Confluence Signal Log" style="margin-top:8px">
+                <table class="data-table">
+                  <thead><tr><th>Signal Type</th><th>Side</th><th class="num">Price</th><th>Closed-Candle Detail</th></tr></thead>
+                  <tbody id="smc-signal-log"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="card desk-card-deferred">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Desk 04 — AI Agent Lens Structured Candle Packet &amp; Paper Ledger (LENS &lt;GO&gt;)</h2>
+                  <span class="card-sub">Score &lt; 70 → WAIT + single missing condition · ≥ 70 → LONG/SHORT + TP1 (1.5R) / TP2 (3.0R)</span>
+                </div>
+                <form id="lens-form" class="head-actions">
+                  <input type="text" id="lens-sym" class="ctrl-input mono" style="width:96px" value="EURUSD" />
+                  <select id="lens-tf" class="ctrl-select mono"><option value="M15">M15</option><option value="H1" selected>H1</option><option value="H4">H4</option></select>
+                  <button type="submit" class="btn-primary">Score Candle</button>
+                  <button type="button" id="btn-lens-log" class="btn-secondary">Log to Paper Ledger</button>
+                  <button type="button" id="btn-lens-csv" class="btn-secondary">Export CSV</button>
+                </form>
+              </div>
+              <div id="lens-packet-summary" style="margin-bottom:10px"></div>
+              <div class="grid-2">
+                <div>
+                  <div class="sub-head">Last 5 Closed Candles Breakdown</div>
+                  <div class="table-wrap" tabindex="0" role="region" aria-label="Last 5 Closed Candles">
+                    <table class="data-table">
+                      <thead><tr><th>Bar</th><th>Dir</th><th class="num">Body%</th><th class="num">Wicks U/L</th><th class="num">Rng/ATR</th><th class="num">Close%</th><th>Pattern</th></tr></thead>
+                      <tbody id="lens-candles-body"></tbody>
+                    </table>
+                  </div>
+                </div>
+                <div>
+                  <div class="sub-head">Multi-Symbol Top-Setup Ranker (Click row to inspect)</div>
+                  <div class="table-wrap" tabindex="0" role="region" aria-label="AI Lens Universe Scanner">
+                    <table class="data-table">
+                      <thead><tr><th>Symbol</th><th>Decision</th><th class="num">Score</th><th>Regime</th><th>HTF</th><th class="num">Entry / SL</th></tr></thead>
+                      <tbody id="lens-scan-body"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+              <div class="sub-head" style="margin-top:10px">SQLite Paper Decision Ledger (decisions.csv)</div>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="Paper Decision Ledger">
+                <table class="data-table">
+                  <thead><tr><th>UTC</th><th>Symbol</th><th>Decision</th><th class="num">Score</th><th class="num">Entry / SL / TP1</th><th>Rationale</th></tr></thead>
+                  <tbody id="lens-ledger-body"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <!-- PANE 4: DESK 06 — 1,000-PATH FAN + REPLAY & 10,000-PATH LIE DETECTOR + SWEEP -->
+          <div id="desk-pane-forecast" class="desk-pane hidden">
+            <section class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Desk 06 — 1,000-Path Probabilistic Fan &amp; Pre-Trade Replay Gate (FAN / SIM &lt;GO&gt;)</h2>
+                  <span class="card-sub">Replays your entry/stop/target across 1,000 futures AND real 90-day bars → PASS / CAUTION / BLOCK</span>
+                </div>
+              </div>
+              <form id="fan-form" class="filter-bar">
+                <input type="text" id="fan-sym" class="ctrl-input mono" style="width:96px" value="BTCUSDT" />
+                <select id="fan-tf" class="ctrl-select mono"><option value="H1" selected>H1</option><option value="H4">H4</option><option value="D1">D1</option></select>
+                <select id="fan-side" class="ctrl-select mono"><option value="LONG">LONG</option><option value="SHORT">SHORT</option></select>
+                <input type="number" id="fan-horizon" class="ctrl-input mono" style="width:68px" value="48" min="12" max="96" title="Horizon bars" />
+                <input type="number" id="fan-entry" class="ctrl-input mono" style="width:94px" step="any" placeholder="Entry (auto)" />
+                <input type="number" id="fan-stop" class="ctrl-input mono" style="width:94px" step="any" placeholder="SL (auto)" />
+                <input type="number" id="fan-target" class="ctrl-input mono" style="width:94px" step="any" placeholder="TP (auto)" />
+                <button type="submit" class="btn-primary">Simulate 1,000 Futures</button>
+              </form>
+              <svg id="fan-chart-svg" class="desk-svg" style="width:100%;height:310px;margin:8px 0"></svg>
+              <div id="fan-replay-summary"></div>
+            </section>
+
+            <section class="card desk-card-deferred">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">10,000-Path Block-Bootstrap "Lie Detector" &amp; Parameter-Fragility Sweep (SWEEP &lt;GO&gt;)</h2>
+                  <span class="card-sub">S1 / Minara Studio: 01 IDEA → 02 CODE → 03 BACKTEST &amp; LIE DETECTOR → 04 PAPER → 05 LIVE</span>
+                </div>
+              </div>
+              <form id="sweep-form" class="filter-bar">
+                <input type="text" id="sweep-sym" class="ctrl-input mono" style="width:100px" value="BTCUSDT" />
+                <label class="inline-check">MA Window <input type="number" id="sweep-ma" class="ctrl-input mono" style="width:74px" value="200" min="20" max="300" /></label>
+                <label class="inline-check">Fee % <input type="number" id="sweep-fee" class="ctrl-input mono" style="width:68px" value="0.05" step="0.01" /></label>
+                <label class="inline-check">Block Days <input type="number" id="sweep-block" class="ctrl-input mono" style="width:62px" value="5" min="3" max="20" /></label>
+                <button type="submit" class="btn-primary">Run 10,000-Path Stress Test</button>
+                <span id="sweep-fragility-meta" style="margin-left:auto"></span>
+              </form>
+              <div id="sweep-rule-banner" style="margin:8px 0"></div>
+              <div class="grid-2">
+                <div class="table-wrap" tabindex="0" role="region" aria-label="Rule vs Buy and Hold Risk Desk">
+                  <table class="data-table mono">
+                    <thead><tr><th>Risk Desk Metric</th><th class="num">MA Trend Rule</th><th class="num">Buy &amp; Hold</th></tr></thead>
+                    <tbody id="sweep-risk-body"></tbody>
+                  </table>
+                </div>
+                <div class="table-wrap" tabindex="0" role="region" aria-label="MA Window by Start Year Fragility Sweep">
+                  <table id="sweep-grid-table" class="data-table mono"></table>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- PANE 5: DESK 07 — INSTITUTIONAL ORDER FLOW -->
+          <div id="desk-pane-flow" class="desk-pane hidden">
+            <section class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Desk 07 — Order Flow Heatmap, 3/3 Confluence &amp; Wall Spoofing Monitor (FLOW &lt;GO&gt;)</h2>
+                  <span class="card-sub" id="flow-meta">Bookmap + ATAS + CoinGlass · Asks Purple / Bids Teal / Delta ≥ 3.25×</span>
+                </div>
+                <form id="flow-form" class="head-actions">
+                  <select id="flow-sym" class="ctrl-select mono">
+                    <option value="BTCUSDT" selected>BTCUSDT</option><option value="ETHUSDT">ETHUSDT</option>
+                    <option value="SOLUSDT">SOLUSDT</option><option value="XAUUSD">XAUUSD</option>
+                    <option value="NAS100">NAS100</option><option value="EURUSD">EURUSD</option>
+                  </select>
+                  <button type="submit" class="btn-primary">Refresh Book</button>
+                  <button type="button" id="btn-flow-live" class="btn-secondary">Live 10s: OFF</button>
+                </form>
+              </div>
+              <div id="flow-naked-levels" style="margin-bottom:8px;display:flex;gap:6px;flex-wrap:wrap"></div>
+              <div class="grid-2">
+                <div>
+                  <div class="sub-head">Grouped Order-Book Liquidity Heatmap &amp; Resting Walls</div>
+                  <div id="flow-dom-heatmap" class="dom-ladder"></div>
+                </div>
+                <div>
+                  <div class="sub-head">Closed-Candle Delta / OI / Vol 3/3 Confluence (±3.25× Median Trigger)</div>
+                  <svg id="flow-delta-svg" class="desk-svg" style="width:100%;height:200px"></svg>
+                  <div class="sub-head" style="margin-top:8px">Wall Spoofing &amp; Absorption Monitor (PULLED &lt;30% vs EATEN)</div>
+                  <div class="table-wrap" tabindex="0" role="region" aria-label="Wall Spoofing Alerts">
+                    <table class="data-table">
+                      <thead><tr><th>Status</th><th>Level</th><th class="num">Peak Size</th><th>Detail</th></tr></thead>
+                      <tbody id="flow-walls-body"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+              <div class="grid-2" style="margin-top:10px">
+                <div class="table-wrap" tabindex="0" role="region" aria-label="3/3 Order Flow Confluence Signals">
+                  <div class="sub-head">2/3 &amp; 3/3 Institutional Flow Signals</div>
+                  <table class="data-table">
+                    <thead><tr><th>Tier</th><th>Direction</th><th class="num">Close</th><th class="num">Delta / OI / Vol</th></tr></thead>
+                    <tbody id="flow-alerts-body"></tbody>
+                  </table>
+                </div>
+                <div class="table-wrap" tabindex="0" role="region" aria-label="Live Time and Sales Tape">
+                  <div class="sub-head">Time &amp; Sales Aggregated Tape</div>
+                  <table class="data-table">
+                    <thead><tr><th>Side</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Notional ($)</th></tr></thead>
+                    <tbody id="flow-tape-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <!-- PANE 6: DESK 08 — QF-LIB TEARSHEET + 24-FACTOR LAB + ZBOT + COINFULL -->
+          <div id="desk-pane-lab" class="desk-pane hidden">
+            <section class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">QF-Lib Institutional Tearsheet (TEAR &lt;GO&gt;)</h2>
+                  <span class="card-sub">Cumulative Performance · Year × Month Heatmap · Yearly Bars · Histogram · Normal Q-Q Plot</span>
+                </div>
+                <select id="tear-bot-select" class="ctrl-select mono">
+                  <option value="all" selected>All Jervis Live Bots</option>
+                  <option value="forex_core">Forex &amp; Gold Bot</option>
+                  <option value="nasdaq_core">NASDAQ-100 Bot</option>
+                  <option value="forex_scalper">Jarvis Scalper v4.21</option>
+                  <option value="SYM:XAUUSD">Benchmark: XAUUSD Vol-Scaled</option>
+                  <option value="SYM:BTCUSDT">Benchmark: BTCUSDT Trend</option>
+                </select>
+              </div>
+              <div id="tear-kpi-strip" class="desk-kpi-row" style="margin-bottom:10px"></div>
+              <div class="grid-2">
+                <div>
+                  <div class="sub-head">Cumulative Strategy Performance</div>
+                  <svg id="tear-equity-svg" class="desk-svg" style="width:100%;height:190px"></svg>
+                </div>
+                <div>
+                  <div class="sub-head">Yearly Returns (%) with Mean Reference</div>
+                  <svg id="tear-yearly-svg" class="desk-svg" style="width:100%;height:190px"></svg>
+                </div>
+              </div>
+              <div class="sub-head" style="margin-top:10px">Monthly Returns Heatmap (Year × Jan–Dec + YTD)</div>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="Monthly Returns Heatmap">
+                <table id="tear-monthly-heatmap" class="data-table mono"></table>
+              </div>
+              <div class="grid-2" style="margin-top:10px">
+                <div>
+                  <div class="sub-head">Monthly Return Distribution Histogram</div>
+                  <svg id="tear-hist-svg" class="desk-svg" style="width:100%;height:175px"></svg>
+                </div>
+                <div>
+                  <div class="sub-head">Normal Q-Q Plot (Tail &amp; Skew Diagnostic)</div>
+                  <svg id="tear-qq-svg" class="desk-svg" style="width:100%;height:175px"></svg>
+                </div>
+              </div>
+            </section>
+
+            <section class="card desk-card-deferred">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Desk 08 — 6-Category 24-Factor Walk-Forward Lab (RD-Agent · FACTORS &lt;GO&gt;)</h2>
+                  <span class="card-sub" id="factor-lab-meta">Post-fee OOS walk-forward + lookahead/recursive audit</span>
+                </div>
+                <form id="factor-form" class="head-actions">
+                  <input type="text" id="factor-sym" class="ctrl-input mono" style="width:94px" value="XAUUSD" />
+                  <select id="factor-cat" class="ctrl-select">
+                    <option value="ALL">All 6 Categories</option><option value="Momentum">Momentum</option>
+                    <option value="Trend">Trend</option><option value="Reversal">Reversal</option>
+                    <option value="Taker Flow">Taker Flow</option><option value="Volatility">Volatility</option>
+                    <option value="Breakouts">Breakouts</option>
+                  </select>
+                  <button type="submit" class="btn-primary">Scan 24 Factors</button>
+                </form>
+              </div>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="24-Factor Walk-Forward Audit">
+                <table class="data-table">
+                  <thead><tr><th>Factor</th><th>Category</th><th class="num">In-Sample</th><th class="num">Out-of-Sample</th><th class="num">Trades</th><th>Bias Audit</th><th>Verdict</th></tr></thead>
+                  <tbody id="factor-lab-body"></tbody>
+                </table>
+              </div>
+              <div class="sub-head" style="margin-top:12px">CoinFull-Style 5-Factor Cross-Sectional Market-Neutral Basket (Beta ≈ 0.03)</div>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="Cross-Sectional Market Neutral Basket">
+                <table class="data-table mono">
+                  <thead><tr><th>Asset</th><th>Leg</th><th class="num">Composite Z</th><th class="num">Z Mom 4/8/15</th><th class="num">Z MA20 Dev</th><th class="num">Z 1D Rev</th><th class="num">Z VolVol</th></tr></thead>
+                  <tbody id="coinfull-neutral-body"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="card desk-card-deferred">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Z-Score Mean-Reversion · Fractional Kelly &amp; Decision Trace (ZBOT &lt;GO&gt;)</h2>
+                  <span class="card-sub">z = (P − μ) / σ · Fixed 1R Sizing · Scan → Signal → Risk → Execute</span>
+                </div>
+                <form id="zbot-form" class="head-actions">
+                  <label class="inline-check">1R % <input type="number" id="zbot-risk" class="ctrl-input mono" style="width:66px" value="0.57" step="0.05" /></label>
+                  <label class="inline-check">|Z| Thr <input type="number" id="zbot-zthr" class="ctrl-input mono" style="width:62px" value="1.65" step="0.1" /></label>
+                  <button type="submit" class="btn-primary">Run Z-Bot</button>
+                </form>
+              </div>
+              <div id="zbot-kpi-strip" class="desk-kpi-row" style="margin-bottom:8px"></div>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="Z-Score Decision Trace">
+                <table class="data-table">
+                  <thead><tr><th>UTC</th><th>Symbol</th><th>Stage</th><th>Action</th><th>Execution Trace</th></tr></thead>
+                  <tbody id="zbot-trace-body"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <!-- PANE 7: DESK 05 — JANE STREET ETC '22 MARKET MAKER & VOL SURFACE -->
+          <div id="desk-pane-mm" class="desk-pane hidden">
+            <section class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Desk 05 — Jane Street ETC '22 Market Maker &amp; Implied Vol Surface (MM &lt;GO&gt;)</h2>
+                  <span class="card-sub">fair = last_trade · Inventory Skew &amp; Cap · 2× Vol Spread Guard · &gt;3s Staleness Pause · vs simple_pmm</span>
+                </div>
+              </div>
+              <form id="mm-form" class="filter-bar">
+                <input type="text" id="mm-sym" class="ctrl-input mono" style="width:96px" value="BTCUSDT" />
+                <label class="inline-check">Offset bps <input type="number" id="mm-offset" class="ctrl-input mono" style="width:66px" value="4" /></label>
+                <label class="inline-check">Order Size <input type="number" id="mm-size" class="ctrl-input mono" style="width:74px" value="0.005" step="0.001" /></label>
+                <label class="inline-check">Max Inv <input type="number" id="mm-maxinv" class="ctrl-input mono" style="width:70px" value="0.03" step="0.005" /></label>
+                <label class="inline-check">Fee bps <input type="number" id="mm-fee" class="ctrl-input mono" style="width:60px" value="1.0" step="0.5" /></label>
+                <button type="submit" class="btn-primary">Simulate MM</button>
+                <button type="button" id="btn-mm-csv" class="btn-secondary" style="margin-left:auto">Export Fills CSV</button>
+              </form>
+              <div id="mm-kpi-strip" class="desk-kpi-row" style="margin:10px 0"></div>
+              <div class="grid-2">
+                <div>
+                  <div class="sub-head">5-Distance Fee-Breakeven Spread Sweep</div>
+                  <div class="table-wrap" tabindex="0" role="region" aria-label="Fee Breakeven Sweep">
+                    <table class="data-table">
+                      <thead><tr><th>Offset</th><th class="num">Fills</th><th class="num">Gross</th><th class="num">Fees</th><th class="num">Net P&amp;L</th><th>Status</th></tr></thead>
+                      <tbody id="mm-sweep-body"></tbody>
+                    </table>
+                  </div>
+                </div>
+                <div>
+                  <div class="sub-head">Implied Volatility Surface u(K, T) — Moneyness × Expiry</div>
+                  <div class="table-wrap" tabindex="0" role="region" aria-label="Implied Volatility Surface">
+                    <table id="mm-surface-table" class="data-table mono"></table>
+                  </div>
+                </div>
+              </div>
+              <div class="sub-head" style="margin-top:10px">Recent Simulated Fill Stream</div>
+              <div class="table-wrap" tabindex="0" role="region" aria-label="Market Maker Fill Stream">
+                <table class="data-table">
+                  <thead><tr><th>Bar</th><th>Side</th><th class="num">Price</th><th class="num">Qty</th><th class="num">Inventory</th><th class="num">Fee ($)</th></tr></thead>
+                  <tbody id="mm-fills-body"></tbody>
+                </table>
+              </div>
+            </section>
+          </div>
+
+          <!-- PANE 8: QUANTMIND KNOWLEDGE GRAPH & WALL ST LEAKED PLAYBOOK VAULT -->
+          <div id="desk-pane-qmind" class="desk-pane hidden">
+            <section class="card">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">QuantMind — Agent-Native Financial Knowledge Graph &amp; RAG (QMIND &lt;GO&gt;)</h2>
+                  <span class="card-sub">Stage 1 Ingest (arXiv q-fin · News Wire · RMS Theses) → Stage 2 Cited DeepResearch RAG</span>
+                </div>
+                <button type="button" id="btn-qmind-ingest" class="btn-primary">Ingest Live arXiv + News + RMS</button>
+              </div>
+              <form id="qmind-form" class="filter-bar">
+                <input type="text" id="qmind-query-input" class="ctrl-input" style="flex:1" placeholder="Ask QuantMind (e.g. 'volatility sizing TimesFM', 'order flow spoofing', 'Kenya NSE carry')…" />
+                <select id="qmind-source-select" class="ctrl-select">
+                  <option value="ALL">All Sources</option><option value="ARXIV_PAPER">arXiv Papers</option>
+                  <option value="DESK_PLAYBOOK">Desk Playbooks</option><option value="NEWS_WIRE">News Wire</option>
+                  <option value="RMS_THESIS">RMS Theses</option><option value="REGIONAL_INTEL">Kenya/Africa Intel</option>
+                </select>
+                <button type="submit" class="btn-secondary">Search RAG</button>
+              </form>
+              <div id="qmind-rag-box" class="dream-box" style="margin:8px 0"></div>
+              <div class="grid-2">
+                <div>
+                  <div class="sub-head">Entity–Ticker–Factor Citation Graph</div>
+                  <svg id="qmind-graph-svg" class="desk-svg" style="width:100%;height:250px"></svg>
+                </div>
+                <div>
+                  <div class="sub-head">Ranked Cited Knowledge Units</div>
+                  <div id="qmind-docs-list" class="stack-list scroll-list"></div>
+                </div>
+              </div>
+            </section>
+
+            <section class="card desk-card-deferred">
+              <div class="card-head">
+                <div class="title-row">
+                  <h2 class="card-title">Wall Street Leaked — 8-Desk Institutional Playbook &amp; Prompt Vault</h2>
+                  <span class="card-sub">One-click &lt;GO&gt; launcher &amp; copyable architecture prompts</span>
+                </div>
+              </div>
+              <div id="qmind-playbooks-grid" class="agents-grid"></div>
+            </section>
+          </div>
         </section>
 
         <!-- ================= VIEW 3: DAILY JOURNAL ================= -->
@@ -1501,11 +1995,12 @@
           <button type="button" class="gloom-ws-btn" data-ws="quant">^5 Quant Lab</button>
           <button type="button" class="gloom-ws-btn" data-ws="autopilot">^6 Autopilot</button>
           <button type="button" class="gloom-ws-btn" data-ws="workbench">^7 Workbench</button>
+          <button type="button" class="gloom-ws-btn" data-ws="desks">^8 Wall St Desks</button>
         </div>
         <div class="gloom-hints">
           <span id="scroll-pos-pill" class="scroll-pos-pill" title="Current scroll position inside workspace">↕ TOP · 0%</span>
           <span>[Ctrl+P / `] cmd</span>
-          <span>[Alt+1-7] workspace</span>
+          <span>[Alt+1-8] workspace</span>
           <span>[+/-] zoom</span>
           <span>[r] refresh</span>
           <span>[Alt+A] ASKB</span>
@@ -1727,8 +2222,10 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/app.js"></script>
-  <script src="/static/terminal_pro.js"></script>
-  <script src="/static/workbench.js"></script>
+  <script src="/static/tv_chart_engine.js?v=3.3"></script>
+  <script src="/static/app.js?v=3.3"></script>
+  <script src="/static/terminal_pro.js?v=3.3"></script>
+  <script src="/static/workbench.js?v=3.3"></script>
+  <script src="/static/desks_pro.js?v=3.3"></script>
 </body>
 </html>

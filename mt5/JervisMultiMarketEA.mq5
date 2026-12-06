@@ -156,6 +156,7 @@ string           g_news_banner       = "OK";
 bool             g_ctrl_master_on    = true;
 bool             g_ctrl_file_active  = false;
 datetime         g_last_ctrl_refresh = 0;
+datetime         g_last_hb_write     = 0;
 
 //+------------------------------------------------------------------+
 //| Helper: Normalize string to uppercase alphanumeric tokens        |
@@ -331,6 +332,50 @@ void RefreshDashboardControl()
             if(g_markets[i].canonical == canon) { g_markets[i].ctrl_enabled = is_on; break; }
         }
      }
+   FileClose(fh);
+  }
+
+//+------------------------------------------------------------------+
+//| Write Live Bot Heartbeat JSON for Jervis Watchdog & Controls     |
+//+------------------------------------------------------------------+
+void WriteHeartbeatToBridge()
+  {
+   if(!InpEnableControlBridge || MQLInfoInteger(MQL_TESTER))
+      return;
+   datetime now_loc = TimeLocal();
+   if(g_last_hb_write > 0 && (now_loc - g_last_hb_write) < 10)
+      return;
+   g_last_hb_write = now_loc;
+
+   int fh = FileOpen("jervis_os\\heartbeats\\forex_core.json",
+                     FILE_WRITE | FILE_TXT | FILE_COMMON | FILE_ANSI);
+   if(fh == INVALID_HANDLE)
+      return;
+
+   int open_cnt = 0;
+   for(int p = PositionsTotal() - 1; p >= 0; p--)
+     {
+      ulong tk = PositionGetTicket(p);
+      if(tk > 0 && PositionSelectByTicket(tk) && (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagic)
+         open_cnt++;
+     }
+   bool connected = (TerminalInfoInteger(TERMINAL_CONNECTED) != 0);
+   bool algo_on   = (TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) != 0 && MQLInfoInteger(MQL_TRADE_ALLOWED) != 0);
+   MqlDateTime utc;
+   TimeToStruct(TimeGMT(), utc);
+   string ts_iso = StringFormat("%04d-%02d-%02dT%02d:%02d:%02dZ",
+                                utc.year, utc.mon, utc.day, utc.hour, utc.min, utc.sec);
+   string st_str = g_ctrl_master_on ? "ACTIVE" : "PAUSED";
+   string msg    = StringFormat("H1 Donchian | Pairs:%d | Open:%d", ArraySize(g_markets), open_cnt);
+
+   string json = StringFormat(
+      "{\"bot_id\":\"forex_core\",\"version\":\"3.03\",\"asset_class\":\"FOREX\","
+      "\"status\":\"%s\",\"broker_connected\":%s,\"algo_trading_enabled\":%s,"
+      "\"open_positions\":%d,\"last_message\":\"%s\",\"timestamp\":\"%s\"}",
+      st_str, connected ? "true" : "false", algo_on ? "true" : "false",
+      open_cnt, msg, ts_iso
+   );
+   FileWriteString(fh, json);
    FileClose(fh);
   }
 
@@ -660,6 +705,7 @@ void OnTimer()
    if(eq > GlobalVariableGet(g_peak_equity_key))
       GlobalVariableSet(g_peak_equity_key, eq);
    RefreshDashboardControl();
+   WriteHeartbeatToBridge();
    RefreshEconomicCalendar();
 
    ManageOpenPositions();
@@ -670,6 +716,8 @@ void OnTimer()
      {
       for(int i = 0; i < ArraySize(g_markets); i++)
         {
+         if(g_markets[i].status == "PAUSED via Web Dashboard")
+            g_markets[i].status = "active — waiting next H1 close";
          if(!g_markets[i].ctrl_enabled)
            {
             g_markets[i].status = "blocked via Web Dashboard";

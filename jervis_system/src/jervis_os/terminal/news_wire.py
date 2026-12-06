@@ -24,7 +24,11 @@ _RSS_FEEDS: tuple[tuple[str, str, str], ...] = (
     # (source_name, category, url)
     ("Federal Reserve", "MACRO", "https://www.federalreserve.gov/feeds/press_all.xml"),
     ("ECB Press", "FOREX", "https://www.ecb.europa.eu/rss/press.html"),
+    ("Bank of Canada", "MACRO", "https://www.bankofcanada.ca/content_type/press-releases/feed/"),
     ("Yahoo Finance", "MACRO", "https://finance.yahoo.com/news/rssindex"),
+    ("CNBC Markets", "MACRO", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664"),
+    ("CNBC World", "MACRO", "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100727362"),
+    ("MarketWatch", "MACRO", "https://feeds.content.dowjones.io/public/rss/mw_topstories"),
     ("CoinDesk", "CRYPTO", "https://www.coindesk.com/arc/outboundfeeds/rss/"),
     ("CoinTelegraph", "CRYPTO", "https://cointelegraph.com/rss"),
 )
@@ -73,6 +77,20 @@ _KNOWN_TICKERS: tuple[str, ...] = (
     "USDCAD",
     "XAUUSD",
     "NAS100",
+    "SPX500",
+    "WTI",
+    "BRENT",
+    "NVDA",
+    "AAPL",
+    "MSFT",
+    "AMZN",
+    "META",
+    "GOOGL",
+    "TSLA",
+    "AMD",
+    "AVGO",
+    "CA10Y",
+    "US10Y",
     "USDKES",
     "BTCUSDT",
     "ETHUSDT",
@@ -111,6 +129,22 @@ _KEYWORD_TO_TICKER: dict[str, str] = {
     "SOLANA": "SOLUSDT",
     "GOLD": "XAUUSD",
     "NASDAQ": "NAS100",
+    "NVIDIA": "NVDA",
+    "APPLE": "AAPL",
+    "MICROSOFT": "MSFT",
+    "TESLA": "TSLA",
+    "AMAZON": "AMZN",
+    "OIL": "WTI",
+    "CRUDE": "BRENT",
+    "OPEC": "BRENT",
+    "TANKER": "BRENT",
+    "HORMUZ": "BRENT",
+    "SUEZ": "BRENT",
+    "RED SEA": "BRENT",
+    "BANK OF CANADA": "CA10Y",
+    "CANADA": "CA10Y",
+    "LOONIE": "USDCAD",
+    "TREASURY": "US10Y",
     "EURO": "EURUSD",
     "POUND": "GBPUSD",
     "YEN": "USDJPY",
@@ -203,11 +237,12 @@ def _baseline_headlines() -> list[NewsHeadline]:
 class TerminalNewsWire:
     """Multi-source keyless financial news aggregator feeding TOP / CN & ALRT keyword rules."""
 
-    def __init__(self, *, allow_network: bool = False, cache_ttl_seconds: float = 240.0) -> None:
+    def __init__(self, *, allow_network: bool = False, cache_ttl_seconds: float = 60.0) -> None:
         self.allow_network = allow_network
         self.cache_ttl_seconds = cache_ttl_seconds
         self._lock = threading.RLock()
         self._headlines: list[NewsHeadline] = _baseline_headlines()
+        self._has_live_headlines: bool = False
         self._last_fetch_mono: float = 0.0
         self.kenya_scraper = KenyaNSEScraper(allow_network=allow_network)
 
@@ -292,8 +327,8 @@ class TerminalNewsWire:
                 )
             return ke_srcs, ke_heads
 
-        # Parallel fetch of Kenya NSE news + global macro/FX/crypto RSS feeds (5x faster)
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        # Parallel fetch of Kenya NSE news + global macro/FX/crypto/rates RSS feeds
+        with ThreadPoolExecutor(max_workers=10) as pool:
             ke_fut = pool.submit(_pull_kenya)
             rss_futs = [pool.submit(_pull_feed, s) for s in _RSS_FEEDS]
             ke_srcs, ke_items = ke_fut.result()
@@ -308,9 +343,12 @@ class TerminalNewsWire:
         with self._lock:
             self._last_fetch_mono = now_mono
             if fetched:
+                # Once real live headlines arrive, drop static offline placeholders completely
+                prior_live = self._headlines if self._has_live_headlines else []
+                self._has_live_headlines = True
                 seen: set[str] = set()
                 merged: list[NewsHeadline] = []
-                for h in fetched + self._headlines:
+                for h in fetched + prior_live:
                     if h.headline_id not in seen:
                         seen.add(h.headline_id)
                         merged.append(h)

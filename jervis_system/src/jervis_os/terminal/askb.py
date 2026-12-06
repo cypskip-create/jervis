@@ -58,18 +58,31 @@ _WORKFLOWS: tuple[dict[str, str], ...] = (
     },
     {
         "id": "central_bank_watch",
-        "title": "Central Bank WIRP & Yield Curves",
-        "description": "Review Fedspeak/ECBspeak/CBKspeak NLP sentiment, WIRP rate odds, and US/Kenya yield curves.",
-        "prompt": "What are central bank rate expectations (WIRP), Fedspeak sentiment, and yield curves showing?",
+        "title": "Central Banks, Canada & US Bonds",
+        "description": "Review Fedspeak/ECBspeak/CBKspeak sentiment, WIRP rate odds, Bank of Canada GoC curve, US Treasuries & Kenya T-Bills.",
+        "prompt": "Compare Bank of Canada bond yields, US Treasury curve, Kenya CBK rates, and central bank WIRP expectations",
+    },
+    {
+        "id": "maritime_oil_radar",
+        "title": "BMAP Maritime & Oil Tanker Radar",
+        "description": "Track live AIS vessel counts, Strait of Hormuz / Suez / Malacca / Mombasa chokepoint risk, and WTI/Brent energy flows.",
+        "prompt": "What is the live status of oil tankers, maritime chokepoints (Hormuz, Suez, Mombasa), and WTI/Brent crude?",
+    },
+    {
+        "id": "breaking_news_wire",
+        "title": "Live Breaking News Synthesis",
+        "description": "Synthesize the latest auto-updated live headlines across Macro, US Tech, FX, Crypto, and NSE Kenya with sentiment scoring.",
+        "prompt": "Summarize the latest live breaking market news headlines and sentiment right now",
     },
 )
 
 _EXAMPLES: tuple[str, ...] = (
-    "Analyze EURUSD technicals, GARCH vol, news, and my bot exposure",
-    "What is my portfolio VaR and worst stress test scenario in USD and KES?",
+    "Analyze NVDA technicals, SMC waves, AI Lens score, and latest headlines",
+    "Compare Canada GoC 10Y vs US 10Y bond yields and CA-US spread",
+    "What is the live status of oil tankers, Strait of Hormuz, Suez, and WTI/Brent?",
+    "Analyze EURUSD technicals, GARCH vol, order flow, and my bot exposure",
     "Which NSE Kenya bank stocks beat the CBK 91-day T-Bill yield?",
-    "Compare XAUUSD, DXY, and NAS100 risk regimes right now",
-    "Summarize my open MT5 positions and trade grades",
+    "Summarize my live MT5 bot fleet health, Watchdog status, and open positions",
 )
 
 
@@ -105,8 +118,8 @@ class AskBCopilotEngine:
 
     def _optional_llm_synthesis(self, question: str, sections: list[dict[str, Any]]) -> tuple[str | None, str]:
         """Optionally enrich grounded deterministic sections via Gemini or OpenAI-compatible API."""
-        gemini_key = os.getenv("JERVIS_GEMINI_API_KEY", "").strip()
-        openai_key = os.getenv("JERVIS_LLM_API_KEY", "").strip()
+        gemini_key = (os.getenv("JERVIS_GEMINI_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip()
+        openai_key = (os.getenv("JERVIS_LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or "").strip()
         if not gemini_key and not openai_key:
             return None, "deterministic_grounded"
 
@@ -186,14 +199,29 @@ class AskBCopilotEngine:
         for q in hub.list_quotes():
             if q.symbol in up and q.symbol not in mentioned_syms:
                 mentioned_syms.append(q.symbol)
-        # Friendly aliases
+        # Friendly aliases (FX, Commodities, US Mega-Caps, Bonds, NSE Kenya)
         alias_map = {
             "GOLD": "XAUUSD",
+            "SILVER": "XAGUSD",
+            "OIL": "BRENT",
+            "CRUDE": "BRENT",
             "BITCOIN": "BTCUSDT",
             "ETHEREUM": "ETHUSDT",
+            "SOLANA": "SOLUSDT",
             "SAFARICOM": "SCOM",
-            "EQUITY": "EQTY",
+            "EQUITY BANK": "EQTY",
+            "EQUITY GROUP": "EQTY",
             "NASDAQ": "NAS100",
+            "S&P": "SPX500",
+            "NVIDIA": "NVDA",
+            "APPLE": "AAPL",
+            "MICROSOFT": "MSFT",
+            "TESLA": "TSLA",
+            "AMAZON": "AMZN",
+            "GOOGLE": "GOOGL",
+            "ALPHABET": "GOOGL",
+            "BROADCOM": "AVGO",
+            "NETFLIX": "NFLX",
             "SHILLING": "USDKES",
         }
         for kw, sym in alias_map.items():
@@ -204,22 +232,99 @@ class AskBCopilotEngine:
         citations: list[dict[str, str]] = []
         bql_suggested = ""
 
+        follow_ups: list[str] = []
+
+        # Route 0A: Maritime, Oil Tankers & BMAP Supply Chain Radar
+        if wf == "maritime_oil_radar" or any(
+            k in up for k in ("TANKER", "SHIPPING", "MARITIME", "HORMUZ", "SUEZ", "MALACCA", "CHOKEPOINT", "BMAP", "VESSEL", "MOMBASA PORT", "AIS")
+        ):
+            gmap = term.chart_studio.build_global_maps()
+            mar = gmap.get("maritime") or {}
+            eqs = mar.get("energy_quotes") or {}
+            cps = mar.get("chokepoints") or []
+            alerts = [c for c in cps if c.get("status") != "NORMAL TRANSIT"]
+            wti_q = eqs.get("WTI", {})
+            br_q = eqs.get("BRENT", {})
+            ng_q = eqs.get("NATGAS", {})
+            sections.append(
+                {
+                    "heading": "Live Energy & Global Tanker Telemetry (BMAP V)",
+                    "bullets": [
+                        f"Brent Crude: ${br_q.get('price', '—')} ({br_q.get('change_pct', 0):+.2f}%) | WTI Crude: ${wti_q.get('price', '—')} ({wti_q.get('change_pct', 0):+.2f}%) | NatGas: ${ng_q.get('price', '—')} ({ng_q.get('change_pct', 0):+.2f}%)",
+                        f"Live AIS Vessel Feed ({mar.get('ais_source', 'standby')}): {len(mar.get('ais_vessels', []))} tracked underway vessels ({mar.get('tanker_count', 0)} tankers, {mar.get('cargo_count', 0)} cargo).",
+                        f"Chokepoints Monitored: {len(cps)} strategic arteries ({len(alerts)} elevated/disruption alerts active from live news wire).",
+                    ],
+                }
+            )
+            sections.append(
+                {
+                    "heading": "Key Global Oil & Maritime Chokepoints",
+                    "bullets": [
+                        f"[{c['status']}] {c['name']} ({c['oil_flow_mbd']} Mb/d · {c['global_share_pct']}% global): {c['latest_headline'] or c['note']}"
+                        for c in (alerts + [x for x in cps if x not in alerts])[:6]
+                    ],
+                }
+            )
+            citations.extend(
+                [
+                    {"label": "Open BMAP V (Tankers)", "command": "BMAP V"},
+                    {"label": "Brent Chart", "command": "BRENT GP"},
+                    {"label": "WTI Chart", "command": "WTI GP"},
+                    {"label": "Oil Shock Stress", "command": "FUTURETEST"},
+                ]
+            )
+            follow_ups = [
+                "Run Oil Shock +40% futuretest on my portfolio",
+                "Compare Canada GoC 10Y vs US 10Y bond yields",
+                "Summarize the latest live breaking market news headlines",
+            ]
+            bql_suggested = "GET(PRICE, CHG_PCT, GARCH_VOL, RSI14) FOR(WTI,BRENT,NATGAS,XAUUSD,USDCAD)"
+
+        # Route 0B: Live Breaking News Wire Synthesis
+        elif wf == "breaking_news_wire" or any(k in up for k in ("BREAKING NEWS", "LATEST NEWS", "HEADLINES", "NEWS WIRE")):
+            heads = term.news_wire.query(limit=12)
+            bull = sum(1 for h in heads if h.get("sentiment") == "BULLISH")
+            bear = sum(1 for h in heads if h.get("sentiment") == "BEARISH")
+            sections.append(
+                {
+                    "heading": f"Live Auto-Updating Market Wire ({len(heads)} headlines · {bull} Bullish / {bear} Bearish)",
+                    "bullets": [
+                        f"[{h['category']} · {h['sentiment']}] {h['title']} — {h['source']}"
+                        for h in heads[:8]
+                    ],
+                }
+            )
+            citations.extend(
+                [
+                    {"label": "Open TOP News", "command": "TOP"},
+                    {"label": "BI Research", "command": "BI"},
+                    {"label": "QuantMind RAG", "command": "QMIND"},
+                ]
+            )
+            follow_ups = [
+                "What are central bank WIRP odds and bond yields showing?",
+                "Analyze NVDA technicals and AI Lens score",
+            ]
+            bql_suggested = "GET(PRICE, CHG_PCT, RSI14) FOR(ALL) ORDER BY(CHG_PCT DESC)"
+
         # Route 1: Specific ticker deep-dive if user named 1-3 tickers and didn't invoke a global workflow
-        if mentioned_syms and not wf and not any(k in up for k in ("PORTFOLIO", "VAR", "STRESS", "DAYBREAK", "BOTS", "FLEET")):
+        elif mentioned_syms and not wf and not any(k in up for k in ("PORTFOLIO", "VAR", "STRESS", "DAYBREAK", "BOTS", "FLEET", "CANADA", "BOND", "YIELD", "CURVE")):
             sym = mentioned_syms[0]
             sheet = term.security_tearsheet(sym)
             garch_board = term.bquant.compute_garch_board([sym])
             g_row = garch_board["assets"][0] if garch_board["assets"] else {}
+            lens_pkt = term.ai_lens.build_packet(symbol=sym, timeframe="H1")
             notes = term.rms.list_notes(ticker=sym, limit=3)
             q = sheet["quote"]
             tech = sheet["technicals"]
             ctx = sheet["jervis_context"]
             sections.append(
                 {
-                    "heading": f"{sym} — Live Quote, Technicals & GARCH(1,1) Regime",
+                    "heading": f"{sym} — Live Quote ({q.get('source', 'live')}), Technicals, AI Lens & GARCH(1,1)",
                     "bullets": [
                         f"Spot: {q['price']} {q['currency']} ({q['change_pct']:+.2f}% 24h) | Range: {q['low_24h']} – {q['high_24h']}",
                         f"Trend Bias: {tech['trend_bias']} | RSI(14): {tech['rsi_14']} | SMA20: {tech['sma_20']} | SMA50: {tech['sma_50']}",
+                        f"AI Agent Lens (H1 Closed-Candle): {lens_pkt['decision']} (Long {lens_pkt['long_score']}/100 · Short {lens_pkt['short_score']}/100 · Regime {lens_pkt['regime']}) — {lens_pkt['missing_condition']}",
                         (
                             f"GARCH(1,1) Next-Bar Ann Vol: {g_row.get('forecast_1step_ann_vol_pct', '—')}% "
                             f"({g_row.get('vol_regime', 'NORMAL')}) · Suggested Vol Scalar: {g_row.get('recommended_vol_scalar', 1.0)}x"
@@ -247,12 +352,17 @@ class AskBCopilotEngine:
                 )
             citations.extend(
                 [
+                    {"label": f"{sym} Pro Chart", "command": f"{sym} GP"},
+                    {"label": f"{sym} AI Lens", "command": f"{sym} LENS"},
+                    {"label": f"{sym} Hedge Debate", "command": f"{sym} DEBATE"},
                     {"label": f"{sym} Tearsheet", "command": f"{sym} DES"},
-                    {"label": f"{sym} Chart", "command": f"{sym} GP"},
-                    {"label": "GARCH Vol Lab", "command": "BQNT"},
-                    {"label": "RMS Notes", "command": "RMS"},
                 ]
             )
+            follow_ups = [
+                f"Run Hedge Fund 4-Agent Debate on {sym}",
+                f"Check live Order Flow and SMC liquidity on {sym}",
+                "Summarize my live MT5 bot fleet health",
+            ]
             bql_suggested = f"GET(PRICE, CHG_PCT, RSI14, GARCH_VOL, VOL_SCALAR, EMA20, EMA50, TREND) FOR({','.join(mentioned_syms[:5])})"
 
         # Route 2: Portfolio / VaR / MAC3 Risk Audit
@@ -373,23 +483,32 @@ class AskBCopilotEngine:
             )
             bql_suggested = "GET(PRICE, CHG_PCT, GARCH_VOL, RSI14, TREND) FOR(EURUSD,GBPUSD,USDJPY,USDCAD,XAUUSD,NAS100)"
 
-        # Route 5: Central Bank WIRP & Yield Curves
-        elif wf == "central_bank_watch" or any(k in up for k in ("WIRP", "FED", "ECB", "CURVE", "YIELD", "RATE", "BECO")):
+        # Route 5: Central Bank WIRP & Sovereign Bond Curves (Canada BoC, US Treasury, Kenya CBK)
+        elif wf == "central_bank_watch" or any(k in up for k in ("WIRP", "FED", "ECB", "CURVE", "YIELD", "RATE", "BECO", "CANADA", "BOC", "GOC", "BOND", "TREASURY")):
             econ = term.bi_engine.compute_economics_and_curves()
+            yc = econ["yield_curves"]
+            ca_pts = " · ".join(f"{p['tenor']} {p['yield_pct']}%" for p in yc.get("canada_sovereign", []))
+            us_pts = " · ".join(f"{p['tenor']} {p['yield_pct']}%" for p in yc.get("us_treasury", []))
+            ke_pts = " · ".join(f"{p['tenor']} {p['yield_pct']}%" for p in yc.get("kenya_sovereign", []))
             sections.append(
                 {
-                    "heading": "Central Bank NLP Sentiment (Fedspeak / ECBspeak / CBKspeak)",
+                    "heading": "Live Sovereign Bond Curves (Bank of Canada, US Treasury & Kenya CBK)",
                     "bullets": [
-                        f"{x['index']}: {x['stance']} (score {x['score']:+.2f}, {x['matched_articles']} matched articles)"
-                        for x in econ["central_bank_nlp"]
+                        f"Canada GoC Curve ({yc.get('canada_source', 'BoC')}): {ca_pts}",
+                        f"Canada Analytics: 2s10s Slope {yc.get('canada_2s10s_bps', 0):+.1f} bps · CA–US 10Y Spread {yc.get('canada_us_10y_spread_bps', 0):+.1f} bps · Breakeven Inflation {yc.get('canada_breakeven_inflation_pct', 0):.2f}%",
+                        f"US Treasury Curve: {us_pts} (US 2s10s: {yc['us_2s10s_bps']:+.1f} bps)",
+                        f"Kenya CBK Curve: {ke_pts} (364d–91d Slope: {yc['kenya_364d_91d_bps']:+.1f} bps)",
                     ],
                 }
             )
             sections.append(
                 {
-                    "heading": "WIRP Market-Implied Policy Paths & Yield Curve Slopes",
+                    "heading": "WIRP Central Bank Probabilities & NLP Sentiment",
                     "bullets": [
-                        f"US 2s10s Spread: {econ['yield_curves']['us_2s10s_bps']:+.1f} bps | Kenya 364d–91d Slope: {econ['yield_curves']['kenya_364d_91d_bps']:+.1f} bps",
+                        *[
+                            f"{x['index']}: {x['stance']} (score {x['score']:+.2f}, {x['matched_articles']} stories)"
+                            for x in econ["central_bank_nlp"]
+                        ],
                         *[
                             f"{r['bank']}: Current {r['current_rate_pct']}% · Bias {r['next_meeting_bias']} · 6M Implied {r['implied_6m_bps']:+.0f} bps"
                             for r in econ["wirp"]
@@ -399,11 +518,17 @@ class AskBCopilotEngine:
             )
             citations.extend(
                 [
-                    {"label": "Economics & WIRP", "command": "BECO"},
+                    {"label": "World Bonds (WB)", "command": "WB"},
+                    {"label": "Bond Pricer (YAS)", "command": "YAS"},
+                    {"label": "BMAP 10Y Yields", "command": "BMAP"},
                     {"label": "Macro & Carry", "command": "MACRO"},
-                    {"label": "Economic Calendar", "command": "ECO"},
                 ]
             )
+            follow_ups = [
+                "Price a 10Y Canadian GoC bond in YAS",
+                "How does USDCAD respond to the CA-US 10Y spread?",
+                "What is the live status of oil tankers and WTI/Brent?",
+            ]
             bql_suggested = "GET(PRICE, CHG_PCT) FOR(RATES)"
 
         # Route 6: Volatility Squeeze & Setup Scan
@@ -482,6 +607,7 @@ class AskBCopilotEngine:
             "provider": llm_provider,
             "sections": sections,
             "citations": citations,
+            "follow_ups": follow_ups or list(_EXAMPLES[:3]),
             "bql_suggested": bql_suggested,
             "generated_at": utc_now_iso(),
         }

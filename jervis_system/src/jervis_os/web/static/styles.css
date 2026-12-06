@@ -1691,14 +1691,7 @@ dialog::backdrop {
 
 /* ==================== MODERN WEB GUIDANCE: CONTAINMENT REGIONS ==================== */
 .contain-region {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 340px;
-}
-
-@supports not (content-visibility: auto) {
-  .contain-region {
-    contain: layout style paint;
-  }
+  contain: layout style;
 }
 
 /* ==================== PRO MULTI-CHART WORKBENCH (G) & IMAP HEAT-GRID ==================== */
@@ -2291,15 +2284,20 @@ dialog::backdrop {
   position: relative;
   flex-shrink: 0;
   z-index: 25;
+  height: 32px;
+  min-height: 32px;
+  max-height: 32px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 5px 14px;
+  gap: 8px;
+  padding: 0 12px;
   background: var(--bg-sidebar);
   border-top: 1px solid var(--border);
   font-size: 11px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  contain: layout style;
 }
 
 .scroll-progress-rail {
@@ -2316,21 +2314,35 @@ dialog::backdrop {
 .scroll-pos-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 1px 7px;
+  justify-content: center;
+  width: 78px;
+  min-width: 78px;
+  max-width: 78px;
+  flex-shrink: 0;
+  padding: 1px 6px;
   border-radius: 4px;
   background: var(--bg);
   border: 1px solid var(--border);
   color: var(--amber);
-  font-size: 10.5px;
+  font-size: 10px;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .gloom-ws-tabs {
   display: flex;
   align-items: center;
   gap: 4px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  min-width: 0;
+  scrollbar-width: none;
+}
+
+.gloom-ws-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .gloom-ws-btn {
@@ -2339,9 +2351,11 @@ dialog::backdrop {
   color: var(--text-muted);
   font-family: var(--font-mono);
   font-size: 11px;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: 4px;
   cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .gloom-ws-btn:hover {
@@ -2359,10 +2373,18 @@ dialog::backdrop {
 .gloom-hints {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   color: var(--text-muted);
-  font-size: 10.5px;
-  flex-wrap: wrap;
+  font-size: 10px;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+@media (max-width: 1420px) {
+  .gloom-hints > span:not(.scroll-pos-pill) {
+    display: none;
+  }
 }
 
 .nse-returns-strip {
@@ -2770,4 +2792,529 @@ dialog::backdrop {
   .wb-widget[data-span="8"] {
     grid-column: span 12;
   }
+}
+
+/* ==================== TERMINAL v3 WALL STREET DESKS ==================== */
+.desks-tabs {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.desk-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Containment without content-visibility scroll-anchoring bounce */
+.desk-card-deferred {
+  contain: layout style;
+}
+
+/* Prevent topbar right-edge button clipping on 1280px-1460px laptops */
+@media (max-width: 1460px) {
+  .topbar {
+    padding: 0 10px;
+    gap: 8px;
+  }
+  .topbar-controls {
+    gap: 5px;
+  }
+  .go-bar {
+    min-width: 145px;
+    max-width: 185px;
+  }
+  .go-input {
+    width: 105px;
+    min-width: 80px;
+  }
+  .scope-tabs {
+    gap: 4px;
+  }
+  .scope-btn {
+    padding: 4px 7px;
+    font-size: 11.5px;
+  }
+}
+
+/* ==================== NATIVE-APP TACTILE BUTTON PHYSICS ==================== */
+button,
+.btn-primary,
+.btn-secondary,
+.btn-danger,
+.seg-btn,
+.nav-btn,
+.gloom-ws-btn,
+.scope-btn,
+.unit-btn,
+.cmd-chip,
+.askb-pill,
+.ap-pill,
+.go-btn,
+.icon-btn,
+.mkt-tab,
+.wb-btn,
+.wb-tab,
+.preset-btn,
+.tape-chip,
+.imap-tile,
+.tm-tile {
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 85ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    background-color 115ms ease,
+    border-color 115ms ease,
+    box-shadow 115ms ease,
+    filter 115ms ease,
+    opacity 115ms ease;
+}
+
+.btn-primary:hover:not(:disabled),
+.btn-secondary:hover:not(:disabled),
+.btn-danger:hover:not(:disabled),
+.go-btn:hover:not(:disabled),
+.askb-pill:hover:not(:disabled),
+.ap-pill:hover:not(:disabled),
+.cmd-chip:hover:not(:disabled),
+.icon-btn:hover:not(:disabled),
+.wb-btn:hover:not(:disabled) {
+  filter: brightness(1.14);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+button:active:not(:disabled),
+.btn-pressed:not(:disabled) {
+  transform: translateY(1px) scale(0.965) !important;
+  filter: brightness(0.92);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.5) !important;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
+}
+
+button:disabled,
+.btn-busy {
+  opacity: 0.68;
+  cursor: progress !important;
+  pointer-events: none;
+}
+
+@keyframes btnFlashOk {
+  0% { box-shadow: 0 0 0 0 rgba(0, 210, 106, 0.65); border-color: #00d26a; }
+  60% { box-shadow: 0 0 0 5px rgba(0, 210, 106, 0.12); border-color: #00d26a; }
+  100% { box-shadow: 0 0 0 0 rgba(0, 210, 106, 0); }
+}
+
+.btn-flash-ok {
+  animation: btnFlashOk 520ms ease-out;
+}
+
+/* ==================== TRADINGVIEW-STYLE FLOATING CHART TOOLTIP ==================== */
+.jtv-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  min-width: 175px;
+  max-width: 280px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: rgba(11, 15, 23, 0.95);
+  border: 1px solid rgba(255, 153, 0, 0.45);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
+  color: #e2e8f0;
+  font-size: 11px;
+  line-height: 1.4;
+  backdrop-filter: blur(6px);
+}
+
+.jtv-tooltip.hidden {
+  display: none;
+}
+
+.jtv-tt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+  font-weight: 700;
+  color: var(--amber);
+}
+
+.jtv-tt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.jtv-tt-row span:first-child {
+  color: #94a3b8;
+}
+
+.desk-svg {
+  display: block;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: #05070b;
+}
+
+.desk-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 8px;
+}
+
+.desk-kpi {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.desk-kpi span {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.desk-kpi strong {
+  font-size: 13px;
+}
+
+.verdict-stamp {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 12px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-weight: 800;
+  font-size: 12.5px;
+  letter-spacing: 0.06em;
+  border: 1px solid currentColor;
+}
+
+.verdict-stamp.green {
+  color: #4ade80;
+  background: rgba(34, 197, 94, 0.16);
+}
+
+.verdict-stamp.amber {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.verdict-stamp.red {
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.16);
+}
+
+.agents-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 10px;
+}
+
+.agent-card {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.agent-card p {
+  margin: 4px 0;
+}
+
+.agent-role {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--amber);
+  letter-spacing: 0.05em;
+  margin-bottom: 5px;
+}
+
+.code-box {
+  background: #060910;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 10px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  max-height: 220px;
+  overflow: auto;
+  color: #cbd5e1;
+  margin: 0;
+}
+
+.hud-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-size: 11.5px;
+}
+
+/* Squarified Weighted IMAP Treemap */
+.treemap-canvas {
+  position: relative;
+  width: 100%;
+  height: 390px;
+  background: #070a10;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  overflow: hidden;
+}
+
+.tm-sector {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid rgba(15, 23, 42, 0.95);
+  overflow: hidden;
+}
+
+.tm-sec-head {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 17px;
+  padding: 0 5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9.5px;
+  font-weight: 700;
+  background: rgba(10, 14, 22, 0.92);
+  color: #e2e8f0;
+  z-index: 2;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.tm-tile {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid rgba(5, 8, 14, 0.65);
+  color: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  cursor: pointer;
+  overflow: hidden;
+  transition: filter 0.12s ease;
+}
+
+.tm-tile:hover {
+  filter: brightness(1.22);
+  z-index: 3;
+}
+
+.tm-sym {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.tm-chg {
+  font-size: 9.5px;
+  opacity: 0.95;
+}
+
+.tm-news {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  font-size: 8px;
+  background: rgba(0, 0, 0, 0.55);
+  padding: 0 3px;
+  border-radius: 2px;
+  color: #fbbf24;
+}
+
+/* Regional WEI 2x2 Grid */
+.wei-regions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 1180px) {
+  .wei-regions-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.wei-reg-block {
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 8px;
+  background: var(--bg-subtle);
+}
+
+.wei-reg-title {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--amber);
+  margin-bottom: 6px;
+  text-transform: uppercase;
+}
+
+.spark-inline {
+  vertical-align: middle;
+}
+
+/* Order Flow DOM / Liquidity Heatmap */
+.dom-ladder {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: #060910;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 6px;
+}
+
+.dom-row {
+  display: grid;
+  grid-template-columns: 78px 1fr 118px;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  height: 18px;
+}
+
+.dom-bar-wrap {
+  height: 13px;
+  background: rgba(30, 41, 59, 0.35);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.dom-bar {
+  height: 100%;
+  border-radius: 2px;
+}
+
+.dom-mid {
+  text-align: center;
+  padding: 4px;
+  margin: 3px 0;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  border-radius: 3px;
+  color: #fbbf24;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.wall-tag {
+  display: inline-block;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: #c084fc;
+  color: #05070b;
+  font-size: 8.5px;
+}
+
+.wall-tag.bid {
+  background: #2dd4bf;
+}
+
+/* Bloomberg Yellow-Key <GO> Autocomplete Dropdown */
+.go-ac-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  width: 390px;
+  max-width: 92vw;
+  max-height: 360px;
+  overflow-y: auto;
+  background: rgba(11, 14, 20, 0.98);
+  border: 1px solid rgba(255, 153, 0, 0.55);
+  border-radius: 6px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+  z-index: 1400;
+  padding: 4px;
+}
+
+.go-ac-item {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 74px 74px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.go-ac-item:hover,
+.go-ac-item.active {
+  background: rgba(255, 153, 0, 0.16);
+}
+
+.go-ac-badge {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  text-align: center;
+  background: rgba(255, 153, 0, 0.2);
+  color: #fbbf24;
+  border: 1px solid rgba(255, 153, 0, 0.45);
+}
+
+.go-ac-badge.func {
+  background: rgba(56, 189, 248, 0.16);
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.4);
+}
+
+.go-ac-badge.govt {
+  background: rgba(0, 210, 106, 0.16);
+  color: #4ade80;
+  border-color: rgba(0, 210, 106, 0.4);
+}
+
+.go-ac-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+/* Live BMAP Maritime Tanker Animation */
+@keyframes bmapDashFlow {
+  to { stroke-dashoffset: -28; }
+}
+.bmap-tanker-lane {
+  animation: bmapDashFlow 1.8s linear infinite;
 }

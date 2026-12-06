@@ -71,27 +71,59 @@ class TerminalIntelligenceEngine:
             _cb_nlp("CBKspeak NLP", ("CBK", "KENYA", "SHILLING", "T-BILL", "MPC", "CBR")),
         ]
 
-        us10 = self.market_hub.get_quote("US10Y")
+        us3m = self.market_hub.get_quote("US3M")
         us2 = self.market_hub.get_quote("US2Y")
+        us5 = self.market_hub.get_quote("US5Y")
+        us10 = self.market_hub.get_quote("US10Y")
+        us30 = self.market_hub.get_quote("US30Y")
+        ca_pol = self.market_hub.get_quote("CA_POL")
+        ca2 = self.market_hub.get_quote("CA2Y")
+        ca3 = self.market_hub.get_quote("CA3Y")
+        ca5 = self.market_hub.get_quote("CA5Y")
+        ca7 = self.market_hub.get_quote("CA7Y")
+        ca10 = self.market_hub.get_quote("CA10Y")
+        ca30 = self.market_hub.get_quote("CA30Y")
+        ca_rrb = self.market_hub.get_quote("CA_RRB")
         ke91 = self.market_hub.get_quote("KE_TB91")
         ke182 = self.market_hub.get_quote("KE_TB182")
         ke364 = self.market_hub.get_quote("KE_TB364")
         ke_cbr = self.market_hub.get_quote("KE_CBR")
 
-        us10_v = us10.price if us10 else 4.24
+        us3m_v = us3m.price if us3m else round(POLICY_RATES_PCT["USD"] - 0.08, 3)
         us2_v = us2.price if us2 else 4.18
+        us5_v = us5.price if us5 else round((us2_v + 4.24) * 0.5, 3)
+        us10_v = us10.price if us10 else 4.24
+        us30_v = us30.price if us30 else round(us10_v + 0.34, 3)
+        ca_pol_v = ca_pol.price if ca_pol else 2.50
+        ca2_v = ca2.price if ca2 else 3.44
+        ca3_v = ca3.price if ca3 else 3.52
+        ca5_v = ca5.price if ca5 else 3.61
+        ca7_v = ca7.price if ca7 else 3.68
+        ca10_v = ca10.price if ca10 else 3.84
+        ca30_v = ca30.price if ca30 else 4.18
+        ca_rrb_v = ca_rrb.price if ca_rrb else 2.03
         ke91_v = ke91.price if ke91 else 8.75
         ke182_v = ke182.price if ke182 else 9.18
         ke364_v = ke364.price if ke364 else 9.85
         cbr_v = ke_cbr.price if ke_cbr else 8.75
 
-        # Sovereign Yield Curves (WB)
+        # Sovereign Yield Curves (WB) — Live Bank of Canada, US Treasury & Kenya CBK
         us_curve = [
-            {"tenor": "3M", "yield_pct": round(POLICY_RATES_PCT["USD"] - 0.08, 3)},
+            {"tenor": "3M", "yield_pct": round(us3m_v, 3)},
             {"tenor": "2Y", "yield_pct": round(us2_v, 3)},
-            {"tenor": "5Y", "yield_pct": round((us2_v + us10_v) * 0.5, 3)},
+            {"tenor": "5Y", "yield_pct": round(us5_v, 3)},
             {"tenor": "10Y", "yield_pct": round(us10_v, 3)},
-            {"tenor": "30Y", "yield_pct": round(us10_v + 0.34, 3)},
+            {"tenor": "30Y", "yield_pct": round(us30_v, 3)},
+        ]
+        canada_curve = [
+            {"tenor": "BoC", "yield_pct": round(ca_pol_v, 3)},
+            {"tenor": "2Y", "yield_pct": round(ca2_v, 3)},
+            {"tenor": "3Y", "yield_pct": round(ca3_v, 3)},
+            {"tenor": "5Y", "yield_pct": round(ca5_v, 3)},
+            {"tenor": "7Y", "yield_pct": round(ca7_v, 3)},
+            {"tenor": "10Y", "yield_pct": round(ca10_v, 3)},
+            {"tenor": "30Y", "yield_pct": round(ca30_v, 3)},
+            {"tenor": "RRB", "yield_pct": round(ca_rrb_v, 3)},
         ]
         kenya_curve = [
             {"tenor": "CBR", "yield_pct": round(cbr_v, 3)},
@@ -152,6 +184,15 @@ class TerminalIntelligenceEngine:
                 "implied_6m_bps": +20.0,
             },
             {
+                "bank": "Bank of Canada (CAD)",
+                "current_rate_pct": round(ca_pol_v, 2),
+                "next_meeting_bias": "HOLD / DATA-DEP",
+                "prob_cut_pct": 28.0,
+                "prob_hold_pct": 64.0,
+                "prob_hike_pct": 8.0,
+                "implied_6m_bps": round((ca2_v - ca_pol_v) * 25.0, 1),
+            },
+            {
                 "bank": "Central Bank of Kenya (KES)",
                 "current_rate_pct": round(cbr_v, 2),
                 "next_meeting_bias": "HOLD / DATA-DEP" if cbk_nlp >= -0.15 else "EASE BIAS",
@@ -167,11 +208,16 @@ class TerminalIntelligenceEngine:
             "wirp": wirp,
             "yield_curves": {
                 "kenya_sovereign": kenya_curve,
+                "canada_sovereign": canada_curve,
                 "africa_sovereign": africa_sovereign,
                 "us_treasury": us_curve,
                 "kenya_364d_91d_bps": round((ke364_v - ke91_v) * 100.0, 1),
                 "africa_avg_10y_pct": round(sum(float(str(x["yield_pct"])) for x in africa_sovereign) / len(africa_sovereign), 2),
                 "us_2s10s_bps": round((us10_v - us2_v) * 100.0, 1),
+                "canada_2s10s_bps": round((ca10_v - ca2_v) * 100.0, 1),
+                "canada_us_10y_spread_bps": round((ca10_v - us10_v) * 100.0, 1),
+                "canada_breakeven_inflation_pct": round(max(0.0, ca30_v - ca_rrb_v), 2),
+                "canada_source": self.market_hub._canada_macro.get("source", "bank_of_canada_valet"),
             },
             "updated_at": utc_now_iso(),
         }

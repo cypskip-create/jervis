@@ -167,6 +167,7 @@ datetime        g_last_ctrl_refresh = 0;
 datetime        g_last_hb_write     = 0;
 datetime        g_last_cycle_ts     = 0;
 bool            g_ctrl_master_on    = true;
+bool            g_prev_ctrl_master  = true;
 bool            g_ctrl_asia_gold_on = true;
 bool            g_ctrl_ny_volexp_on = true;
 bool            g_ctrl_file_active  = false;
@@ -328,7 +329,7 @@ void WriteHeartbeatToBridge()
    if(!InpEnableControlBridge || MQLInfoInteger(MQL_TESTER))
       return;
    datetime now_loc = TimeLocal();
-   if(g_last_hb_write > 0 && (now_loc - g_last_hb_write) < 15)
+   if(g_last_hb_write > 0 && (now_loc - g_last_hb_write) < 10)
       return;
    g_last_hb_write = now_loc;
 
@@ -833,14 +834,32 @@ void RunCycle(const bool scan_entries)
    // 1. Always manage open positions first (News, Flash-Shock, BE, Chandelier Trail, EOD Flatten)
    ManageOpenPositions();
 
-   // 2. Respect live dashboard master pause switch
+   // 2. Respect live dashboard master pause switch (and immediately clear sticky paused status on resume!)
    if(!g_ctrl_master_on)
      {
+      g_prev_ctrl_master = false;
       for(int i = 0; i < ArraySize(g_markets); i++)
          if(g_markets[i].ready)
             g_markets[i].status = "paused by dashboard master switch";
       RenderDashboard();
       return;
+     }
+
+   if(!g_prev_ctrl_master)
+     {
+      g_prev_ctrl_master = true;
+      for(int i = 0; i < ArraySize(g_markets); i++)
+         if(g_markets[i].ready)
+           {
+            g_markets[i].last_m15_bar = 0;
+            g_markets[i].status = "active — scanning M15";
+           }
+     }
+   else
+     {
+      for(int i = 0; i < ArraySize(g_markets); i++)
+         if(g_markets[i].ready && g_markets[i].status == "paused by dashboard master switch")
+            g_markets[i].status = "active — waiting next M15 close";
      }
 
    // 3. Scan closed M15 bars for NY/COMEX Volatility Expansion entries
