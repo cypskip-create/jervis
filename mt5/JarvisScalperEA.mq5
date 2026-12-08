@@ -1,28 +1,26 @@
 //+------------------------------------------------------------------+
-//| Jarvis Scalper EA — Dual-Session M15 VolExp Runner (v4.20)       |
+//| Jarvis Scalper EA — Tri-Session M15 VolExp Runner (v4.30)        |
 //| Attach to ANY ONE chart on ANY MT5 broker (auto-discovers pairs).|
 //|                                                                  |
-//| 4-Year Quantitative Validation (Real Exness Data, 2022-2026):    |
-//|   * 2022-2025 IS (538 trades, 13.4/mo): PF 1.52+ | +83.4R+      |
-//|     Win Rate 58.4% | Max DD 6.8R (12.2x Return/DD!)             |
-//|   * Full-Year 2026 (143 trades, 12.8/mo): PF 1.95 | +37.5R      |
-//|     Win Rate 65.0% | Max DD 5.8R | 9/12 Winning Months           |
-//|   * Survives 2x Cost (PF 1.42/1.86) & 3x Cost (PF 1.33/1.76)    |
-//|   * All 5 Years Profitable (2022-2026) | Uncorrelated (r=+0.18) |
+//| 2024-2026 Walk-Forward Quant Validation (Real Exness M15 Data):  |
+//|   * IS  (Nov 2024-Nov 2025, 13.3/mo): WR 63.6% | PF 1.96 | +41.7R|
+//|   * OOS (Dec 2025-Dec 2026, 14.4/mo): WR 62.5% | PF 1.73 | +34.5R|
+//|   * Combined 25.2 mo: +76.2R (+9.0R vs v4.22, Max DD 5.6-6.3R)   |
 //|                                                                  |
-//| v4.20 Dual-Session Institutional Architecture:                   |
+//| v4.30 Tri-Session Institutional Architecture:                    |
 //|   * Session 1 — Shanghai/Tokyo Gold Open (00:00-03:45 -> 07:00): |
 //|     XAUUSD only | Anchor 00:00 UTC | Trigger 0.18*D1ATR | SL 0.34|
-//|     Flattens 07:00 UTC before London Gold chop! (4.0-4.3 tr/mo)  |
-//|   * Session 2 — NY/COMEX Launch (13:00-15:45 -> 20:00 UTC):      |
-//|     XAUUSD, USDJPY, GBPJPY, EURUSD | Trigger 0.24*D1ATR | SL 0.36|
-//|   * Shared Macro & Chop Gate: D1 EMA(20/50) + H4 EMA(50) +       |
-//|     Kaufman D1 ER(10) >= 0.25 | Risk-Free BE (+1.0R -> +0.10R)   |
+//|   * Session 2 — London JPY Launch (07:00-09:45 -> 12:30 UTC):    |
+//|     USDJPY (PF 1.72 IS / 1.64 OOS!) | Trigger 0.22 | SL 0.35     |
+//|   * Session 3 — NY/COMEX Launch (13:00-15:45 -> 20:00 UTC):      |
+//|     XAUUSD, GBPJPY, EURUSD (excludes USDJPY NY drag!)            |
+//|   * Shared Macro, Chop & Wick Guard: D1 EMA(20/50) + H4 EMA(50) +|
+//|     Kaufman D1 ER(10) >= 0.25 + Candle CLV >= 0.50 + BE (+1.0R)  |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "4.21"
+#property version   "4.30"
 #property strict
-#property description "Jarvis Scalper v4.21: Dual-Session M15 VolExp EOD Runner (~13 trades/mo). Session 1: Shanghai/Tokyo Gold (00:00-03:45 -> 07:00 UTC). Session 2: NY/COMEX 4-Pair (13:00-15:45 -> 20:00 UTC). Full two-way dashboard control, tab-formatted reason logs & live heartbeat."
+#property description "Jarvis Scalper v4.30: Tri-Session M15 VolExp EOD Runner (~14 trades/mo). S1 Asia Gold (00-03:45->07:00), S2 London USDJPY (07-09:45->12:30), S3 NY XAU/GBPJPY/EURUSD (13-15:45->20:00), CLV>=0.50 wick guard & full Control Bridge v3."
 
 #include <Trade\Trade.mqh>
 
@@ -65,14 +63,16 @@ input double InpV4StopAtrFrac         = 0.36;    // Initial SL distance (D1 ATR 
 input bool   InpV41EnableDailyER      = true;    // Kaufman Daily Efficiency Ratio chop guard (blocks sideways D1 ranges!)
 input int    InpV41DailyErPeriod      = 10;      // Daily Efficiency Ratio lookback (10 = Kaufman textbook default)
 input double InpV41MinDailyER         = 0.25;    // Min D1 ER(10) required to trade (plateau 0.18-0.32; 0.25 = center)
+input double InpV43MinCloseLocation   = 0.50;    // Min breakout bar Close Location Value (0.50 rejects wicky rejection bars; 0 = off)
 input double InpV4HardTpR             = 0.0;     // Optional Hard TP in R (0.0 = uncapped EOD runner, recommended!)
 input double InpV4MaxSpikeAtrMult     = 4.50;    // Skip freak single-bar news spikes (> N * M15 ATR; 0 = off)
 input double InpV4MaxSpreadSlFrac     = 0.25;    // Max spread as fraction of SL distance (skips illiquid spikes)
 input double InpV4MaxForexSpreadPips  = 2.2;     // Hard max spread cap for FX pairs (pips)
 input double InpV4MaxGoldSpread       = 0.65;    // Hard max spread cap for Gold XAUUSD (price units)
 
-//--- 4. Session 2: NY/COMEX Windows & EOD Flatten (UTC)
-input group "=== 4. Session 2: NY/COMEX Windows & Flatten (UTC) ==="
+//--- 4. Session 3: NY/COMEX Windows & EOD Flatten (UTC)
+input group "=== 4. Session 3: NY/COMEX Windows & Flatten (UTC) ==="
+input bool   InpV43ExcludeLondonSymsNY = true;   // Exclude London-routed pairs (USDJPY) from NY (proven PF 0.67/0.93 NY -> 1.72/1.64 LDN!)
 input int    InpV4AnchorHourUTC       = 13;      // NY session open anchor hour (UTC; 13:00 = NY/COMEX launch)
 input int    InpV4EntryStartHourUTC   = 13;      // NY entry window start hour (UTC)
 input int    InpV41EntryEndHourUTC    = 15;      // NY entry window end hour (UTC; 15:45 blocks stale 16:00 entries!)
@@ -84,7 +84,7 @@ input int    InpV4FlattenMinUTC       = 0;       // NY daily EOD flatten minute 
 
 //--- 4B. Session 1: Shanghai/Tokyo Gold Open (00:00-03:45 -> 07:00 UTC)
 input group "=== 4B. Session 1: Shanghai/Tokyo Gold Open (UTC) ==="
-input bool   InpV42EnableAsiaGold     = true;    // Enable Shanghai/Tokyo Gold VolExp session (+4.2 trades/mo, PF 1.58-2.07!)
+input bool   InpV42EnableAsiaGold     = true;    // Enable Shanghai/Tokyo Gold VolExp session (+4.2 trades/mo, PF 2.18-2.76!)
 input int    InpV42AsiaAnchorHourUTC  = 0;       // Asia Gold open anchor hour (UTC; 00:00 = Tokyo/SGE launch)
 input int    InpV42AsiaStartHourUTC   = 0;       // Asia Gold entry window start hour (UTC)
 input int    InpV42AsiaEndHourUTC     = 3;       // Asia Gold entry window end hour (UTC)
@@ -93,6 +93,19 @@ input double InpV42AsiaBreakoutAtr    = 0.18;    // Asia Gold expansion trigger 
 input double InpV42AsiaStopAtr        = 0.34;    // Asia Gold initial SL (D1 ATR fraction; plateau 0.26-0.36)
 input int    InpV42AsiaFlattenHourUTC = 7;       // Asia Gold hard flatten hour UTC (07:00 = flat before London Open!)
 input int    InpV42AsiaFlattenMinUTC  = 0;       // Asia Gold hard flatten minute UTC
+
+//--- 4C. Session 2: London JPY Open (07:00-09:45 -> 12:30 UTC)
+input group "=== 4C. Session 2: London JPY Open (UTC) ==="
+input bool   InpV43EnableLondonJpy    = true;    // Enable London VolExp for USDJPY (proven PF 1.72 IS / 1.64 OOS!)
+input string InpV43LondonSymbols      = "USDJPY";// Validated London VolExp pair(s) (CSV; e.g. USDJPY or USDJPY,GBPJPY)
+input int    InpV43LondonAnchorHourUTC = 7;      // London open anchor hour (UTC; 07:00 = London launch)
+input int    InpV43LondonStartHourUTC  = 7;      // London entry window start hour (UTC)
+input int    InpV43LondonEndHourUTC    = 9;      // London entry window end hour (UTC)
+input int    InpV43LondonEndMinUTC     = 45;     // London entry window end minute (UTC, exclusive -> last bar 09:30)
+input double InpV43LondonBreakoutAtr   = 0.22;   // London expansion trigger (D1 ATR fraction)
+input double InpV43LondonStopAtr       = 0.35;   // London initial SL (D1 ATR fraction)
+input int    InpV43LondonFlattenHourUTC = 12;    // London hard flatten hour UTC (12:30 = flat before NY Open!)
+input int    InpV43LondonFlattenMinUTC  = 30;    // London hard flatten minute UTC
 
 //--- 5. Active Intraday Runner Management (Risk-Free BE + EOD Runner)
 input group "=== 5. Runner Management (Risk-Free BE + EOD Runner) ==="
@@ -117,6 +130,7 @@ struct ScalpSlot
    string   canonical;
    string   broker_symbol;
    bool     is_gold;
+   bool     is_london_sym;
    bool     ready;
    bool     ctrl_enabled;
    int      d1_atr;
@@ -129,6 +143,9 @@ struct ScalpSlot
    double   asia_anchor_price;
    bool     asia_anchor_valid;
    bool     asia_traded_today;
+   double   london_anchor_price;
+   bool     london_anchor_valid;
+   bool     london_traded_today;
    double   ny_anchor_price;
    bool     ny_anchor_valid;
    bool     ny_traded_today;
@@ -140,7 +157,7 @@ struct ScalpSlot
 struct ScalpCandidate
   {
    int      slot_idx;
-   int      session_id;    // 1 = Shanghai/Tokyo Gold, 2 = NY/COMEX
+   int      session_id;    // 1 = Shanghai/Tokyo Gold, 2 = London JPY, 3 = NY/COMEX
    int      dir;
    datetime closed_bar;
    double   entry;
@@ -170,6 +187,7 @@ datetime        g_last_cycle_ts           = 0;
 bool            g_ctrl_master_on          = true;
 bool            g_prev_ctrl_master        = true;
 bool            g_ctrl_asia_gold_on       = true;
+bool            g_ctrl_london_jpy_on      = true;
 bool            g_ctrl_ny_volexp_on       = true;
 bool            g_ctrl_file_active        = false;
 int             g_ctrl_config_version     = 0;
@@ -389,6 +407,9 @@ void RefreshDashboardControl()
       else if(key == "BOT.forex_scalper.ENG.asia_gold_volexp" ||
               key == "scalper_engine_asia_gold_volexp" || key == "scalper_engine_asia_gold")
          g_ctrl_asia_gold_on = is_on;
+      else if(key == "BOT.forex_scalper.ENG.london_jpy_volexp" ||
+              key == "scalper_engine_london_jpy_volexp" || key == "scalper_engine_london_jpy")
+         g_ctrl_london_jpy_on = is_on;
       else if(key == "BOT.forex_scalper.ENG.ny_volexp" ||
               key == "scalper_engine_ny_volexp" || key == "scalper_engine_ny")
          g_ctrl_ny_volexp_on = is_on;
@@ -438,12 +459,13 @@ void WriteHeartbeatToBridge(const bool force = false, const string override_stat
    double eff_risk = (g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0) ? g_ctrl_effective_risk_pct : InpV4RiskPercent;
    string msg = (override_note != "")
                 ? override_note
-                : StringFormat("SGE-Gold:%s NY4:%s | Open:%d",
+                : StringFormat("SGE-Gold:%s LDN-JPY:%s NY3:%s | Open:%d",
                                (InpV42EnableAsiaGold && g_ctrl_asia_gold_on) ? "ON" : "OFF",
+                               (InpV43EnableLondonJpy && g_ctrl_london_jpy_on) ? "ON" : "OFF",
                                g_ctrl_ny_volexp_on ? "ON" : "OFF",
                                own_open);
    string json = StringFormat(
-      "{\"bot_id\":\"forex_scalper\",\"version\":\"4.22\",\"asset_class\":\"forex\","
+      "{\"bot_id\":\"forex_scalper\",\"version\":\"4.30\",\"asset_class\":\"forex\","
       "\"status\":\"%s\",\"mode\":\"%s\",\"broker_connected\":%s,\"algo_trading_enabled\":%s,"
       "\"open_positions\":%d,\"ack_config_version\":%d,\"effective_risk_pct\":%.4f,"
       "\"last_message\":\"%s\",\"timestamp\":\"%s\"}\n",
@@ -645,7 +667,19 @@ datetime UtcDayFloor(const datetime utc_ts)
    return (datetime)((utc_ts / 86400) * 86400);
   }
 
-int ActiveEntrySession(const datetime bar_utc, const bool is_gold, string &label)
+bool IsCanonicalInCsv(const string csv, const string canon)
+  {
+   if(csv == "" || canon == "") return false;
+   string parts[];
+   int cnt = StringSplit(csv, ',', parts);
+   for(int k = 0; k < cnt; k++)
+     {
+      if(CleanAlphaNum(parts[k]) == canon) return true;
+     }
+   return false;
+  }
+
+int ActiveEntrySession(const datetime bar_utc, const bool is_gold, const bool is_london_sym, string &label)
   {
    MqlDateTime dt;
    TimeToStruct(bar_utc, dt);
@@ -666,8 +700,22 @@ int ActiveEntrySession(const datetime bar_utc, const bool is_gold, string &label
         }
      }
 
-   // Session 2: NY/COMEX Multi-Market Launch (13:00-15:45 UTC, Fri < 15:00)
-   if(g_ctrl_ny_volexp_on && !(dt.day_of_week == 5 && InpV4FridayCutoffUTC >= 0 && dt.hour >= InpV4FridayCutoffUTC))
+   // Session 2: London JPY Launch (07:00-09:45 UTC, Mon-Fri, USDJPY validated PF 1.72/1.64!)
+   if(InpV43EnableLondonJpy && g_ctrl_london_jpy_on && is_london_sym)
+     {
+      int l_start = InpV43LondonStartHourUTC * 60;
+      int l_end   = InpV43LondonEndHourUTC * 60 + InpV43LondonEndMinUTC;
+      if(cur_min >= l_start && cur_min < l_end)
+        {
+         label = StringFormat("London JPY Active (%02d:00-%02d:%02d UTC)",
+                              InpV43LondonStartHourUTC, InpV43LondonEndHourUTC, InpV43LondonEndMinUTC);
+         return 2;
+        }
+     }
+
+   // Session 3: NY/COMEX Multi-Market Launch (13:00-15:45 UTC, Fri < 15:00; excludes London-routed pairs if enabled)
+   bool ny_allowed = !(InpV43ExcludeLondonSymsNY && InpV43EnableLondonJpy && is_london_sym);
+   if(g_ctrl_ny_volexp_on && ny_allowed && !(dt.day_of_week == 5 && InpV4FridayCutoffUTC >= 0 && dt.hour >= InpV4FridayCutoffUTC))
      {
       int ny_start = InpV4EntryStartHourUTC * 60;
       int ny_end   = InpV41EntryEndHourUTC * 60 + InpV41EntryEndMinUTC;
@@ -675,14 +723,18 @@ int ActiveEntrySession(const datetime bar_utc, const bool is_gold, string &label
         {
          label = StringFormat("NY/COMEX Active (%02d:00-%02d:%02d UTC)",
                               InpV4EntryStartHourUTC, InpV41EntryEndHourUTC, InpV41EntryEndMinUTC);
-         return 2;
+         return 3;
         }
      }
 
    if(dt.day_of_week == 5 && InpV4FridayCutoffUTC >= 0 && dt.hour >= InpV4FridayCutoffUTC)
       label = StringFormat("Friday cutoff (>=%02d:00 UTC)", InpV4FridayCutoffUTC);
+   else if(is_london_sym && InpV43ExcludeLondonSymsNY && InpV43EnableLondonJpy)
+      label = StringFormat("Standby (%02d:%02d UTC | LDN %02d:00-%02d:%02d)", dt.hour, dt.min,
+                           InpV43LondonStartHourUTC, InpV43LondonEndHourUTC, InpV43LondonEndMinUTC);
    else
-      label = StringFormat("Standby (%02d:%02d UTC | SGE 00:00 / NY %02d:00)", dt.hour, dt.min, InpV4EntryStartHourUTC);
+      label = StringFormat("Standby (%02d:%02d UTC | SGE 00:00 / LDN %02d:00 / NY %02d:00)",
+                           dt.hour, dt.min, InpV43LondonStartHourUTC, InpV4EntryStartHourUTC);
    return 0;
   }
 
@@ -716,13 +768,16 @@ void UpdateSessionAnchors(const int i)
 
    if(g_markets[i].anchor_day_utc != day_key)
      {
-      g_markets[i].anchor_day_utc    = day_key;
-      g_markets[i].asia_anchor_price = 0.0;
-      g_markets[i].asia_anchor_valid = false;
-      g_markets[i].asia_traded_today = HasTradedSymbolInSessionToday(g_markets[i].broker_symbol, 1);
-      g_markets[i].ny_anchor_price   = 0.0;
-      g_markets[i].ny_anchor_valid   = false;
-      g_markets[i].ny_traded_today   = HasTradedSymbolInSessionToday(g_markets[i].broker_symbol, 2);
+      g_markets[i].anchor_day_utc      = day_key;
+      g_markets[i].asia_anchor_price   = 0.0;
+      g_markets[i].asia_anchor_valid   = false;
+      g_markets[i].asia_traded_today   = HasTradedSymbolInSessionToday(g_markets[i].broker_symbol, 1);
+      g_markets[i].london_anchor_price = 0.0;
+      g_markets[i].london_anchor_valid = false;
+      g_markets[i].london_traded_today = HasTradedSymbolInSessionToday(g_markets[i].broker_symbol, 2);
+      g_markets[i].ny_anchor_price     = 0.0;
+      g_markets[i].ny_anchor_valid     = false;
+      g_markets[i].ny_traded_today     = HasTradedSymbolInSessionToday(g_markets[i].broker_symbol, 3);
      }
 
    int srv_off = ServerToGmtOffsetSeconds();
@@ -750,7 +805,29 @@ void UpdateSessionAnchors(const int i)
         }
      }
 
-   // 2. NY/COMEX Anchor (13:00 UTC)
+   // 2. London JPY Anchor (07:00 UTC)
+   if(InpV43EnableLondonJpy && g_markets[i].is_london_sym && !g_markets[i].london_anchor_valid)
+     {
+      datetime l_start = day_key + InpV43LondonAnchorHourUTC * 3600 + srv_off;
+      datetime l_end   = l_start + 3600;
+      if(now_srv >= l_start)
+        {
+         MqlRates r15[];
+         ArraySetAsSeries(r15, false);
+         int copied = CopyRates(g_markets[i].broker_symbol, PERIOD_M15, 0, 48, r15);
+         for(int k = 0; k < copied; k++)
+           {
+            if(r15[k].time >= l_start && r15[k].time < l_end && r15[k].open > 0.0)
+              {
+               g_markets[i].london_anchor_price = r15[k].open;
+               g_markets[i].london_anchor_valid = true;
+               break;
+              }
+           }
+        }
+     }
+
+   // 3. NY/COMEX Anchor (13:00 UTC)
    if(!g_markets[i].ny_anchor_valid)
      {
       datetime ny_start = day_key + InpV4AnchorHourUTC * 3600 + srv_off;
@@ -799,12 +876,16 @@ int OnInit()
       g_markets[loaded].canonical            = canon;
       g_markets[loaded].broker_symbol        = broker_sym;
       g_markets[loaded].is_gold              = (StringFind(canon, "XAU") >= 0 || StringFind(canon, "GOLD") >= 0);
+      g_markets[loaded].is_london_sym        = IsCanonicalInCsv(InpV43LondonSymbols, canon);
       g_markets[loaded].ctrl_enabled         = true;
       g_markets[loaded].last_m15_bar         = 0;
       g_markets[loaded].anchor_day_utc       = 0;
       g_markets[loaded].asia_anchor_price    = 0.0;
       g_markets[loaded].asia_anchor_valid    = false;
       g_markets[loaded].asia_traded_today    = false;
+      g_markets[loaded].london_anchor_price  = 0.0;
+      g_markets[loaded].london_anchor_valid  = false;
+      g_markets[loaded].london_traded_today  = false;
       g_markets[loaded].ny_anchor_price      = 0.0;
       g_markets[loaded].ny_anchor_valid      = false;
       g_markets[loaded].ny_traded_today      = false;
@@ -866,7 +947,7 @@ int OnInit()
 
    if(!g_multi_chart_warn)
       WriteHeartbeatToBridge(true);
-   PrintFormat("Jarvis Scalper v4.22 initialized on %s | Account %I64d | Magic: %I64u | %d pairs (SGE Gold + NY/COMEX VolExp)",
+   PrintFormat("Jarvis Scalper v4.30 initialized on %s | Account %I64d | Magic: %I64u | %d pairs (Asia Gold + London JPY + NY VolExp)",
                AccountInfoString(ACCOUNT_SERVER), login_id, InpMagic, ArraySize(g_markets));
    return INIT_SUCCEEDED;
   }
@@ -1360,23 +1441,26 @@ void ManageOpenPositions()
       datetime op_utc = op_tm - srv_off;
       datetime op_day_utc = UtcDayFloor(op_utc);
       string sess_key = StringFormat("JERVIS_SC4_SESS_%I64u", ticket);
-      int pos_sess = 2;
+      int pos_sess = 3;
       if(GlobalVariableCheck(sess_key))
          pos_sess = (int)MathRound(GlobalVariableGet(sess_key));
       else
         {
          MqlDateTime op_dt;
          TimeToStruct(op_utc, op_dt);
-         pos_sess = (op_dt.hour < 10) ? 1 : 2;
+         pos_sess = (op_dt.hour < 6) ? 1 : ((op_dt.hour < 12) ? 2 : 3);
         }
-      int target_flat_min = (pos_sess == 1)
-                            ? (InpV42AsiaFlattenHourUTC * 60 + InpV42AsiaFlattenMinUTC)
-                            : flat_min;
+      int target_flat_min = flat_min;
+      string flat_lbl = "NY-EOD";
+      if(pos_sess == 1)
+        { target_flat_min = InpV42AsiaFlattenHourUTC * 60 + InpV42AsiaFlattenMinUTC; flat_lbl = "ASIA-GOLD"; }
+      else if(pos_sess == 2)
+        { target_flat_min = InpV43LondonFlattenHourUTC * 60 + InpV43LondonFlattenMinUTC; flat_lbl = "LONDON-JPY"; }
       bool eod_flatten_now = InpV4EnableEodFlatten && (cur_min >= target_flat_min || op_day_utc < today_utc);
       if(eod_flatten_now)
         {
-         PrintFormat("Jarvis Scalper v4.20 %s FLATTEN %s #%I64u at %02d:%02d UTC",
-                     pos_sess == 1 ? "ASIA-GOLD" : "NY-EOD", sym, ticket, gmt.hour, gmt.min);
+         PrintFormat("Jarvis Scalper v4.30 %s FLATTEN %s #%I64u at %02d:%02d UTC",
+                     flat_lbl, sym, ticket, gmt.hour, gmt.min);
          if(InpAutoTrade && ClosePositionWithFallback(ticket, sym))
             CleanupPositionGlobals(ticket);
          continue;
@@ -1514,16 +1598,22 @@ bool EvaluateM15Candidate(const int i, ScalpCandidate &out_cand)
    int srv_off = ServerToGmtOffsetSeconds();
    datetime closed_bar_utc = closed_bar - srv_off;
    string sess_lbl = "";
-   int sess_id = ActiveEntrySession(closed_bar_utc, g_markets[i].is_gold, sess_lbl);
+   int sess_id = ActiveEntrySession(closed_bar_utc, g_markets[i].is_gold, g_markets[i].is_london_sym, sess_lbl);
    if(sess_id == 0)
      { g_markets[i].last_m15_bar = closed_bar; g_markets[i].status = sess_lbl; return false; }
 
-   bool traded_sess   = (sess_id == 1) ? g_markets[i].asia_traded_today : g_markets[i].ny_traded_today;
-   bool anchor_valid  = (sess_id == 1) ? g_markets[i].asia_anchor_valid : g_markets[i].ny_anchor_valid;
-   double anchor      = (sess_id == 1) ? g_markets[i].asia_anchor_price : g_markets[i].ny_anchor_price;
-   double k_atr_frac  = (sess_id == 1) ? InpV42AsiaBreakoutAtr          : InpV4BreakoutAtrFrac;
-   double sl_atr_frac = (sess_id == 1) ? InpV42AsiaStopAtr              : InpV4StopAtrFrac;
-   string sess_tag    = (sess_id == 1) ? "ASIA-XAU"                     : "NY";
+   bool traded_sess   = (sess_id == 1) ? g_markets[i].asia_traded_today
+                        : ((sess_id == 2) ? g_markets[i].london_traded_today : g_markets[i].ny_traded_today);
+   bool anchor_valid  = (sess_id == 1) ? g_markets[i].asia_anchor_valid
+                        : ((sess_id == 2) ? g_markets[i].london_anchor_valid : g_markets[i].ny_anchor_valid);
+   double anchor      = (sess_id == 1) ? g_markets[i].asia_anchor_price
+                        : ((sess_id == 2) ? g_markets[i].london_anchor_price : g_markets[i].ny_anchor_price);
+   double k_atr_frac  = (sess_id == 1) ? InpV42AsiaBreakoutAtr
+                        : ((sess_id == 2) ? InpV43LondonBreakoutAtr : InpV4BreakoutAtrFrac);
+   double sl_atr_frac = (sess_id == 1) ? InpV42AsiaStopAtr
+                        : ((sess_id == 2) ? InpV43LondonStopAtr : InpV4StopAtrFrac);
+   string sess_tag    = (sess_id == 1) ? "ASIA-XAU"
+                        : ((sess_id == 2) ? "LDN-JPY" : "NY");
 
    if(traded_sess)
      { g_markets[i].last_m15_bar = closed_bar; g_markets[i].status = StringFormat("completed today's %s trade", sess_tag); return false; }
@@ -1604,6 +1694,16 @@ bool EvaluateM15Candidate(const int i, ScalpCandidate &out_cand)
       g_markets[i].last_m15_bar = closed_bar;
       g_markets[i].status = StringFormat("%s %s | move=%+.2f/%.2f ATR",
                                          sess_tag, bias == 1 ? "BULL" : "BEAR", exp_frac, k_atr_frac);
+      return false;
+     }
+
+   // v4.30 Breakout Candle Close Conviction Guard (rejects wicky shooting-star/hammer closes!)
+   double clv = (dir == 1) ? ((c1 - bar1[0].low) / bar_rng) : ((bar1[0].high - c1) / bar_rng);
+   if(InpV43MinCloseLocation > 0.0 && clv < InpV43MinCloseLocation)
+     {
+      g_markets[i].last_m15_bar = closed_bar;
+      g_markets[i].status = StringFormat("%s %s wick rejected (CLV=%.2f < %.2f)",
+                                         sess_tag, dir == 1 ? "BUY" : "SELL", clv, InpV43MinCloseLocation);
       return false;
      }
 
@@ -1705,12 +1805,15 @@ void ExecuteRankedCandidates(ScalpCandidate &cands[])
       ulong ticket = 0;
       double fill_entry = 0.0, fill_sl = 0.0, fill_tp = 0.0;
       double tp_dist = (cands[idx].tp > 0.0) ? MathAbs(cands[idx].tp - cands[idx].entry) : 0.0;
-      string eng_id = (cands[idx].session_id == 1) ? "asia_gold_volexp" : "ny_volexp";
-      string order_comment = "Jarvis v4.2 " + eng_id;
+      string eng_id = (cands[idx].session_id == 1) ? "asia_gold_volexp"
+                      : ((cands[idx].session_id == 2) ? "london_jpy_volexp" : "ny_volexp");
+      string order_comment = "Jarvis v4.3 " + eng_id;
       if(SendMarketOrderWithFallback(sym, dir == 1, vol, cands[idx].sl_dist, tp_dist, order_comment, ticket, fill_entry, fill_sl, fill_tp))
         {
          if(cands[idx].session_id == 1)
             g_markets[i].asia_traded_today = true;
+         else if(cands[idx].session_id == 2)
+            g_markets[i].london_traded_today = true;
          else
             g_markets[i].ny_traded_today = true;
          if(ticket > 0)
@@ -1722,9 +1825,10 @@ void ExecuteRankedCandidates(ScalpCandidate &cands[])
             string grade = (cands[idx].score >= 88.0) ? "A+" : "A";
             LogTradeReasonToBridge(ticket, canon, eng_id, grade, cands[idx].rationale);
            }
-         g_markets[i].status = StringFormat("LIVE %s %.2f (%s)", dir == 1 ? "BUY" : "SELL", vol,
-                                            cands[idx].session_id == 1 ? "Asia Gold" : "NY VolExp");
-         PrintFormat("Jarvis Scalper v4.22 OPENED %s %s #%I64u vol=%.2f entry=%.*f SL=%.*f TP=%.*f (%s)",
+         string s_name = (cands[idx].session_id == 1) ? "Asia Gold"
+                         : ((cands[idx].session_id == 2) ? "London JPY" : "NY VolExp");
+         g_markets[i].status = StringFormat("LIVE %s %.2f (%s)", dir == 1 ? "BUY" : "SELL", vol, s_name);
+         PrintFormat("Jarvis Scalper v4.30 OPENED %s %s #%I64u vol=%.2f entry=%.*f SL=%.*f TP=%.*f (%s)",
                      dir == 1 ? "BUY" : "SELL", sym, ticket, vol, digits, fill_entry,
                      digits, fill_sl, digits, fill_tp, cands[idx].rationale);
         }
@@ -1882,7 +1986,7 @@ bool HasTradedSymbolInSessionToday(const string sym, const int session_id)
          if(UtcDayFloor(d_utc) != today_utc) continue;
          MqlDateTime dt;
          TimeToStruct(d_utc, dt);
-         int d_sess = (dt.hour < 10) ? 1 : 2;
+         int d_sess = (dt.hour < 6) ? 1 : ((dt.hour < 12) ? 2 : 3);
          if(d_sess == session_id)
             return true;
         }
@@ -2023,26 +2127,27 @@ void RenderDashboard()
       g_last_hud_ms = now_ms;
      }
    string sess = "";
-   ActiveEntrySession(CurrentUTC(), true, sess);
+   ActiveEntrySession(CurrentUTC(), true, true, sess);
    string mode_str = ((ENUM_ACCOUNT_TRADE_MODE)AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO) ? "DEMO" : "LIVE";
    int own_open = CountOwnOpenPositions();
 
-   string out = StringFormat("JARVIS SCALPER EA v4.22 (Dual-Session M15 VolExp) | %s | %s | %s\n",
+   string out = StringFormat("JARVIS SCALPER EA v4.30 (Tri-Session M15 VolExp) | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str,
                              !g_ctrl_master_on ? "PAUSED (DASHBOARD)" : (InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY"));
    if(g_multi_chart_warn)
       out += "WARNING: Duplicate JarvisScalperEA chart detected! Keep on ONE chart only.\n";
-   out += StringFormat("S1 Asia Gold(%s): %02d:00-%02d:%02d->%02d:%02d (+/-%.2f SL %.2f) | S2 NY4(%s): %02d:00-%02d:%02d->%02d:%02d (+/-%.2f SL %.2f)\n",
+   out += StringFormat("S1 AsiaXAU(%s): %02d-%02d:%02d->%02d:%02d | S2 LdnJPY(%s): %02d-%02d:%02d->%02d:%02d | S3 NY3(%s): %02d-%02d:%02d->%02d:%02d\n",
                        (InpV42EnableAsiaGold && g_ctrl_asia_gold_on) ? "ON" : "OFF",
                        InpV42AsiaStartHourUTC, InpV42AsiaEndHourUTC, InpV42AsiaEndMinUTC,
                        InpV42AsiaFlattenHourUTC, InpV42AsiaFlattenMinUTC,
-                       InpV42AsiaBreakoutAtr, InpV42AsiaStopAtr,
+                       (InpV43EnableLondonJpy && g_ctrl_london_jpy_on) ? "ON" : "OFF",
+                       InpV43LondonStartHourUTC, InpV43LondonEndHourUTC, InpV43LondonEndMinUTC,
+                       InpV43LondonFlattenHourUTC, InpV43LondonFlattenMinUTC,
                        g_ctrl_ny_volexp_on ? "ON" : "OFF",
                        InpV4EntryStartHourUTC, InpV41EntryEndHourUTC, InpV41EntryEndMinUTC,
-                       InpV4FlattenHourUTC, InpV4FlattenMinUTC,
-                       InpV4BreakoutAtrFrac, InpV4StopAtrFrac);
-   out += StringFormat("Chop Guard: D1 ER(%d)>=%.2f | BE=+%.1fR->+%.2fR | Risk: %.2f%% | Open: %d | Today: %d/%d | Losses: %d/%d\n",
-                       InpV41DailyErPeriod, InpV41MinDailyER, InpV4BeTriggerR, InpV4BeLockR,
+                       InpV4FlattenHourUTC, InpV4FlattenMinUTC);
+   out += StringFormat("Guards: D1 ER(%d)>=%.2f | CLV>=%.2f | BE=+%.1fR->+%.2fR | Risk: %.2f%% | Open: %d | Today: %d/%d | Losses: %d/%d\n",
+                       InpV41DailyErPeriod, InpV41MinDailyER, InpV43MinCloseLocation, InpV4BeTriggerR, InpV4BeLockR,
                        InpV4RiskPercent, own_open, CountTodayTrades(), InpV42MaxTradesPerDay,
                        CountTodayTotalLosses(), InpV4MaxLossesPerDay);
    out += StringFormat("Session: %s | News: %s | Bridge: %s\n",

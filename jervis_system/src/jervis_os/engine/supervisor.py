@@ -122,28 +122,39 @@ class JervisSupervisor:
             self.bots: dict[str, BotControlConfig] = {
                 k: BotControlConfig.from_dict(v) for k, v in saved_bots.items()
             }
-            # One-time migration for persisted legacy v2/v3 Jarvis Scalper schema -> v4.20 Dual-Session VolExp
+            # Migrate persisted Jarvis Scalper schema -> v4.30 Tri-Session VolExp (Asia Gold + London USDJPY + NY)
             sc_saved = self.bots.get("forex_scalper")
+            bots_migrated = False
             if sc_saved is not None and (
                 "sweep_engulf" in sc_saved.engines
                 or "pullback_bos" in sc_saved.engines
                 or "sweep" in sc_saved.engines
                 or "pullback" in sc_saved.engines
+                or "london_jpy_volexp" not in sc_saved.engines
             ):
                 sc_default = self.config.bots.get("forex_scalper")
                 if sc_default is not None:
                     sc_saved.display_name = sc_default.display_name
-                    sc_saved.base_risk_pct = sc_default.base_risk_pct
-                    sc_saved.max_open_positions = sc_default.max_open_positions
-                    sc_saved.max_daily_trades = sc_default.max_daily_trades
                     sc_saved.symbols = {
                         sym: sc_saved.symbols.get(sym, on)
                         for sym, on in sc_default.symbols.items()
                     }
-                    sc_saved.engines = dict(sc_default.engines)
+                    sc_saved.engines = {
+                        eng: sc_saved.engines.get(eng, on)
+                        for eng, on in sc_default.engines.items()
+                    }
                     sc_saved.session_window_utc = sc_default.session_window_utc
                     sc_saved.notes = sc_default.notes
-                    self.store.set_kv("bots", {k: v.to_dict() for k, v in self.bots.items()})
+                    bots_migrated = True
+            fx_saved = self.bots.get("forex_core")
+            if fx_saved is not None and fx_saved.session_window_utc == "07:00-17:00":
+                fx_default = self.config.bots.get("forex_core")
+                if fx_default is not None:
+                    fx_saved.session_window_utc = fx_default.session_window_utc
+                    fx_saved.notes = fx_default.notes
+                    bots_migrated = True
+            if bots_migrated:
+                self.store.set_kv("bots", {k: v.to_dict() for k, v in self.bots.items()})
         else:
             self.bots = {k: v for k, v in self.config.bots.items()}
 

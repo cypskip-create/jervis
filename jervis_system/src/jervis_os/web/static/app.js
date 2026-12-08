@@ -2601,6 +2601,7 @@
     connors: "Connors D1 RSI(2)",
     donchian: "H1 Donchian",
     asia_gold_volexp: "Asia/SGE Gold (00–07 UTC)",
+    london_jpy_volexp: "London USDJPY (07–12:30 UTC)",
     ny_volexp: "NY/COMEX VolExp (13–20 UTC)",
     trend_breakout: "Trend Breakout",
     orb_momentum: "ORB Momentum",
