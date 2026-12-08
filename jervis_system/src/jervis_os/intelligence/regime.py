@@ -586,10 +586,12 @@ class MarketRegimeDetector:
                 sym_regimes[sym] = reg.value
                 regime_counts[reg] = regime_counts.get(reg, 0) + 1
                 base_m = table[reg]
+                # Keep FreqAI Dissimilarity Index strictly advisory/soft-dampening so a single
+                # session-open spread or volatility bar never hard-pauses the entire bot to 0.0x.
                 if sym_di > 2.5:
-                    base_m = 0.0
+                    base_m = min(base_m, 0.50) if base_m > 0.0 else 0.0
                 elif sym_di > 1.5:
-                    base_m = min(base_m, 0.50)
+                    base_m = min(base_m, 0.75) if base_m > 0.0 else 0.0
                 mults.append(base_m)
                 dis.append(sym_di)
 

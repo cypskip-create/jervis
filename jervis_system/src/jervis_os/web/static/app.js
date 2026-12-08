@@ -328,16 +328,30 @@
     const pill = $("autopilot-pill");
     const pillDot = $("ap-pill-dot");
     const pillTxt = $("ap-pill-text");
+    const haltDetail = sys.mode_reason ? ` — ${sys.mode_reason}` : "";
+    const haltTag =
+      sys.halt_reason && sys.halt_reason !== "NONE"
+        ? `${sys.mode || "PAUSED"} (${sys.halt_reason})`
+        : sys.mode || "PAUSED";
     if (p0 > 0) {
       pill.className = "ap-pill crit";
       pillDot.className = "dot red";
       pillTxt.textContent = `P0 · ${p0}`;
       $("p0-banner").classList.remove("hidden");
-      $("p0-banner-text").textContent = `${p0} P0 Critical Escalation(s) require immediate human review.`;
-    } else if (!ap.enabled || sys.mode !== "RUNNING") {
+      $("p0-banner-text").textContent =
+        sys.mode !== "RUNNING"
+          ? `${haltTag}${haltDetail} · ${p0} P0 alert(s) open.`
+          : `${p0} P0 Critical Escalation(s) require immediate human review.`;
+    } else if (sys.mode && sys.mode !== "RUNNING") {
+      pill.className = sys.mode === "HALTED_RISK" ? "ap-pill crit" : "ap-pill warn";
+      pillDot.className = sys.mode === "HALTED_RISK" ? "dot red" : "dot amber";
+      pillTxt.textContent = haltTag;
+      $("p0-banner").classList.remove("hidden");
+      $("p0-banner-text").textContent = `${haltTag}${haltDetail || " — trading entries paused."}`;
+    } else if (!ap.enabled) {
       pill.className = "ap-pill warn";
       pillDot.className = "dot amber";
-      pillTxt.textContent = `${sys.mode || "PAUSED"}`;
+      pillTxt.textContent = "Manual Mode";
       $("p0-banner").classList.add("hidden");
     } else {
       pill.className = "ap-pill ok";
@@ -362,6 +376,7 @@
         sys.halt_reason && sys.halt_reason !== "NONE"
           ? `${sys.mode} (${sys.halt_reason})`
           : sys.mode || "RUNNING";
+      modePill.title = sys.mode_reason || modePill.textContent;
     }
     if ($("regime-pill")) $("regime-pill").textContent = `REGIME: ${s.intelligence?.portfolio_regime || "UNKNOWN"}`;
     if ($("open-risk-pill")) $("open-risk-pill").textContent = `Risk ${(health.exposure?.total_open_risk_pct ?? 0).toFixed(2)}%`;

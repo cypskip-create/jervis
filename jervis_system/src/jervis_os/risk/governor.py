@@ -122,6 +122,25 @@ class PortfolioRiskGovernor:
         breaches: list[str] = []
         warnings: list[str] = []
 
+        # Never trip financial loss/drawdown circuit breakers when broker telemetry is offline/0.0
+        if not account.connected or (account.equity <= 0.0 and account.balance <= 0.0):
+            warnings.append(
+                "Broker telemetry disconnected — financial drawdown/loss halts suspended until MT5 reconnects"
+            )
+            return PortfolioHealthReport(
+                healthy=True,
+                hard_breach=False,
+                breach_reasons=[],
+                warnings=warnings,
+                exposure=exposure,
+                throttle=throttle,
+                daily_loss_pct=0.0,
+                weekly_loss_pct=0.0,
+                drawdown_pct=0.0,
+                orders_last_minute=per_min,
+                orders_last_hour=per_hour,
+            )
+
         if account.daily_loss_pct >= self.policy.max_daily_loss_pct:
             breaches.append(
                 f"DAILY_LOSS_LIMIT: {account.daily_loss_pct:.2f}% >= {self.policy.max_daily_loss_pct:.2f}%"

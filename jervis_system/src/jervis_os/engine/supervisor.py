@@ -7,6 +7,7 @@ import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from ..accounts.manager import (
@@ -238,8 +239,12 @@ class JervisSupervisor:
             else WatchdogConfig()
         )
         self.watchdog = SystemWatchdog(config=wd_cfg)
+        default_mt5_exe = Path(r"C:\Program Files\MetaTrader 5\terminal64.exe")
+        resolved_mt5_path = self.config.mt5_terminal_path or (
+            str(default_mt5_exe) if default_mt5_exe.exists() else None
+        )
         self.mt5_healer = MT5ProcessHealer(
-            terminal_path=self.config.mt5_terminal_path,
+            terminal_path=resolved_mt5_path,
             dry_run=(self.sim_venue is not None),
         )
 
@@ -257,11 +262,14 @@ class JervisSupervisor:
         )
 
         # Phase 3 Intelligence & Adaptivity: Regime Detector, CUSUM Drift Monitor, Safe Desk Analyst
+        # On LIVE MT5 desks, default Regime Routing to advisory-only (auto_apply_routing=False)
+        # so DEAD_LIQUIDITY / RANGING_CHOP never blocks or slashes the EAs' own battle-tested
+        # entry filters — News Calendar blackout and account Risk Governor remain the active gates.
         saved_regime_cfg = self.store.get_kv("regime_config")
         regime_cfg = (
             RegimeConfig.from_dict(saved_regime_cfg)
             if isinstance(saved_regime_cfg, dict)
-            else RegimeConfig()
+            else RegimeConfig(auto_apply_routing=(self.sim_venue is not None))
         )
         self.regime_detector = MarketRegimeDetector(registry=self.registry, config=regime_cfg)
 
@@ -876,8 +884,13 @@ class JervisSupervisor:
             self.store.set_kv("peak_equity", health.throttle.peak_equity)
             self.store.set_kv("throttle_tier", self.throttler.current_tier_index)
 
-            # Auto-trip HALTED_RISK on hard daily/weekly/drawdown breach with typed HaltReason
-            if health.hard_breach and self.kill_switch.mode is SystemMode.RUNNING:
+            # Auto-trip HALTED_RISK on genuine connected daily/weekly/drawdown breach with typed HaltReason
+            if (
+                account.connected
+                and account.equity > 0.0
+                and health.hard_breach
+                and self.kill_switch.mode is SystemMode.RUNNING
+            ):
                 reason = "; ".join(health.breach_reasons)
                 halt_reason = classify_hard_breach_reason(health.breach_reasons)
                 self.kill_switch.halt_risk(
@@ -893,6 +906,27 @@ class JervisSupervisor:
                         post_mode=SystemMode.HALTED_RISK,
                         halt_reason=halt_reason,
                     )
+            elif (
+                account.connected
+                and account.equity > 0.0
+                and not health.hard_breach
+                and self.kill_switch.mode is SystemMode.HALTED_RISK
+                and self.kill_switch.halt_reason is HaltReason.MAX_DRAWDOWN
+                and "100.00%" in (self.kill_switch.mode_reason or "")
+                and health.drawdown_pct < max(0.0, self.policy.max_drawdown_pct - 1.0)
+            ):
+                # Self-heal legacy false 100% drawdown halts caused by a transient MT5 disconnect
+                self.watchdog.reset_budget()
+                self.kill_switch.resume(
+                    reason=(
+                        f"Auto-resumed RUNNING: MT5 reconnected with healthy equity "
+                        f"(${account.equity:,.2f}, DD {health.drawdown_pct:.2f}%)"
+                    ),
+                    actor="risk_governor",
+                )
+                self._config_version += 1
+                self._persist_control_state()
+                self._publish_control_packet(force=True)
 
             # 5B. Centralized Macro News Hub evaluation (needed before Reflex protections)
             self.news_hub.maybe_auto_refresh()
@@ -1016,6 +1050,25 @@ class JervisSupervisor:
                             reason=f"Watchdog FAIL_SAFE auto-pause: {wd_snap.fail_safe_reason}",
                             actor="watchdog",
                         )
+
+            # Auto-resume from transient WATCHDOG_FAIL_SAFE pause once probes stay clean & MT5 is healthy
+            if (
+                wd_snap.ready_for_auto_resume
+                and account.connected
+                and account.equity > 0.0
+                and not health.hard_breach
+                and self.kill_switch.can_auto_resume(watchdog_clean=True)
+            ):
+                self.kill_switch.resume(
+                    reason=(
+                        f"Watchdog auto-resumed RUNNING after {wd_snap.clean_probes_streak} "
+                        f"consecutive clean probes (MT5 equity ${account.equity:,.2f})"
+                    ),
+                    actor="watchdog",
+                )
+                self._config_version += 1
+                self._persist_control_state()
+                self._publish_control_packet(force=True)
 
             # 5D. Phase 3/Epic B Multi-Timeframe Regime + FreqAI DI & Bandit + Drift Evaluation
             if advance_sim or self.sim_venue is None:

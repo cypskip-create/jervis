@@ -189,3 +189,147 @@ def test_bmap_maritime_autocomplete_askb_and_watchdog_resume(tmp_path: Path) -> 
         assert pkt["global_mode"] == SystemMode.RUNNING.value
     finally:
         sup.stop()
+
+
+def test_regime_liquidity_chop_and_di_do_not_block_live_bots() -> None:
+    from jervis_os.domain.instruments import default_instrument_registry
+    from jervis_os.domain.models import AssetClass, BotControlConfig
+    from jervis_os.intelligence.regime import MarketRegimeDetector, RegimeConfig
+
+    reg = default_instrument_registry()
+    bots = {
+        "forex_core": BotControlConfig(
+            bot_id="forex_core",
+            display_name="Forex Core",
+            asset_class=AssetClass.FOREX,
+            enabled=True,
+            symbols={"EURUSD": True, "XAUUSD": True, "USDJPY": True},
+        ),
+        "forex_scalper": BotControlConfig(
+            bot_id="forex_scalper",
+            display_name="Scalper",
+            asset_class=AssetClass.FOREX,
+            enabled=True,
+            symbols={"XAUUSD": True, "USDJPY": True, "GBPJPY": True, "EURUSD": True},
+        ),
+    }
+
+    # 1. Advisory-only mode (live MT5 default): DEAD_LIQUIDITY & RANGING_CHOP keep multiplier at 1.0x
+    det_live = MarketRegimeDetector(registry=reg, config=RegimeConfig(auto_apply_routing=False))
+    det_live.seed_synthetic_history("EURUSD", anchor_price=1.08, profile="dead_liquidity")
+    det_live.seed_synthetic_history("XAUUSD", anchor_price=2650.0, profile="ranging_chop")
+    det_live.seed_synthetic_history("USDJPY", anchor_price=151.0, profile="dead_liquidity")
+    det_live.seed_synthetic_history("GBPJPY", anchor_price=192.0, profile="ranging_chop")
+    dirs_live = det_live.route_bots(bots)
+    assert dirs_live["forex_core"].regime_multiplier == 1.0
+    assert dirs_live["forex_scalper"].regime_multiplier == 1.0
+
+    # 2. Even if auto_apply_routing is turned ON, DEAD_LIQUIDITY / RANGING_CHOP / DI > 2.5 never hard-kill to 0.0x
+    det_auto = MarketRegimeDetector(registry=reg, config=RegimeConfig(auto_apply_routing=True))
+    det_auto.seed_synthetic_history("EURUSD", anchor_price=1.08, profile="dead_liquidity")
+    det_auto.seed_synthetic_history("XAUUSD", anchor_price=2650.0, profile="ranging_chop")
+    det_auto.seed_synthetic_history("USDJPY", anchor_price=151.0, profile="dead_liquidity")
+    det_auto.seed_synthetic_history("GBPJPY", anchor_price=192.0, profile="ranging_chop")
+    # Force an extreme DI reading on one symbol -> must NOT zero out the bots
+    det_auto._states["EURUSD"].dissimilarity_index = 4.2
+    dirs_auto = det_auto.route_bots(bots)
+    assert dirs_auto["forex_core"].regime_multiplier > 0.0
+    assert dirs_auto["forex_scalper"].regime_multiplier > 0.0
+
+
+def test_disconnected_zero_equity_never_trips_max_drawdown_halt(tmp_path: Path) -> None:
+    from jervis_os.domain.models import AccountState, HaltReason
+
+    sup = _make_sup(tmp_path)
+    try:
+        # Establish normal peak equity first ($100,000)
+        sup.step(advance_sim=False)
+        assert sup.kill_switch.mode is SystemMode.RUNNING
+        assert sup.throttler.peak_equity >= 100_000.0
+
+        # Simulate a transient MT5 disconnect returning equity=0, balance=0, connected=False
+        orig_get_acct = sup.primary_venue.get_account_state
+
+        def _disconnected_acct() -> AccountState:
+            return AccountState(
+                account_id="MT5-DISCONNECTED",
+                venue="mt5_primary",
+                connected=False,
+                algo_trading_enabled=False,
+                balance=0.0,
+                equity=0.0,
+            )
+
+        sup.primary_venue.get_account_state = _disconnected_acct  # type: ignore[method-assign]
+        try:
+            health = sup.governor.evaluate_portfolio_health(
+                account=_disconnected_acct(), positions=[]
+            )
+            assert health.hard_breach is False
+            assert health.drawdown_pct == 0.0
+            assert health.throttle.hard_breached is False
+
+            sup.step(advance_sim=False)
+            assert sup.kill_switch.mode is SystemMode.RUNNING
+            assert sup.kill_switch.halt_reason is HaltReason.NONE
+        finally:
+            sup.primary_venue.get_account_state = orig_get_acct  # type: ignore[method-assign]
+
+        # Legacy false 100.00% MAX_DRAWDOWN halt auto-heals once MT5 is connected & healthy
+        sup.kill_switch.halt_risk(
+            reason="MAX_DRAWDOWN_LIMIT: 100.00% >= 8.00%",
+            actor="risk_governor",
+            halt_reason=HaltReason.MAX_DRAWDOWN,
+        )
+        assert sup.kill_switch.mode is SystemMode.HALTED_RISK
+        sup.step(advance_sim=False)
+        assert sup.kill_switch.mode is SystemMode.RUNNING
+        assert sup.kill_switch.halt_reason is HaltReason.NONE
+
+        # Genuine connected MAX_DRAWDOWN halt MUST stay locked (never auto-heals)
+        sup.kill_switch.halt_risk(
+            reason="MAX_DRAWDOWN_LIMIT: 9.20% >= 8.00%",
+            actor="risk_governor",
+            halt_reason=HaltReason.MAX_DRAWDOWN,
+        )
+        sup.step(advance_sim=False)
+        assert sup.kill_switch.mode is SystemMode.HALTED_RISK
+        assert sup.kill_switch.halt_reason is HaltReason.MAX_DRAWDOWN
+    finally:
+        sup.stop()
+
+
+def test_watchdog_fail_safe_auto_resumes_even_when_autopilot_disabled(tmp_path: Path) -> None:
+    from jervis_os.domain.models import HaltReason
+
+    sup = _make_sup(tmp_path)
+    try:
+        sup.autopilot.config.enabled = False
+        sup.watchdog.config.auto_resume_clean_probes = 3
+        sup.kill_switch.pause_all(
+            reason="Watchdog FAIL_SAFE auto-pause: transient MT5 disconnect",
+            actor="watchdog",
+            halt_reason=HaltReason.WATCHDOG_FAIL_SAFE,
+        )
+        assert sup.kill_switch.mode is SystemMode.PAUSED
+        assert sup.kill_switch.halt_reason is HaltReason.WATCHDOG_FAIL_SAFE
+
+        for _ in range(3):
+            sup.step(advance_sim=False)
+        assert sup.kill_switch.mode is SystemMode.RUNNING
+        assert sup.kill_switch.halt_reason is HaltReason.NONE
+
+        # Manual OPERATOR_PAUSE must NOT auto-resume even on clean probes
+        sup.kill_switch.pause_all(
+            reason="Operator paused manually",
+            actor="operator",
+            halt_reason=HaltReason.OPERATOR_PAUSE,
+        )
+        for _ in range(4):
+            sup.step(advance_sim=False)
+        assert sup.kill_switch.mode is SystemMode.PAUSED
+        assert sup.kill_switch.halt_reason is HaltReason.OPERATOR_PAUSE
+    finally:
+        sup.stop()
+
+

@@ -77,6 +77,32 @@ class DrawdownThrottler:
             else DEFAULT_THROTTLE_TIERS
         )
 
+        # Never compute a false 100% drawdown from disconnected / unavailable broker telemetry!
+        if (not account.connected) or (
+            account.equity <= 0.0 and account.balance <= 0.0 and self._peak_equity > 0.0
+        ):
+            peak = (
+                self._peak_equity
+                if self._peak_equity > 0
+                else max(account.balance, account.equity, 1.0)
+            )
+            self._current_tier_index = min(self._current_tier_index, len(tiers) - 1)
+            active_tier = tiers[self._current_tier_index]
+            state = ThrottleState(
+                tier_index=self._current_tier_index,
+                tier_label=active_tier.label,
+                multiplier=active_tier.multiplier,
+                drawdown_pct=0.0,
+                peak_equity=peak,
+                trailing_floor_equity=peak * max(0.0, 1.0 - (policy.max_drawdown_pct / 100.0)),
+                hard_breached=False,
+                hysteresis_release_dd_pct=max(
+                    0.0, active_tier.min_drawdown_pct - policy.throttle_hysteresis_pct
+                ),
+            )
+            self._last_state = state
+            return state
+
         # Update high-water mark based on drawdown mode
         candidate_peak = (
             max(account.equity, account.balance)
