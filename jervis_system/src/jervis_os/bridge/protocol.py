@@ -197,6 +197,7 @@ class ControlPacket:
         sc = self.bots.get("forex_scalper")
         lines = [
             f"updated_at={self.published_at}",
+            f"config_version={self.config_version}",
             f"forex_enabled={1 if (fx and fx.enabled) else 0}",
             f"nasdaq_enabled={1 if (nq and nq.enabled) else 0}",
             f"scalper_enabled={1 if (sc and sc.enabled) else 0}",
@@ -231,7 +232,7 @@ class ControlPacket:
 
 def parse_heartbeat_dict(raw: dict[str, Any]) -> BotHeartbeat:
     """Safely parse an inbound bot heartbeat JSON dict."""
-    ac_raw = str(raw.get("asset_class", AssetClass.FOREX.value))
+    ac_raw = str(raw.get("asset_class", AssetClass.FOREX.value)).strip().lower()
     try:
         ac = AssetClass(ac_raw)
     except ValueError:

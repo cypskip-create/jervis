@@ -89,6 +89,11 @@
       clearInterval(dState.flowTimer);
       dState.flowTimer = null;
     }
+    const btn = $("btn-flow-live");
+    if (btn) {
+      btn.textContent = "Live 10s: OFF";
+      btn.classList.remove("active");
+    }
   }
 
   async function loadActiveDeskTab(tabId) {
@@ -1272,7 +1277,7 @@
     const yrSvg = $("tear-yearly-svg");
     if (yrSvg && data.yearly_bars?.length) {
       const bars = data.yearly_bars;
-      const W = 380, H = 175, pad = { l: 42, r: 16, t: 14, b: 22 };
+      const W = 380, H = 175, pad = { l: 76, r: 48, t: 14, b: 22 };
       const maxAbs = Math.max(10, ...bars.map((b) => Math.abs(b.return_pct)), Math.abs(data.mean_yearly_pct)) * 1.15;
       const zeroX = pad.l + (W - pad.l - pad.r) * (maxAbs / (2 * maxAbs));
       const xAt = (v) => zeroX + (v / maxAbs) * ((W - pad.l - pad.r) / 2);
@@ -1857,6 +1862,7 @@
   }
 
   window.JervisDesksPro = {
+    stopFlowAuto,
     onViewActivated() {
       loadActiveDeskTab(dState.activeTab);
     },
@@ -1905,7 +1911,6 @@
       }
       if (!cmd) return false;
       const tab = v3Map[cmd];
-      A().switchView("desks");
       dState.activeTab = tab;
       document.querySelectorAll("#desks-tab-bar .seg-btn").forEach((b) =>
         b.classList.toggle("active", b.getAttribute("data-dtab") === tab)
@@ -1914,6 +1919,7 @@
         p.classList.toggle("hidden", p.id !== `desk-pane-${tab}`)
       );
       stopFlowAuto();
+      A().switchView("desks");
       if (sym) {
         if (tab === "altd" && cmd === "ALTD") loadAltdChart(dState.altdPreset, sym);
         else if (tab === "altd" && cmd === "MYQ") loadMyqBoard(sym, "ALL");
@@ -1929,9 +1935,7 @@
         else if (tab === "lab" && cmd === "FACTORS") {
           if ($("factor-sym")) $("factor-sym").value = sym;
           loadActiveDeskTab("lab");
-        } else loadActiveDeskTab(tab);
-      } else {
-        loadActiveDeskTab(tab);
+        }
       }
       return true;
     },

@@ -283,7 +283,9 @@ class TelegramCommandGateway:
         ):
             return False
         if self._poll_thread is not None and self._poll_thread.is_alive():
-            return True
+            if not self._stop_event.is_set():
+                return True
+            self._poll_thread.join(timeout=2.0)
         self._stop_event.clear()
         self._poll_thread = threading.Thread(
             target=self._poll_loop,
@@ -299,8 +301,12 @@ class TelegramCommandGateway:
             self._poll_thread.join(timeout=2.0)
 
     def _poll_loop(self) -> None:
-        base_url = f"https://api.telegram.org/bot{self.config.telegram_bot_token}"
         while not self._stop_event.is_set():
+            token = (self.config.telegram_bot_token or "").strip()
+            if not token:
+                self._stop_event.wait(5.0)
+                continue
+            base_url = f"https://api.telegram.org/bot{token}"
             try:
                 resp = httpx.get(
                     f"{base_url}/getUpdates",

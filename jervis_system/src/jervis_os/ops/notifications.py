@@ -227,6 +227,11 @@ class AlertDispatcher:
                     )
                 ]
             self._last_sent_mono[alert_key] = ts
+            if len(self._last_sent_mono) > 2000:
+                cutoff = ts - max(60.0, float(self.config.dedup_cooldown_seconds) * 2.0)
+                self._last_sent_mono = {
+                    k: v for k, v in self._last_sent_mono.items() if v >= cutoff
+                }
 
         records: list[NotificationRecord] = []
 

@@ -291,6 +291,10 @@
     es.onerror = () => {
       if ($("conn-dot")) $("conn-dot").className = "dot amber";
       if ($("conn-label")) $("conn-label").textContent = "Reconnecting…";
+      if (es.readyState === EventSource.CLOSED) {
+        try { es.close(); } catch (_) {}
+        setTimeout(connectSSE, 3000);
+      }
     };
   }
 
@@ -1830,12 +1834,18 @@
     const pad = { l: 16, r: 62, t: 16, b: 26 };
     svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
 
+    const initBal = Number(state.analytics?.kpis?.initial_balance || state.live?.account?.day_start_balance || 100000);
     const fullCurve =
       state.chartMode === "daily"
         ? (state.analytics.daily_series || []).map((d, i) => ({
             idx: i,
             label: d.date,
-            val: state.unit === "R" ? d.total_r : d.net_pnl,
+            val:
+              state.unit === "R"
+                ? d.total_r
+                : state.unit === "%"
+                ? (Number(d.net_pnl || 0) / Math.max(1, initBal)) * 100
+                : d.net_pnl,
             raw: d,
           }))
         : (state.analytics.equity_curve || []).map((pt, i) => {
@@ -2078,6 +2088,7 @@
       const grid = $("cal-grid");
       grid.innerHTML = (cal.weeks || [])
         .map((wk) => {
+          const calInitBal = Number(state.live?.account?.day_start_balance || 100000);
           const dayCells = wk.days
             .map((d) => {
               const cls =
@@ -2086,7 +2097,7 @@
                 (d.trades > 0 && d.net_pnl > 5 ? " win" : d.trades > 0 && d.net_pnl < -5 ? " loss" : "");
               return `<div class="${cls}" data-date="${esc(d.date)}">
                 <div class="cal-day-num"><span>${d.day}</span><span>${d.has_note ? "●" : ""}</span></div>
-                <div class="cal-pnl ${clsSign(d.net_pnl)}">${d.trades ? fmtUnit(d.net_pnl, d.total_r, 100000, true) : "—"}</div>
+                <div class="cal-pnl ${clsSign(d.net_pnl)}">${d.trades ? fmtUnit(d.net_pnl, d.total_r, calInitBal, true) : "—"}</div>
                 <div class="cal-sub">${d.trades ? `${d.trades}t · ${d.win_rate}%` : ""}</div>
               </div>`;
             })
@@ -2094,7 +2105,7 @@
           const r = wk.rollup;
           const wkCell = `<div class="cal-cell wk">
             <div class="cal-day-num"><span>W${wk.week_num}</span></div>
-            <div class="cal-pnl ${clsSign(r.net_pnl)}">${r.trades ? fmtUnit(r.net_pnl, r.total_r, 100000, true) : "—"}</div>
+            <div class="cal-pnl ${clsSign(r.net_pnl)}">${r.trades ? fmtUnit(r.net_pnl, r.total_r, calInitBal, true) : "—"}</div>
             <div class="cal-sub">${r.trades ? `${r.trades}t · ${r.win_rate}%` : ""}</div>
           </div>`;
           return dayCells + wkCell;
@@ -2162,8 +2173,8 @@
           <td><strong>${esc(t.canonical_symbol)}</strong></td>
           <td><span class="pill ${t.direction === "BUY" ? "green" : "red"}">${esc(t.direction)}</span></td>
           <td class="mono">${t.quantity}</td>
-          <td class="mono">${esc(t.open_time.slice(0, 16).replace("T", " "))}</td>
-          <td class="mono">${esc(t.close_time.slice(0, 16).replace("T", " "))}</td>
+          <td class="mono">${esc(String(t.open_time || "").slice(0, 16).replace("T", " "))}</td>
+          <td class="mono">${esc(String(t.close_time || "").slice(0, 16).replace("T", " "))}</td>
           <td class="mono">${t.entry_price}</td>
           <td class="mono">${t.exit_price}</td>
           <td class="mono ${clsSign(t.net_pnl)}">${fmtMoney(t.net_pnl, true)}</td>
@@ -2288,7 +2299,7 @@
     const box = $("excursion-insights");
     if (!svg || !box) return;
     const pts = state.trades.slice(0, 100);
-    const w = 460, h = 210, pad = { l: 42, r: 16, t: 16, b: 30 };
+    const w = 460, h = 220, pad = { l: 42, r: 16, t: 16, b: 30 };
     const maxX = Math.max(...pts.map((p) => Number(p.mae_r || 0)), 1.5);
     const maxY = Math.max(...pts.map((p) => Number(p.mfe_r || 0)), 2.5);
     const iw = w - pad.l - pad.r;
@@ -2321,7 +2332,7 @@
         height: h,
         maxDist: 36,
         onClick: (pt) => {
-          if (pt.trade?.position_id) openTradeDrawer(pt.trade.position_id);
+          if (pt.trade) openTradeJournalModal(pt.trade);
         },
       });
     }
@@ -2596,8 +2607,15 @@
   };
 
   function renderFleetView(s) {
+    const grid = $("fleet-cards-grid");
+    if (!grid) return;
+    // Do not wipe in-progress edits while the user is typing in Bot Controls inputs
+    if (document.activeElement && document.activeElement.closest("#fleet-cards-grid") &&
+        ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement.tagName)) {
+      return;
+    }
     const stages = s.lab?.promotion_stages || {};
-    $("fleet-cards-grid").innerHTML = (s.fleet || [])
+    grid.innerHTML = (s.fleet || [])
       .map((b) => {
         const syms = Object.entries(b.symbols || {});
         const engs = Object.entries(b.engines || {});
@@ -2789,6 +2807,9 @@
     state.activeClosePos = pos;
     $("close-pos-meta").textContent = `${pos.direction} ${pos.quantity} ${pos.canonical_symbol} @ ${pos.entry_price} · Floating ${fmtMoney(pos.unrealized_pnl, true)}`;
     $("close-pct-input").value = "100";
+    document.querySelectorAll("#close-pos-dialog .preset-btn").forEach((b) =>
+      b.classList.toggle("active", b.getAttribute("data-pct") === "100")
+    );
     $("close-pos-dialog").showModal();
   }
 
@@ -2806,15 +2827,28 @@
     $("trade-journal-dialog").showModal();
   }
 
+  function isoWeekKeyFromIso(isoStr) {
+    const dt = new Date(String(isoStr || ""));
+    if (Number.isNaN(dt.getTime())) return "";
+    const d = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()));
+    const dayNum = d.getUTCDay() || 7;
+    d.setUTCDate(d.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil(((d - yearStart) / 86400000 + 1) / 7);
+    return `${d.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+  }
+
   function openPeriodModal(periodType, periodKey) {
     $("pj-type").value = periodType;
     $("pj-key").value = periodKey;
     $("pj-title").textContent = `${periodType.toUpperCase()} Reflection · ${periodKey}`;
     const periodTrades = state.trades.filter((t) =>
       periodType === "daily"
-        ? String(t.close_time).startsWith(periodKey)
+        ? String(t.close_time || "").startsWith(periodKey)
         : periodType === "monthly"
-        ? String(t.close_time).startsWith(periodKey)
+        ? String(t.close_time || "").startsWith(periodKey)
+        : periodType === "weekly"
+        ? isoWeekKeyFromIso(t.close_time) === periodKey
         : true
     );
     const net = periodTrades.reduce((acc, x) => acc + Number(x.net_pnl || 0), 0);
@@ -2899,7 +2933,6 @@
         if (contentEl) contentEl.scrollTop = 0;
         if (state.view === "dashboard") renderPerfChart();
         if (state.view === "observatory") renderAllMarketCharts();
-        if (state.view === "workbench" && typeof window.loadWorkbenchView === "function") window.loadWorkbenchView();
         if (window.JervisTerminalPro?.onViewActivated) window.JervisTerminalPro.onViewActivated(state.view);
         setTimeout(updateScrollHud, 80);
       });
@@ -3304,9 +3337,12 @@
       if (state.view === "observatory") renderAllMarketCharts();
     });
     window.addEventListener("storage", (e) => {
-      if (e.key === "color-scheme") {
+      if (e.key === "color-scheme" && e.newValue) {
+        const theme = e.newValue === "light" ? "light" : e.newValue === "dark" ? "dark" : "terminal";
+        document.documentElement.setAttribute("data-theme", theme);
         const meta = document.querySelector('meta[name="color-scheme"]');
-        if (meta) meta.content = e.newValue || "light dark";
+        if (meta) meta.content = theme === "light" ? "light" : "dark";
+        if (typeof syncThemeBadge === "function") syncThemeBadge();
       }
     });
   }

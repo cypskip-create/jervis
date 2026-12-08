@@ -232,13 +232,21 @@ class OrderFlowDeskEngine:
             for row in dom_bids:
                 current_levels[row["price"]] = ("BID", row["size_usd"])
 
-            # Evaluate previously tracked walls
+            # Evaluate previously tracked walls (only flag PULLED if still within active DOM depth bounds!)
+            ask_prices = [r["price"] for r in dom_asks]
+            bid_prices = [r["price"] for r in dom_bids]
+            max_ask_px = max(ask_prices) if ask_prices else spot
+            min_bid_px = min(bid_prices) if bid_prices else spot
             for w_price, meta in list(tracked.items()):
                 peak = float(meta["peak_usd"])
                 w_side = str(meta["side"])
                 cur_sz = current_levels.get(w_price, (w_side, 0.0))[1]
                 dist_pct = abs(spot - w_price) / max(spot, 1e-9) * 100.0
                 traded_through = (w_side == "ASK" and spot >= w_price) or (w_side == "BID" and spot <= w_price)
+                in_active_window = (
+                    (w_side == "ASK" and spot < w_price <= max_ask_px)
+                    or (w_side == "BID" and min_bid_px <= w_price < spot)
+                )
                 if traded_through:
                     events.insert(
                         0,
@@ -251,6 +259,8 @@ class OrderFlowDeskEngine:
                             "time_utc": utc_now_iso(),
                         },
                     )
+                    tracked.pop(w_price, None)
+                elif not in_active_window:
                     tracked.pop(w_price, None)
                 elif cur_sz < peak * 0.30 and dist_pct > 0.10:
                     events.insert(
@@ -358,7 +368,10 @@ class OrderFlowDeskEngine:
         # Naked Daily Levels (Untouched POC, Daily High, Daily Low across prior 24h blocks)
         naked_levels: list[dict[str, Any]] = []
         if len(closed_candles) >= 24:
-            for d_idx, start in enumerate(range(0, len(closed_candles) - 24, 24)):
+            starts = list(range(0, len(closed_candles) - 24, 24))
+            total_days = len(starts)
+            for d_idx, start in enumerate(starts):
+                day_ago = total_days - d_idx
                 seg = closed_candles[start : start + 24]
                 rest = closed_candles[start + 24 :]
                 d_hi = max(c["high"] for c in seg)
@@ -369,11 +382,11 @@ class OrderFlowDeskEngine:
                 lo_touched = any(c["low"] <= d_lo for c in rest)
                 poc_touched = any(c["low"] <= d_poc <= c["high"] for c in rest)
                 if not poc_touched:
-                    naked_levels.append({"type": "NAKED_POC", "day_ago": d_idx + 1, "price": round(d_poc, digits)})
+                    naked_levels.append({"type": "NAKED_POC", "day_ago": day_ago, "price": round(d_poc, digits)})
                 if not hi_touched:
-                    naked_levels.append({"type": "NAKED_HIGH", "day_ago": d_idx + 1, "price": round(d_hi, digits)})
+                    naked_levels.append({"type": "NAKED_HIGH", "day_ago": day_ago, "price": round(d_hi, digits)})
                 if not lo_touched:
-                    naked_levels.append({"type": "NAKED_LOW", "day_ago": d_idx + 1, "price": round(d_lo, digits)})
+                    naked_levels.append({"type": "NAKED_LOW", "day_ago": day_ago, "price": round(d_lo, digits)})
 
         bid_sum = sum(r["size_usd"] for r in dom_bids)
         ask_sum = sum(r["size_usd"] for r in dom_asks)

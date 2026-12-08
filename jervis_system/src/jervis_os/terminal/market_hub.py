@@ -14,8 +14,8 @@ fallbacks so the terminal works 100% reliably both live and offline/in tests.
 
 from __future__ import annotations
 
+import math
 import random
-import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -525,7 +525,8 @@ class MarketDataHub:
             if not force and (now_mono - self._last_refresh_mono.get("crypto", 0.0)) < min(8.0, self.cache_ttl_seconds):
                 return "cached"
             try:
-                crypto_syms = [q.symbol for q in self._quotes.values() if q.market is MarketSegment.CRYPTO]
+                with self._lock:
+                    crypto_syms = [q.symbol for q in self._quotes.values() if q.market is MarketSegment.CRYPTO]
                 sym_param = "[" + ",".join(f'"{s}"' for s in crypto_syms) + "]"
                 resp = self._http.get(
                     "https://api.binance.com/api/v3/ticker/24hr",
@@ -696,7 +697,8 @@ class MarketDataHub:
                 results = list(pool.map(lambda s: self._fetch_yahoo_bars(s, 60), yahoo_targets))
             refreshed = sum(1 for r in results if r)
             if refreshed > 0:
-                self._last_refresh_mono["yahoo_core"] = now_mono
+                with self._lock:
+                    self._last_refresh_mono["yahoo_core"] = now_mono
                 return f"yahoo:{refreshed}"
             return "cached"
 
@@ -708,7 +710,11 @@ class MarketDataHub:
                 try:
                     fr = self._http.get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}", timeout=3.0)
                     if fr.status_code == 200:
-                        lines = [ln.strip() for ln in fr.text.splitlines() if ln.strip() and not ln.startswith("DATE")]
+                        lines = [
+                            ln.strip()
+                            for ln in fr.text.splitlines()
+                            if ln.strip() and len(ln.strip()) >= 4 and ln.strip()[:4].isdigit()
+                        ]
                         vals = [float(ln.split(",")[1]) for ln in lines[-10:] if "," in ln and ln.split(",")[1] not in (".", "")]
                         if vals:
                             with self._lock:
@@ -725,7 +731,8 @@ class MarketDataHub:
                 except Exception:
                     continue
             if fred_ok > 0:
-                self._last_refresh_mono["fred_rates"] = now_mono
+                with self._lock:
+                    self._last_refresh_mono["fred_rates"] = now_mono
                 return f"fred:{fred_ok}"
             return "cached"
 
@@ -874,6 +881,8 @@ class MarketDataHub:
                     q = self._quotes.get(sym)
                     if q is not None:
                         q.price = bars[-1]["close"]
+                        q.change = q.price - q.prev_close
+                        q.change_pct = (q.change / q.prev_close) * 100.0 if q.prev_close else 0.0
                         q.updated_at = utc_now_iso()
                 if self.warehouse is not None:
                     self.warehouse.write_bars(sym, tf, bars)
@@ -1040,7 +1049,7 @@ class MarketDataHub:
         now_mono = time.monotonic()
         with self._lock:
             cached = self._bar_cache.get((sym, tf))
-            if cached is not None and (now_mono - cached[0]) < 20.0 and len(cached[1]) >= min(15, count):
+            if cached is not None and (now_mono - cached[0]) < 20.0 and len(cached[1]) >= count:
                 return cached[1][-count:]
 
         if self.primary_venue is not None and tf in ("M15", "H1", "H4", "D1"):
@@ -1069,7 +1078,7 @@ class MarketDataHub:
         # Try local Parquet warehouse before deterministic fallback (reject stale scale drift > 12% vs live quote)
         if self.warehouse is not None:
             stored = self.warehouse.read_bars(sym, tf, limit=count)
-            if len(stored) >= min(15, count):
+            if len(stored) >= count:
                 last_c = float(stored[-1].get("close", 0.0))
                 if last_c > 0 and abs(last_c - q.price) / max(q.price, 1e-6) <= 0.12:
                     return stored[-count:]
@@ -1087,7 +1096,7 @@ class MarketDataHub:
         for _ in range(n_bars - 1):
             prev = closes[-1]
             ret = rng.gauss(0.0, vol_frac)
-            closes.append(max(0.01, prev / (1.0 + ret)))
+            closes.append(max(0.01, prev * math.exp(-ret)))
         closes.reverse()
         now_ts = datetime.now(UTC).timestamp()
         bars: list[dict[str, float]] = []
@@ -1220,6 +1229,12 @@ class MarketDataHub:
         nse_dec = sum(1 for q in nse_stocks if q.change < -1e-6)
         nse_unch = max(0, len(nse_stocks) - nse_adv - nse_dec)
 
+        with self._lock:
+            crypto_global = dict(self._crypto_global)
+            cbk_macro = dict(self._cbk_macro)
+            nse_meta = dict(self._nse_meta)
+            canada_macro = dict(self._canada_macro)
+
         return {
             "forex": {
                 "count": len(fx),
@@ -1229,16 +1244,16 @@ class MarketDataHub:
             },
             "crypto": {
                 "count": len(crypto),
-                "global": dict(self._crypto_global),
+                "global": crypto_global,
                 "quotes": [q.to_dict() for q in crypto],
                 "movers": _top_movers(crypto, 4),
             },
             "nse_kenya": {
                 "session": kenya_nse_session_status(),
-                "cbk_macro": dict(self._cbk_macro),
-                "nasi_ytd": self._nse_meta.get("nasi_ytd", ""),
-                "total_mcap_kes": self._nse_meta.get("total_mcap_kes", ""),
-                "source": self._nse_meta.get("source", "nse_baseline"),
+                "cbk_macro": cbk_macro,
+                "nasi_ytd": nse_meta.get("nasi_ytd", ""),
+                "total_mcap_kes": nse_meta.get("total_mcap_kes", ""),
+                "source": nse_meta.get("source", "nse_baseline"),
                 "breadth": {
                     "total": len(nse_stocks),
                     "advancers": nse_adv,
@@ -1246,8 +1261,7 @@ class MarketDataHub:
                     "unchanged": nse_unch,
                     "total_volume": round(sum(q.volume for q in nse_stocks), 0),
                 },
-                "corporate_actions": list(self._nse_meta.get("corporate_actions", []))
-                or self.kenya_scraper.scrape_corporate_actions(force=False),
+                "corporate_actions": list(nse_meta.get("corporate_actions", [])),
                 "indices": [q.to_dict() for q in nse_indices],
                 "stocks_count": len(nse_stocks),
                 "stocks": [q.to_dict() for q in sorted(nse_stocks, key=lambda x: x.volume, reverse=True)],
@@ -1258,7 +1272,7 @@ class MarketDataHub:
             "us_equities": [q.to_dict() for q in sorted(us_equities, key=lambda x: abs(x.change_pct), reverse=True)],
             "commodities": [q.to_dict() for q in commodities],
             "rates": [q.to_dict() for q in rates],
-            "canada_macro": dict(self._canada_macro),
+            "canada_macro": canada_macro,
             "usdkes": round(self.usdkes_rate(), 2),
             "updated_at": utc_now_iso(),
         }

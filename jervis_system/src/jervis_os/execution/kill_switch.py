@@ -146,7 +146,11 @@ class KillSwitchController:
                 },
             )
             if self._on_mode_change is not None:
-                self._on_mode_change(new_mode, reason)
+                try:
+                    self._on_mode_change(new_mode, reason)
+                except Exception:
+                    # Never allow a bridge I/O transient to abort kill-switch / emergency_flatten
+                    pass
             return self._mode
 
     def pause_all(

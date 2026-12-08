@@ -852,6 +852,15 @@ html, body {
   color: var(--text);
 }
 
+.jtv-tooltip .tt-head,
+.jtv-tooltip .tt-row strong {
+  color: #f8fafc;
+}
+
+.jtv-tooltip .tt-row {
+  color: #cbd5e1;
+}
+
 /* ==================== JERVIS SCORE RADAR & BOT SPLIT ==================== */
 .score-badge {
   font-size: 15px;
@@ -1554,7 +1563,7 @@ dialog::backdrop {
 .toast-container {
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  bottom: 42px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2475,6 +2484,8 @@ dialog::backdrop {
   right: 0;
   top: calc(100% + 4px);
   width: 260px;
+  max-height: min(420px, 65vh);
+  overflow-y: auto;
   background: var(--bg-sidebar);
   border: 1px solid var(--border-strong);
   border-radius: 6px;
@@ -2519,7 +2530,7 @@ dialog::backdrop {
 
 .wb-widget {
   grid-column: span 6;
-  background: var(--bg-card);
+  background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
   display: flex;
@@ -2529,6 +2540,17 @@ dialog::backdrop {
   overflow: hidden;
   transition: border-color 0.14s, box-shadow 0.14s, transform 0.12s;
   position: relative;
+}
+
+.tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
 }
 
 .wb-widget[data-span="4"] { grid-column: span 4; }
@@ -3245,7 +3267,8 @@ button:disabled,
 .go-ac-menu {
   position: absolute;
   top: calc(100% + 4px);
-  left: 0;
+  right: 0;
+  left: auto;
   width: 390px;
   max-width: 92vw;
   max-height: 360px;
@@ -3256,6 +3279,7 @@ button:disabled,
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
   z-index: 1400;
   padding: 4px;
+  color: #e2e8f0;
 }
 
 .go-ac-item {
@@ -3268,7 +3292,7 @@ button:disabled,
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: var(--text);
+  color: #e2e8f0;
   text-align: left;
   font-size: 11px;
   cursor: pointer;

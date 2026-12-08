@@ -12,6 +12,7 @@ Inspired by LLMQuant/quant-mind (NeurIPS 2025 GenAI in Finance, MIT) & wall-stre
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -19,12 +20,14 @@ import sqlite3
 import threading
 import xml.etree.ElementTree as ET
 from collections import Counter
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from ..domain.models import utc_now_iso
+from ..storage.sqlite_safe import connect_sqlite
 
 if TYPE_CHECKING:
     from .news_wire import TerminalNewsWire
@@ -198,9 +201,21 @@ class QuantMindKnowledgeEngine:
         self._init_db()
         self._seed_defaults()
 
+    @contextmanager
+    def _connect(self) -> Any:
+        conn = connect_sqlite(self.db_path, timeout=15.0)
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
     def _init_db(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.db_path) as conn:
+        with self._lock, self._connect() as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS quantmind_docs (
@@ -217,10 +232,9 @@ class QuantMindKnowledgeEngine:
                 )
                 """
             )
-            conn.commit()
 
     def _seed_defaults(self) -> None:
-        with self._lock, sqlite3.connect(self.db_path) as conn:
+        with self._lock, self._connect() as conn:
             for item in _SEED_KNOWLEDGE:
                 conn.execute(
                     """
@@ -241,7 +255,6 @@ class QuantMindKnowledgeEngine:
                         utc_now_iso(),
                     ),
                 )
-            conn.commit()
 
     def _extract_tags(self, text: str) -> tuple[list[str], list[str]]:
         u = text.upper()
@@ -285,7 +298,7 @@ class QuantMindKnowledgeEngine:
                 if resp.status_code == 200 and "<entry>" in resp.text:
                     root = ET.fromstring(resp.text)
                     ns = {"a": "http://www.w3.org/2005/Atom"}
-                    with self._lock, sqlite3.connect(self.db_path) as conn:
+                    with self._lock, self._connect() as conn:
                         for entry in root.findall("a:entry", ns):
                             eid = (entry.findtext("a:id", default="", namespaces=ns) or "").strip()
                             title = " ".join((entry.findtext("a:title", default="", namespaces=ns) or "").split())
@@ -323,13 +336,13 @@ class QuantMindKnowledgeEngine:
         # 2) Jervis News Wire headlines
         if self.news_wire is not None:
             headlines = self.news_wire.query(limit=15)
-            with self._lock, sqlite3.connect(self.db_path) as conn:
+            with self._lock, self._connect() as conn:
                 for h in headlines:
                     title = str(h.get("title", "")).strip()
                     if not title:
                         continue
                     tickers, factors = self._extract_tags(f"{title} {' '.join(h.get('tickers', []) or [])}")
-                    doc_key = f"news_{abs(hash(title)) % 10_000_000}"
+                    doc_key = f"news_{hashlib.sha256(title.encode('utf-8')).hexdigest()[:12]}"
                     conn.execute(
                         """
                         INSERT OR IGNORE INTO quantmind_docs
@@ -355,7 +368,7 @@ class QuantMindKnowledgeEngine:
         # 3) User RMS Theses
         if self.rms is not None:
             notes = self.rms.list_notes(limit=20)
-            with self._lock, sqlite3.connect(self.db_path) as conn:
+            with self._lock, self._connect() as conn:
                 for n in notes:
                     nid = str(n.get("note_id", ""))
                     title = str(n.get("title", "")).strip()
@@ -397,7 +410,7 @@ class QuantMindKnowledgeEngine:
         }
 
     def _load_all_docs(self) -> list[dict[str, Any]]:
-        with self._lock, sqlite3.connect(self.db_path) as conn:
+        with self._lock, self._connect() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT * FROM quantmind_docs ORDER BY published_at DESC, ingested_at DESC LIMIT 120"
@@ -421,7 +434,8 @@ class QuantMindKnowledgeEngine:
 
     def query_knowledge(self, *, query: str = "", source_filter: str = "ALL", limit: int = 12) -> dict[str, Any]:
         """Stage 2 Semantic TF-IDF Retrieval + Entity-Factor Knowledge Graph."""
-        docs = self._load_all_docs()
+        all_docs = self._load_all_docs()
+        docs = all_docs
         if source_filter and source_filter.upper() != "ALL":
             sf = source_filter.upper().strip()
             docs = [d for d in docs if d["source_type"].upper() == sf]
@@ -486,12 +500,12 @@ class QuantMindKnowledgeEngine:
         else:
             rag_answer = "No matching records yet — click 'Ingest arXiv + Wire + RMS' to populate the Knowledge Graph."
 
-        all_sources = sorted({d["source_type"] for d in self._load_all_docs()})
+        all_sources = sorted({d["source_type"] for d in all_docs})
         return {
             "query": query,
             "source_filter": source_filter,
             "available_sources": ["ALL", *all_sources],
-            "total_indexed": len(self._load_all_docs()),
+            "total_indexed": len(all_docs),
             "rag_synthesis": rag_answer,
             "results": top_docs,
             "graph": {"nodes": list(nodes.values())[:24], "edges": edges[:32]},

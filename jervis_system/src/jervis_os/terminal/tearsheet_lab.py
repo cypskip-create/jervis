@@ -197,8 +197,9 @@ class QfLibTearsheetEngine:
         n_years = max(0.25, len(all_m_vals) / 12.0)
         cagr_pct = round((((max(0.05, equity_curve[-1]["equity_idx"]) ** (1.0 / n_years)) - 1.0) * 100.0), 2) if equity_curve else 0.0
         sharpe = round((mean_m / max(std_m, 1e-6)) * math.sqrt(12.0), 2)
-        downside = arr[arr < 0]
-        down_std = float(np.std(downside, ddof=1)) if len(downside) > 1 else max(std_m * 0.7, 0.5)
+        down_std = math.sqrt(float(np.mean(np.minimum(0.0, arr) ** 2))) if len(arr) else max(std_m * 0.7, 0.5)
+        if down_std < 1e-6:
+            down_std = max(std_m * 0.7, 0.5)
         sortino = round((mean_m / max(down_std, 1e-6)) * math.sqrt(12.0), 2)
         calmar = round(cagr_pct / max(abs(max_dd_pct), 0.5), 2)
         pos_months_pct = round(float(np.mean(arr > 0) * 100.0), 1)
@@ -663,8 +664,12 @@ class StrategyFactorLabEngine:
 
         sma20 = _sma(closes, 20)
         sma50 = _sma(closes, 50)
-        sma200 = _sma(closes, min(140, n - 5))
-        tr = np.maximum(highs - lows, np.abs(closes - np.roll(closes, 1)))
+        sma200 = _sma(closes, max(5, min(140, n - 5)))
+        prev_c = np.concatenate(([closes[0]], closes[:-1]))
+        tr = np.maximum(
+            highs - lows,
+            np.maximum(np.abs(highs - prev_c), np.abs(lows - prev_c)),
+        )
         atr14 = _sma(tr, 14)
         vol20 = _sma(vols, 20)
         rets1 = np.insert(np.diff(closes) / np.maximum(closes[:-1], 1e-9), 0, 0.0)
@@ -751,22 +756,30 @@ class StrategyFactorLabEngine:
 
         # Walk-Forward split: First 65% In-Sample, Final 35% Out-of-Sample (unseen!)
         split = int(n * 0.65)
+        warmup = min(60, max(5, split - 8)) if split > 10 else 0
         results: list[dict[str, Any]] = []
         for fid, cat, desc in _FACTOR_DEFS:
             sig = signals_map[fid]
-            # Evaluate IS and OOS post-fee
+            # Evaluate IS and OOS post-fee (safe against short slices & non-finite floats)
             def _stats(a_sig: np.ndarray, a_fwd: np.ndarray) -> tuple[float, float, float, int]:
+                if len(a_sig) < 2 or len(a_fwd) < 2:
+                    return 0.0, 0.0, 0.0, 0
                 trades = int(np.sum(np.abs(np.diff(a_sig)) > 0.5))
                 gross = a_sig * a_fwd
                 fee_drag = np.insert(np.abs(np.diff(a_sig)), 0, 0.0) * (fee_pct / 100.0)
-                net = gross - fee_drag
+                net = np.nan_to_num(gross - fee_drag, nan=0.0, posinf=0.0, neginf=0.0)
                 tot_pct = float((np.prod(1.0 + net) - 1.0) * 100.0)
-                sharpe = (float(np.mean(net)) / max(float(np.std(net)), 1e-9)) * math.sqrt(252 * 4)
+                std_net = float(np.std(net))
+                sharpe = (float(np.mean(net)) / max(std_net, 1e-9)) * math.sqrt(252 * 4) if std_net > 1e-12 else 0.0
                 active = net[np.abs(a_sig) > 0.1]
                 wr = float(np.mean(active > 0) * 100.0) if len(active) else 0.0
+                if not math.isfinite(tot_pct):
+                    tot_pct = 0.0
+                if not math.isfinite(sharpe):
+                    sharpe = 0.0
                 return round(tot_pct, 2), round(sharpe, 2), round(wr, 1), trades
 
-            is_ret, is_sh, is_wr, is_tr = _stats(sig[60:split], fwd_r[60:split])
+            is_ret, is_sh, is_wr, is_tr = _stats(sig[warmup:split], fwd_r[warmup:split])
             oos_ret, oos_sh, oos_wr, oos_tr = _stats(sig[split:-1], fwd_r[split:-1])
             tot_tr = is_tr + oos_tr
             if oos_sh >= 0.75 and oos_ret > 0 and tot_tr >= 18:

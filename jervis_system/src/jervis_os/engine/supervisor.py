@@ -180,7 +180,12 @@ class JervisSupervisor:
         )
 
         # Drawdown Throttler + Portfolio Risk Governor
-        saved_peak = float(self.store.get_kv("peak_equity", self.config.initial_sandbox_balance))
+        # On live MT5, NEVER inherit the $100,000 sandbox default as peak_equity (would instantly trip MAX_DRAWDOWN on <$92k accounts!)
+        raw_saved_peak = self.store.get_kv("peak_equity", None)
+        if self.sim_venue is not None:
+            saved_peak = float(raw_saved_peak if raw_saved_peak is not None else self.config.initial_sandbox_balance)
+        else:
+            saved_peak = float(raw_saved_peak) if raw_saved_peak is not None else 0.0
         saved_tier = int(self.store.get_kv("throttle_tier", 0))
         self.throttler = DrawdownThrottler(
             initial_peak_equity=saved_peak,
@@ -277,7 +282,7 @@ class JervisSupervisor:
         drift_cfg = (
             DriftConfig.from_dict(saved_drift_cfg)
             if isinstance(saved_drift_cfg, dict)
-            else DriftConfig()
+            else DriftConfig(auto_demote_on_decay=(self.sim_venue is not None))
         )
         saved_drift_state = self.store.get_kv("drift_state") or {}
         self.drift_monitor = StrategyDriftMonitor(
@@ -323,6 +328,15 @@ class JervisSupervisor:
                     default_stages[str(k)] = PromotionStage(str(v))
                 except ValueError:
                     pass
+        # On live MT5 boot, never let sandbox-inherited SHADOW lock out enabled primary MT5 bots
+        if self.sim_venue is None:
+            for primary_bot in ("forex_core", "forex_scalper", "nasdaq_core"):
+                if (
+                    primary_bot in self.bots
+                    and self.bots[primary_bot].enabled
+                    and default_stages.get(primary_bot) is PromotionStage.SHADOW
+                ):
+                    default_stages[primary_bot] = PromotionStage.FULL_LIVE
         self.promotion_stages: dict[str, PromotionStage] = default_stages
         self._last_lab_reports: dict[str, dict[str, Any]] = {}
         self._last_prop_compliance: PropComplianceReport | None = None
@@ -471,6 +485,18 @@ class JervisSupervisor:
         if self.sim_venue is None:
             self.store.purge_sandbox_records()
             if isinstance(self.primary_venue, MT5VenueAdapter):
+                # Seed already-persisted closed trade IDs so reconnects never replay historical trades
+                existing_closed = self.store.list_closed_trades(limit=5000)
+                self.primary_venue.seed_seen_closed_positions(
+                    [t.get("position_id") for t in existing_closed if t.get("position_id")]
+                )
+                # Ensure live peak_equity matches current MT5 login (prevents false MAX_DRAWDOWN on fresh/small/switched accounts)
+                if self._last_account.connected and self._last_account.equity > 0.0:
+                    live_login = str(self._last_account.account_login or self._last_account.account_id or "")
+                    saved_login = str(self.store.get_kv("mt5_account_login", "") or "")
+                    if (not saved_login) or (live_login and saved_login != live_login) or self.throttler.peak_equity <= 0.0:
+                        self.throttler.reset(peak_equity=self._last_account.equity)
+                        self.store.set_kv("peak_equity", self._last_account.equity)
                 self._reconcile_mt5_history_unlocked(full=True)
 
         # Persist initial baseline and publish initial ControlPacket immediately
@@ -551,18 +577,24 @@ class JervisSupervisor:
             if saved_login and saved_login != live_login:
                 self.store.clear_venue_closed_trades(self.primary_venue.venue_id)
                 self.store.clear_trade_outcomes()
+                acct_now = self.primary_venue.get_account_state()
+                new_peak = acct_now.equity if (acct_now.connected and acct_now.equity > 0.0) else 0.0
+                self.primary_venue.reset_account_watermarks(peak_equity=new_peak)
+                self.throttler.reset(peak_equity=new_peak)
+                self.store.set_kv("peak_equity", new_peak)
                 full = True
             self.store.set_kv("mt5_account_login", live_login)
 
-        trades = (
-            self.primary_venue.force_resync_history()
-            if full
-            else self.primary_venue.drain_closed_trades(lookback_days=14)
-        )
+        if not full:
+            # Incremental sync is handled by autopilot.ingest_closed_trades() so journals,
+            # drift, bandit, and prop ledgers stay 100% in sync without stealing trades.
+            self._last_auto_sync_at = utc_now_iso()
+            return 0
+
+        trades = self.primary_venue.force_resync_history()
         for tr in trades:
             self.store.save_closed_trade(tr)
-        if full:
-            self.store.purge_empty_auto_period_journals()
+        self.store.purge_empty_auto_period_journals()
         self._last_auto_sync_at = utc_now_iso()
         return len(trades)
 
@@ -924,9 +956,6 @@ class JervisSupervisor:
                     ),
                     actor="risk_governor",
                 )
-                self._config_version += 1
-                self._persist_control_state()
-                self._publish_control_packet(force=True)
 
             # 5B. Centralized Macro News Hub evaluation (needed before Reflex protections)
             self.news_hub.maybe_auto_refresh()
@@ -984,9 +1013,14 @@ class JervisSupervisor:
                     self._publish_control_packet(force=True)
                     actions.append("republished atomic control packet")
                 if "venue_disconnected" in issues:
-                    self.primary_venue.get_account_state()
-                    heal_res = self.mt5_healer.heal(reason="venue_disconnected")
-                    actions.append(f"probed venue reconnect ({heal_res.action})")
+                    recheck = self.primary_venue.get_account_state()
+                    if recheck.connected:
+                        actions.append("venue reconnected on probe (MT5 restart skipped)")
+                    else:
+                        if isinstance(self.primary_venue, MT5VenueAdapter):
+                            self.primary_venue.shutdown()
+                        heal_res = self.mt5_healer.heal(reason="venue_disconnected")
+                        actions.append(f"probed venue reconnect ({heal_res.action})")
                 if "naked_positions" in issues:
                     self.autopilot.run_reflex(
                         account=account,
@@ -1033,23 +1067,25 @@ class JervisSupervisor:
                     severity=sev,
                     bypass_cooldown=True,
                 )
-                if (
-                    wd_snap.state is WatchdogState.FAIL_SAFE
-                    and self.watchdog.config.auto_pause_on_fail_safe
-                    and self.kill_switch.mode is SystemMode.RUNNING
-                ):
-                    # On live connected MT5, do not kill trading solely for missing EA heartbeats
-                    # (e.g., weekend/closed market or EA not yet reloaded); hard failures still auto-pause.
-                    hard_failed = [
-                        p
-                        for p in wd_snap.probes
-                        if (not p.ok) and p.name != "bot_heartbeats"
-                    ]
-                    if hard_failed or self.sim_venue is not None:
-                        self.kill_switch.pause_all(
-                            reason=f"Watchdog FAIL_SAFE auto-pause: {wd_snap.fail_safe_reason}",
-                            actor="watchdog",
-                        )
+
+            # Evaluate FAIL_SAFE hard-failure auto-pause even if Watchdog was already in FAIL_SAFE from stale_bots
+            if (
+                wd_snap.state is WatchdogState.FAIL_SAFE
+                and self.watchdog.config.auto_pause_on_fail_safe
+                and self.kill_switch.mode is SystemMode.RUNNING
+            ):
+                # On live connected MT5, do not kill trading solely for missing EA heartbeats
+                # (e.g., weekend/closed market or EA not yet reloaded); hard failures still auto-pause.
+                hard_failed = [
+                    p
+                    for p in wd_snap.probes
+                    if (not p.ok) and p.name != "bot_heartbeats"
+                ]
+                if hard_failed or self.sim_venue is not None:
+                    self.kill_switch.pause_all(
+                        reason=f"Watchdog FAIL_SAFE auto-pause: {wd_snap.fail_safe_reason}",
+                        actor="watchdog",
+                    )
 
             # Auto-resume from transient WATCHDOG_FAIL_SAFE pause once probes stay clean & MT5 is healthy
             if (
@@ -1066,9 +1102,6 @@ class JervisSupervisor:
                     ),
                     actor="watchdog",
                 )
-                self._config_version += 1
-                self._persist_control_state()
-                self._publish_control_packet(force=True)
 
             # 5D. Phase 3/Epic B Multi-Timeframe Regime + FreqAI DI & Bandit + Drift Evaluation
             if advance_sim or self.sim_venue is None:
@@ -1078,7 +1111,7 @@ class JervisSupervisor:
                         for s, on in b_cfg.symbols.items():
                             if on:
                                 active_syms.add(s)
-                use_ohlcv = (self._tick_counter == 1) or (self._tick_counter % 10 == 0)
+                use_ohlcv = (self._tick_counter == 1) or (self._tick_counter % 20 == 0)
                 for sym in sorted(active_syms):
                     bid, ask = self.primary_venue.get_quote(sym)
                     spec = self.registry.get(sym)
@@ -1094,7 +1127,8 @@ class JervisSupervisor:
                                 sym, bars, spread_pips=spread_pips
                             )
                             continue
-                    if bid > 0 and ask > 0:
+                    # Only append synthetic per-tick quote bars in Sandbox (never corrupt live H1 OHLCV bars!)
+                    if self.sim_venue is not None and bid > 0 and ask > 0:
                         self.regime_detector.ingest_quote(sym, bid=bid, ask=ask)
             self._evaluate_intelligence_unlocked()
 
@@ -1287,6 +1321,10 @@ class JervisSupervisor:
                             "promotion_stages",
                             {k: v.value for k, v in self.promotion_stages.items()},
                         )
+                    # Also clear any drift shadow lock when operator explicitly re-enables a bot
+                    outcomes_cnt = len(self.store.list_trade_outcomes(bot_id=bot_id, limit=2000))
+                    self.drift_monitor.promote_to_live(bot_id, current_total_trades=outcomes_cnt)
+                    self.store.set_kv("drift_state", self.drift_monitor.export_state())
             if "base_risk_pct" in patch and patch["base_risk_pct"] is not None:
                 val = float(patch["base_risk_pct"])
                 if not (0.05 <= val <= 5.0):
@@ -1362,10 +1400,10 @@ class JervisSupervisor:
     ) -> SystemMode:
         with self._lock:
             self.watchdog.reset_budget()
+            if self.autopilot.cautious_ramp < 1.0:
+                self.autopilot.cautious_ramp = 1.0
+                self.store.set_kv("autopilot_cautious_ramp", 1.0)
             mode = self.kill_switch.resume(reason=reason, actor=actor)
-            self._config_version += 1
-            self._persist_control_state()
-            self._publish_control_packet(force=True)
             self.step(advance_sim=False)
             return mode
 

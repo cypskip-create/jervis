@@ -203,6 +203,13 @@ class TerminalIntelligenceEngine:
             },
         ]
 
+        for row in wirp:
+            tot_p = float(row["prob_cut_pct"]) + float(row["prob_hold_pct"]) + float(row["prob_hike_pct"])
+            if tot_p > 0:
+                row["prob_cut_pct"] = round(float(row["prob_cut_pct"]) * 100.0 / tot_p, 1)
+                row["prob_hike_pct"] = round(float(row["prob_hike_pct"]) * 100.0 / tot_p, 1)
+                row["prob_hold_pct"] = round(max(0.0, 100.0 - row["prob_cut_pct"] - row["prob_hike_pct"]), 1)
+
         return {
             "central_bank_nlp": cb_nlp,
             "wirp": wirp,

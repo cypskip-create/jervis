@@ -6,6 +6,8 @@ Pre-wired with canonical Crypto and Equities definitions so future phases plug i
 
 from __future__ import annotations
 
+from typing import Any
+
 from .models import AssetClass, Direction, ExposureLeg, InstrumentSpec
 
 _KNOWN_FOREX_MAJORS = (
@@ -169,10 +171,17 @@ class InstrumentRegistry:
         stop_loss: float,
         quantity: float,
         fx_rates: dict[str, float] | None = None,
+        direction: Any = None,
     ) -> float:
-        """Compute exact worst-case stop-loss risk in USD."""
+        """Compute exact worst-case downside stop-loss risk in USD (0.0 when trailed to BE/profit)."""
         if stop_loss <= 0 or quantity <= 0:
             return 0.0
+        if direction is not None:
+            d_str = str(getattr(direction, "value", direction)).upper()
+            if d_str == "BUY" and stop_loss >= entry_price:
+                return 0.0
+            if d_str == "SELL" and stop_loss <= entry_price:
+                return 0.0
         spec = self.get(symbol)
         stop_distance_pips = abs(entry_price - stop_loss) / max(spec.pip_size, 1e-12)
         pip_val = self.pip_value_usd_per_unit(symbol, mark_price=entry_price, fx_rates=fx_rates)

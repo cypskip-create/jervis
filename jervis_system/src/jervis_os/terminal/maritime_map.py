@@ -254,13 +254,19 @@ class LiveMaritimeMapEngine:
         )
         self._vessels_meta: dict[int, dict[str, Any]] = {}
         self._last_meta_mono: float = 0.0
+        self._last_meta_attempt_mono: float = 0.0
         self._cached_ships: list[dict[str, Any]] = []
         self._last_ais_mono: float = 0.0
+        self._last_ais_attempt_mono: float = 0.0
         self._ais_source: str = "offline_standby"
 
     def _refresh_vessel_metadata(self, now_mono: float) -> None:
-        if self._vessels_meta and (now_mono - self._last_meta_mono) < 1800.0:
-            return
+        with self._lock:
+            if self._vessels_meta and (now_mono - self._last_meta_mono) < 1800.0:
+                return
+            if self._last_meta_attempt_mono > 0 and (now_mono - self._last_meta_attempt_mono) < 60.0:
+                return
+            self._last_meta_attempt_mono = now_mono
         try:
             resp = self._http.get("https://meri.digitraffic.fi/api/ais/v1/vessels", timeout=5.0)
             if resp.status_code == 200:
@@ -292,6 +298,9 @@ class LiveMaritimeMapEngine:
         with self._lock:
             if not force and self._cached_ships and (now_mono - self._last_ais_mono) < 30.0:
                 return list(self._cached_ships), self._ais_source
+            if not force and self._last_ais_attempt_mono > 0 and (now_mono - self._last_ais_attempt_mono) < 60.0:
+                return list(self._cached_ships), self._ais_source
+            self._last_ais_attempt_mono = now_mono
 
         self._refresh_vessel_metadata(now_mono)
         try:

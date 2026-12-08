@@ -725,7 +725,9 @@
 
   async function refreshChartAnnotations() {
     try {
-      const res = await A().api(`/api/terminal/charts/annotations?symbol=${encodeURIComponent(pro.symbol)}`);
+      const res = await A().api(
+        `/api/terminal/charts/annotations?symbol=${encodeURIComponent(pro.symbol)}&timeframe=${encodeURIComponent(pro.timeframe)}`
+      );
       pro.annotations = res.annotations || [];
     } catch (_) {
       pro.annotations = [];
@@ -1491,7 +1493,7 @@
       svg.addEventListener("pointerdown", (e) => {
         if (e.button !== 0) return;
         const cur = pro.mapsCustomVb || vbMap[pro.mapsRegion] || vbMap.ALL;
-        mapDrag = { x0: e.clientX, y0: e.clientY, vb: { ...cur } };
+        mapDrag = { x0: e.clientX, y0: e.clientY, vb: { ...cur }, didMove: false };
         svg.style.cursor = "grabbing";
       });
       window.addEventListener("pointermove", (e) => {
@@ -1500,6 +1502,7 @@
         const dx = ((e.clientX - mapDrag.x0) / Math.max(rect.width, 1)) * mapDrag.vb.w;
         const dy = ((e.clientY - mapDrag.y0) / Math.max(rect.height, 1)) * mapDrag.vb.h;
         if (Math.abs(e.clientX - mapDrag.x0) + Math.abs(e.clientY - mapDrag.y0) < 4) return;
+        mapDrag.didMove = true;
         const nx = Math.max(0, Math.min(1000 - mapDrag.vb.w, mapDrag.vb.x - dx));
         const ny = Math.max(0, Math.min(480 - mapDrag.vb.h, mapDrag.vb.y - dy));
         pro.mapsCustomVb = { x: nx, y: ny, w: mapDrag.vb.w, h: mapDrag.vb.h };
@@ -1507,9 +1510,10 @@
       });
       window.addEventListener("pointerup", () => {
         if (!mapDrag) return;
+        const wasDrag = mapDrag.didMove;
         mapDrag = null;
         svg.style.cursor = "grab";
-        renderGlobalMapsSvg();
+        if (wasDrag) renderGlobalMapsSvg();
       });
       svg.addEventListener("dblclick", () => {
         pro.mapsCustomVb = null;
@@ -1624,6 +1628,14 @@
             </tr>`
           )
           .join("");
+        $("quant-garch-body")
+          .querySelectorAll("tr[data-sym]")
+          .forEach((tr) =>
+            tr.addEventListener("click", () => {
+              const sym = tr.getAttribute("data-sym");
+              if (sym) window.JervisTerminalPro?.openChartSymbol?.(sym);
+            })
+          );
       }
 
       if ($("quant-mac3-term-strip")) {
@@ -2136,19 +2148,37 @@
       return;
     }
     if (["G", "GP", "G1", "G2", "G3", "GIP"].includes(second)) {
-      A().switchView("charts");
+      pro.symbol = first;
       pro.layout = "single";
+      document.querySelectorAll("#pro-layout-group .seg-btn").forEach((x) =>
+        x.classList.toggle("active", x.getAttribute("data-layout") === "single")
+      );
+      const alreadyCharts = $("view-charts") && !$("view-charts").classList.contains("hidden");
       if (["G1", "G2", "G3"].includes(second)) applyStudyTemplate(second);
       if (second === "GIP") setGipLive(true);
-      loadProChart(first, pro.timeframe);
+      if (!alreadyCharts) {
+        A().switchView("charts");
+      } else {
+        loadProChart(first, pro.timeframe);
+      }
       return;
     }
-    if (second === "COMP") {
-      A().switchView("charts");
+    if (first === "COMP" || second === "COMP") {
+      const baseSym = first === "COMP" ? (parts[1] || pro.symbol) : first;
+      pro.symbol = baseSym;
       pro.layout = "comp";
-      const peers = parts.slice(2).length ? [first, ...parts.slice(2)].join(",") : `${first},XAUUSD,NAS100,BTCUSDT`;
+      document.querySelectorAll("#pro-layout-group .seg-btn").forEach((x) =>
+        x.classList.toggle("active", x.getAttribute("data-layout") === "comp")
+      );
+      const peerArgs = first === "COMP" ? parts.slice(1) : [first, ...parts.slice(2)];
+      const peers = peerArgs.length >= 2 ? peerArgs.join(",") : `${baseSym},XAUUSD,NAS100,BTCUSDT`;
       if ($("pro-comp-input")) $("pro-comp-input").value = peers;
-      loadProChart(first, pro.timeframe);
+      const alreadyCharts = $("view-charts") && !$("view-charts").classList.contains("hidden");
+      if (!alreadyCharts) {
+        A().switchView("charts");
+      } else {
+        loadProChart(baseSym, pro.timeframe);
+      }
       return;
     }
     if (["WORKBENCH", "GRID", "LAY", "LAYOUT", "WEI", "SECP", "SECTORS", "THEMES", "ANR", "OMON", "RV", "ERN", "CATL", "FIL", "DISC", "FG", "FNG", "MMF", "AUCT", "RRG", "KELLY", "RDCF", "FI", "SOVR", "CDS", "CDX", "CRD", "CHOKE", "FUT", "HDS", "SPLC", "EXPO", "SEAS", "DOCS", "HELP"].includes(first)) {
@@ -2167,7 +2197,7 @@
       openEmsxDialog(pro.symbol);
       return;
     }
-    if (["BI", "RESEARCH", "BECO", "WB", "INDX", "BNEF", "RMS", "NOTE", "MAPS", "MAP", "BMAP", "BMAPV", "SHIP", "SHIPS", "TNKS", "TANKERS", "VESSEL", "OILMAP"].includes(first)) {
+    if (["BI", "RESEARCH", "BECO", "WB", "INDX", "BNEF", "RMS", "NOTE", "MAPS", "MAP", "BMAP", "BMAPV", "SHIP", "SHIPS", "TNKS", "TANKERS", "VESSEL", "OILMAP"].includes(first) || second === "WB") {
       const isMaritimeCmd = ["BMAP", "BMAPV", "SHIP", "SHIPS", "TNKS", "TANKERS", "VESSEL", "OILMAP"].includes(first) || (first === "BMAP" && second === "V");
       if (isMaritimeCmd) {
         pro.mapsLayer = "maritime";
@@ -2193,7 +2223,15 @@
       }
       return;
     }
-    if (first === "BOTS" || first === "DASHBOARD") {
+    if (first === "AUTO" || first === "AUTOPILOT") {
+      A().switchView("autopilot");
+      return;
+    }
+    if (first === "BOTS" || first === "FLEET") {
+      A().switchView("fleet");
+      return;
+    }
+    if (first === "DASHBOARD") {
       A().switchView("dashboard");
       return;
     }
@@ -2618,31 +2656,41 @@
         }
       })
     );
-    $("rms-search-input")?.addEventListener("input", () => loadResearchView(pro.biCategory));
+    let rmsSearchTimer = null;
+    $("rms-search-input")?.addEventListener("input", () => {
+      clearTimeout(rmsSearchTimer);
+      rmsSearchTimer = setTimeout(() => loadResearchView(pro.biCategory), 220);
+    });
     $("rms-stance-select")?.addEventListener("change", () => loadResearchView(pro.biCategory));
     $("btn-open-rms-dlg")?.addEventListener("click", () => $("rms-note-dialog")?.showModal());
     $("rms-note-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
-      const targetVal = $("rms-target")?.value;
-      const invVal = $("rms-invalidation")?.value;
-      await A().api("/api/terminal/rms/notes", {
-        method: "POST",
-        body: JSON.stringify({
-          ticker: $("rms-ticker").value,
-          stance: $("rms-stance").value,
-          conviction: $("rms-conviction").value,
-          horizon: $("rms-horizon").value,
-          target_price: targetVal ? Number(targetVal) : null,
-          invalidation_price: invVal ? Number(invVal) : null,
-          title: $("rms-title").value,
-          thesis: $("rms-thesis").value,
-          tags: ($("rms-tags").value || "").split(",").map((s) => s.trim()).filter(Boolean),
-        }),
-      });
-      $("rms-note-dialog")?.close();
-      $("rms-note-form")?.reset();
-      A().toast("Research thesis saved to RMS & FTS5 Memory");
-      loadResearchView(pro.biCategory);
+      const targetRaw = String($("rms-target")?.value ?? "").trim();
+      const invRaw = String($("rms-invalidation")?.value ?? "").trim();
+      const targetNum = targetRaw !== "" ? Number(targetRaw) : null;
+      const invNum = invRaw !== "" ? Number(invRaw) : null;
+      try {
+        await A().api("/api/terminal/rms/notes", {
+          method: "POST",
+          body: JSON.stringify({
+            ticker: $("rms-ticker").value,
+            stance: $("rms-stance").value,
+            conviction: $("rms-conviction").value,
+            horizon: $("rms-horizon").value,
+            target_price: targetNum !== null && Number.isFinite(targetNum) && targetNum > 0 ? targetNum : null,
+            invalidation_price: invNum !== null && Number.isFinite(invNum) && invNum > 0 ? invNum : null,
+            title: $("rms-title").value,
+            thesis: $("rms-thesis").value,
+            tags: ($("rms-tags").value || "").split(",").map((s) => s.trim()).filter(Boolean),
+          }),
+        });
+        $("rms-note-dialog")?.close();
+        $("rms-note-form")?.reset();
+        A().toast("Research thesis saved to RMS & FTS5 Memory");
+        loadResearchView(pro.biCategory);
+      } catch (err) {
+        A().toast(`RMS save failed: ${err.message}`);
+      }
     });
 
     // Quant Lab controls
@@ -2664,38 +2712,52 @@
     $("btn-open-holding-dlg")?.addEventListener("click", () => $("holding-dialog")?.showModal());
     $("holding-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
-      await A().api("/api/terminal/port/holdings", {
-        method: "POST",
-        body: JSON.stringify({
-          symbol: $("hld-symbol").value,
-          name: $("hld-name").value,
-          market: $("hld-market").value,
-          currency: $("hld-currency").value,
-          quantity: Number($("hld-qty").value),
-          avg_cost: Number($("hld-cost").value),
-          annual_yield_pct: Number($("hld-yield").value || 0),
-          sector: $("hld-sector").value || "General",
-        }),
-      });
-      $("holding-dialog")?.close();
-      A().toast("Portfolio holding saved — VaR recalculated");
-      A().refreshObservatoryData();
+      try {
+        await A().api("/api/terminal/port/holdings", {
+          method: "POST",
+          body: JSON.stringify({
+            symbol: $("hld-symbol").value,
+            name: $("hld-name").value,
+            market: $("hld-market").value,
+            currency: $("hld-currency").value,
+            quantity: Number($("hld-qty").value),
+            avg_cost: Number($("hld-cost").value),
+            annual_yield_pct: Number($("hld-yield").value || 0),
+            sector: $("hld-sector").value || "General",
+          }),
+        });
+        $("holding-dialog")?.close();
+        $("holding-form")?.reset();
+        A().toast("Portfolio holding saved — VaR recalculated");
+        A().refreshObservatoryData();
+      } catch (err) {
+        A().toast(`Holding save failed: ${err.message}`);
+      }
     });
   }
 
   window.JervisTerminalPro = {
     openChartSymbol(sym) {
+      const targetSym = String(sym || pro.symbol || "EURUSD").toUpperCase().trim();
+      pro.symbol = targetSym;
       pro.layout = "single";
       document.querySelectorAll("#pro-layout-group .seg-btn").forEach((x) =>
         x.classList.toggle("active", x.getAttribute("data-layout") === "single")
       );
-      A().switchView("charts");
-      loadProChart(sym, pro.timeframe);
+      const alreadyCharts = $("view-charts") && !$("view-charts").classList.contains("hidden");
+      if (!alreadyCharts) {
+        A().switchView("charts");
+      } else {
+        loadProChart(targetSym, pro.timeframe);
+      }
     },
     onViewActivated(viewId) {
       document.querySelectorAll("#gloom-status-bar .gloom-ws-btn").forEach((b) =>
         b.classList.toggle("active", b.getAttribute("data-ws") === viewId)
       );
+      if (viewId !== "desks") {
+        window.JervisDesksPro?.stopFlowAuto?.();
+      }
       if (viewId === "charts") {
         loadProChart(pro.symbol, pro.timeframe);
         if (!pro.imapData) loadImapHeatgrid();

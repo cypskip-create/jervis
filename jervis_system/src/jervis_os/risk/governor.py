@@ -568,24 +568,28 @@ class PortfolioRiskGovernor:
                     limit=float(self.policy.max_currency_positions),
                 )
             if abs(proj_net) > self.policy.max_currency_net_risk_pct + 1e-6:
-                # Check if scaling down fits cleanly, otherwise reject
+                # Check if scaling down fits cleanly, otherwise reject (handles both same-dir & opposite-dir flips!)
                 existing_net = (
                     exposure.by_currency[currency].net_risk_pct
                     if currency in exposure.by_currency
                     else 0.0
                 )
-                same_dir = (existing_net == 0.0) or ((proj_net - existing_net) * existing_net > 0)
+                delta = proj_net - existing_net
+                leg_weight = abs(delta) / max(throttled_risk, 1e-9)
+                same_dir = (existing_net == 0.0) or (delta * existing_net > 0)
                 if same_dir:
-                    headroom = self.policy.max_currency_net_risk_pct - abs(existing_net)
-                    if not self.policy.allow_risk_scale_down or headroom <= 0.05:
-                        return reject(
-                            "MAX_CURRENCY_NET_RISK",
-                            f"Cross-bot {currency} net risk {abs(proj_net):.2f}% exceeds cap {self.policy.max_currency_net_risk_pct:.2f}%",
-                            metric=abs(proj_net),
-                            limit=self.policy.max_currency_net_risk_pct,
-                        )
-                    throttled_risk = min(throttled_risk, headroom)
-                    scaled_down = True
+                    headroom = (self.policy.max_currency_net_risk_pct - abs(existing_net)) / max(leg_weight, 1e-9)
+                else:
+                    headroom = (self.policy.max_currency_net_risk_pct + abs(existing_net)) / max(leg_weight, 1e-9)
+                if not self.policy.allow_risk_scale_down or headroom <= 0.05:
+                    return reject(
+                        "MAX_CURRENCY_NET_RISK",
+                        f"Cross-bot {currency} net risk {abs(proj_net):.2f}% exceeds cap {self.policy.max_currency_net_risk_pct:.2f}%",
+                        metric=abs(proj_net),
+                        limit=self.policy.max_currency_net_risk_pct,
+                    )
+                throttled_risk = min(throttled_risk, headroom)
+                scaled_down = True
 
         # Re-evaluate clusters after any currency scale-down
         _, proj_clusters = self.exposure_analyzer.project_candidate(

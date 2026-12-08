@@ -12,7 +12,9 @@ import math
 import os
 import re
 import threading
+import time
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -35,6 +37,7 @@ _MAGIC_TO_BOT: dict[int, str] = {
     26092903: "nasdaq_core",
     26092904: "forex_scalper",
 }
+_BOT_TO_MAGIC: dict[str, int] = {v: k for k, v in _MAGIC_TO_BOT.items()}
 
 _GRADE_RE = re.compile(r"\b(A\+|A-|A|B\+|B-|B|C)\b")
 
@@ -75,11 +78,46 @@ class MT5VenueAdapter(VenueAdapter):
         self._last_error = ""
         self._peak_equity = 0.0
         self._initial_deposit = 0.0
+        self._last_deposit_sync_mono = 0.0
         self._initial_history_synced = False
         self._symbol_cache: dict[str, str] = {}
         self._seen_closed_positions: set[str] = set()
         self._excursion_cache: dict[str, tuple[float, float]] = {}  # pos_id -> (peak_fav_r, peak_adv_r)
         self._cached_server_offset: float | None = None
+
+    def seed_seen_closed_positions(self, position_ids: Any) -> None:
+        """Seed already-persisted closed position IDs from SQLite so reconnects never replay old trades."""
+        with self._lock:
+            for pid in position_ids:
+                if pid:
+                    self._seen_closed_positions.add(str(pid))
+
+    def reset_account_watermarks(self, peak_equity: float = 0.0) -> None:
+        """Reset per-account caches on MT5 login switch."""
+        with self._lock:
+            self._peak_equity = max(0.0, float(peak_equity))
+            self._initial_deposit = 0.0
+            self._last_deposit_sync_mono = 0.0
+            self._symbol_cache.clear()
+            self._excursion_cache.clear()
+
+    @staticmethod
+    def _step_precision(step: float) -> int:
+        if step <= 0:
+            return 2
+        d = Decimal(str(step)).normalize()
+        exp = int(d.as_tuple().exponent)
+        return max(0, -exp)
+
+    @staticmethod
+    def _round_price_to_tick(price: float, sym_info: Any) -> float:
+        if price <= 0.0:
+            return 0.0
+        digits = int(getattr(sym_info, "digits", 5) or 5) if sym_info is not None else 5
+        ts = float(getattr(sym_info, "trade_tick_size", 0.0) or 0.0) if sym_info is not None else 0.0
+        if ts > 0.0:
+            return round(round(price / ts) * ts, digits)
+        return round(price, digits)
 
     def _ensure_connected(self) -> Any | None:
         if self._mt5 is None:
@@ -101,6 +139,7 @@ class MT5VenueAdapter(VenueAdapter):
             self._last_error = f"MT5 initialize failed: {mt5.last_error()}"
             return None
         self._connected = True
+        self._symbol_cache.clear()
         self._last_error = ""
         return mt5
 
@@ -114,14 +153,21 @@ class MT5VenueAdapter(VenueAdapter):
                 self._connected = False
 
     def _resolve_broker_symbol(self, mt5: Any, canonical_symbol: str) -> str:
-        """Resolve canonical symbol to broker-specific MT5 symbol name with fast caching."""
+        """Resolve canonical symbol to broker-specific MT5 symbol name with safe caching."""
         canonical = canonicalize_symbol(canonical_symbol)
-        if canonical in self._symbol_cache:
-            return self._symbol_cache[canonical]
+        cached = self._symbol_cache.get(canonical, "")
+        if cached:
+            return cached
         spec = self.registry.get(canonical)
-        candidates: list[str] = [canonical, *spec.broker_aliases]
-        for suffix in ("z", "m", ".raw", ".pro", "c"):
-            candidates.append(f"{canonical}{suffix}")
+        roots: list[str] = [canonical, *spec.broker_aliases]
+        candidates: list[str] = []
+        for root in roots:
+            if root not in candidates:
+                candidates.append(root)
+            for suffix in ("z", "m", ".raw", ".pro", "c"):
+                cand = f"{root}{suffix}"
+                if cand not in candidates:
+                    candidates.append(cand)
         for cand in candidates:
             info = mt5.symbol_info(cand)
             if info is not None:
@@ -130,7 +176,17 @@ class MT5VenueAdapter(VenueAdapter):
                 resolved = str(getattr(info, "name", cand))
                 self._symbol_cache[canonical] = resolved
                 return resolved
-        self._symbol_cache[canonical] = ""
+        try:
+            all_syms = mt5.symbols_get() or ()
+            for info in all_syms:
+                sname = str(getattr(info, "name", ""))
+                if sname and canonicalize_symbol(sname) == canonical:
+                    if not getattr(info, "visible", True):
+                        mt5.symbol_select(sname, True)
+                    self._symbol_cache[canonical] = sname
+                    return sname
+        except Exception:
+            pass
         return ""
 
     def _classify_bot(self, magic: int, comment: str, canonical: str) -> str:
@@ -332,12 +388,18 @@ class MT5VenueAdapter(VenueAdapter):
             floating = float(getattr(acct, "profit", equity - balance))
             self._peak_equity = max(self._peak_equity, equity, balance)
 
-            # Compute realized PnL today & this week + initial deposit from balance deals
+            # Compute realized PnL today & this week from recent deals (avoid 180-day IPC every 1.5s)
             now_utc = datetime.now(UTC)
             day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
             week_start = day_start - timedelta(days=day_start.weekday())
-            hist_start = now_utc - timedelta(days=self._history_days)
-            deals = mt5.history_deals_get(hist_start, now_utc + timedelta(days=2)) or ()
+            now_mono = time.monotonic()
+            need_deposit_sync = (self._initial_deposit <= 0.0) or ((now_mono - self._last_deposit_sync_mono) >= 300.0)
+            query_start = (
+                now_utc - timedelta(days=self._history_days)
+                if need_deposit_sync
+                else (week_start - timedelta(days=1))
+            )
+            deals = mt5.history_deals_get(query_start, now_utc + timedelta(days=2)) or ()
             deal_balance = int(getattr(mt5, "DEAL_TYPE_BALANCE", 2))
             sample_syms: list[str] = []
             for d in reversed(deals):
@@ -353,26 +415,33 @@ class MT5VenueAdapter(VenueAdapter):
             for d in deals:
                 dtype = int(getattr(d, "type", -1))
                 if dtype == deal_balance:
-                    p_val = float(getattr(d, "profit", 0.0))
-                    if p_val > 0:
-                        deposit_sum += p_val
+                    if need_deposit_sync:
+                        p_val = float(getattr(d, "profit", 0.0))
+                        if p_val > 0:
+                            deposit_sum += p_val
                     continue
-                if int(getattr(d, "entry", -1)) not in (1, 2, 3):  # DEAL_ENTRY_OUT / INOUT / OUT_BY
+                entry_flag = int(getattr(d, "entry", -1))
+                if entry_flag == 0:
+                    net = float(getattr(d, "commission", 0.0)) + float(getattr(d, "fee", 0.0))
+                elif entry_flag in (1, 2, 3):  # DEAL_ENTRY_OUT / INOUT / OUT_BY
+                    net = (
+                        float(getattr(d, "profit", 0.0))
+                        + float(getattr(d, "commission", 0.0))
+                        + float(getattr(d, "swap", 0.0))
+                        + float(getattr(d, "fee", 0.0))
+                    )
+                else:
                     continue
-                net = (
-                    float(getattr(d, "profit", 0.0))
-                    + float(getattr(d, "commission", 0.0))
-                    + float(getattr(d, "swap", 0.0))
-                    + float(getattr(d, "fee", 0.0))
-                )
                 deal_ts = datetime.fromtimestamp(float(getattr(d, "time", 0)) - srv_offset, tz=UTC)
                 if deal_ts >= week_start:
                     weekly_realized += net
                 if deal_ts >= day_start:
                     daily_realized += net
 
-            if deposit_sum > 0:
-                self._initial_deposit = deposit_sum
+            if need_deposit_sync:
+                self._last_deposit_sync_mono = now_mono
+                if deposit_sum > 0:
+                    self._initial_deposit = deposit_sum
             day_start_bal = max(1.0, balance - daily_realized)
             week_start_bal = max(1.0, balance - weekly_realized)
             tradeapi_disabled = bool(getattr(term, "tradeapi_disabled", False))
@@ -453,9 +522,33 @@ class MT5VenueAdapter(VenueAdapter):
                 swap = float(getattr(p, "swap", 0.0))
                 magic = int(getattr(p, "magic", 0))
                 comment = str(getattr(p, "comment", ""))
-                risk_usd = self.registry.compute_risk_usd(
-                    canonical, entry_price=entry, stop_loss=sl, quantity=volume, fx_rates=rates
-                )
+                risk_usd = 0.0
+                if sl > 0.0:
+                    is_risk_side = (direction is Direction.BUY and sl < entry) or (
+                        direction is Direction.SELL and sl > entry
+                    )
+                    if is_risk_side:
+                        try:
+                            otype = (
+                                getattr(mt5, "ORDER_TYPE_BUY", 0)
+                                if direction is Direction.BUY
+                                else getattr(mt5, "ORDER_TYPE_SELL", 1)
+                            )
+                            calc_fn = getattr(mt5, "order_calc_profit", None)
+                            calc_val = calc_fn(otype, broker_sym, volume, entry, sl) if callable(calc_fn) else None
+                            if calc_val is not None:
+                                risk_usd = abs(float(calc_val))
+                        except Exception:
+                            risk_usd = 0.0
+                        if risk_usd <= 0.0:
+                            risk_usd = self.registry.compute_risk_usd(
+                                canonical,
+                                entry_price=entry,
+                                stop_loss=sl,
+                                quantity=volume,
+                                fx_rates=rates,
+                                direction=direction,
+                            )
                 notional = self.registry.compute_notional_usd(
                     canonical, mark_price=current, quantity=volume, fx_rates=rates
                 )
@@ -563,49 +656,95 @@ class MT5VenueAdapter(VenueAdapter):
                     venue=self.venue_id,
                     message=f"MT5 symbol '{intent.canonical_symbol}' not found",
                 )
-            tick = mt5.symbol_info_tick(sym)
-            if tick is None:
+            term_info = mt5.terminal_info()
+            if term_info is not None:
+                if getattr(term_info, "tradeapi_disabled", False):
+                    return ExecutionReport(
+                        ok=False,
+                        client_order_id=intent.client_order_id,
+                        venue=self.venue_id,
+                        message="MT5 blocks external Python trades (tradeapi_disabled=True)",
+                    )
+                if not getattr(term_info, "trade_allowed", True):
+                    return ExecutionReport(
+                        ok=False,
+                        client_order_id=intent.client_order_id,
+                        venue=self.venue_id,
+                        message="MT5 Algo Trading is OFF (trade_allowed=False)",
+                    )
+            sym_info = mt5.symbol_info(sym)
+            v_min = float(getattr(sym_info, "volume_min", 0.01) or 0.01) if sym_info else 0.01
+            v_max = float(getattr(sym_info, "volume_max", 1000.0) or 1000.0) if sym_info else 1000.0
+            v_step = float(getattr(sym_info, "volume_step", 0.01) or 0.01) if sym_info else 0.01
+            v_prec = self._step_precision(v_step)
+            norm_vol = round(math.floor((float(quantity) + 1e-12) / v_step) * v_step, v_prec)
+            if norm_vol < v_min:
                 return ExecutionReport(
                     ok=False,
                     client_order_id=intent.client_order_id,
                     venue=self.venue_id,
-                    message=f"No live tick for {sym}",
+                    message=f"Normalized volume {norm_vol} below broker min lot {v_min} for {sym}",
                 )
+            if norm_vol > v_max:
+                norm_vol = round(math.floor(v_max / v_step) * v_step, v_prec)
+
             otype = mt5.ORDER_TYPE_BUY if intent.direction is Direction.BUY else mt5.ORDER_TYPE_SELL
-            price = float(tick.ask if intent.direction is Direction.BUY else tick.bid)
-            fill_modes = (
-                getattr(mt5, "ORDER_FILLING_FOK", 0),
-                getattr(mt5, "ORDER_FILLING_IOC", 1),
-                getattr(mt5, "ORDER_FILLING_RETURN", 2),
-            )
+            point = float(getattr(sym_info, "point", 0.00001) or 0.00001) if sym_info else 0.00001
+            stops_lvl = int(getattr(sym_info, "trade_stops_level", 0) or 0) if sym_info else 0
+            min_clear = (stops_lvl + 2) * point
+            magic = _BOT_TO_MAGIC.get(intent.bot_id, 26092900)
+
             last_res: Any = None
-            for fm in fill_modes:
+            for fm in self._filling_candidates(mt5, sym_info):
+                tick = mt5.symbol_info_tick(sym)
+                if tick is None:
+                    return ExecutionReport(
+                        ok=False,
+                        client_order_id=intent.client_order_id,
+                        venue=self.venue_id,
+                        message=f"No live tick for {sym}",
+                    )
+                price = float(tick.ask if intent.direction is Direction.BUY else tick.bid)
+                opp = float(tick.bid if intent.direction is Direction.BUY else tick.ask)
+                sl_val = self._round_price_to_tick(float(intent.stop_loss), sym_info) if intent.stop_loss > 0 else 0.0
+                if sl_val > 0.0:
+                    if intent.direction is Direction.BUY and sl_val >= opp - min_clear:
+                        sl_val = self._round_price_to_tick(opp - min_clear, sym_info)
+                    elif intent.direction is Direction.SELL and sl_val <= opp + min_clear:
+                        sl_val = self._round_price_to_tick(opp + min_clear, sym_info)
+                tp_val = self._round_price_to_tick(float(intent.take_profit), sym_info) if intent.take_profit > 0 else 0.0
                 req = {
                     "action": mt5.TRADE_ACTION_DEAL,
                     "symbol": sym,
-                    "volume": round(quantity, 4),
+                    "volume": norm_vol,
                     "type": otype,
                     "price": price,
-                    "sl": intent.stop_loss,
-                    "tp": intent.take_profit,
+                    "sl": sl_val,
+                    "tp": tp_val,
                     "deviation": 25,
-                    "magic": 26092900,
+                    "magic": magic,
                     "comment": f"JervisOS:{intent.engine_name[:12]}",
                     "type_time": getattr(mt5, "ORDER_TIME_GTC", 0),
                     "type_filling": fm,
                 }
                 res = mt5.order_send(req)
                 last_res = res
-                if res is not None and int(getattr(res, "retcode", -1)) in (10008, 10009, 10010):
+                if res is None:
+                    break
+                rc = int(getattr(res, "retcode", -1))
+                if rc in (10008, 10009, 10010):
+                    pos_id_str = str(getattr(res, "order", 0) or getattr(res, "deal", 0) or "")
                     return ExecutionReport(
                         ok=True,
                         client_order_id=intent.client_order_id,
                         venue=self.venue_id,
-                        position_id=str(getattr(res, "order", getattr(res, "deal", ""))),
-                        filled_quantity=float(getattr(res, "volume", quantity)),
-                        fill_price=float(getattr(res, "price", price)),
-                        message=f"MT5 filled retcode={getattr(res, 'retcode', 10009)}",
+                        position_id=pos_id_str,
+                        filled_quantity=float(getattr(res, "volume", norm_vol) or norm_vol),
+                        fill_price=float(getattr(res, "price", price) or price),
+                        message=f"MT5 filled retcode={rc}",
                     )
+                if rc not in (10030, 10004):
+                    break
             return ExecutionReport(
                 ok=False,
                 client_order_id=intent.client_order_id,
@@ -639,7 +778,34 @@ class MT5VenueAdapter(VenueAdapter):
                     position_id=position_id,
                     message="MT5 disconnected",
                 )
-            ticket = int(position_id)
+            term_info = mt5.terminal_info()
+            if term_info is not None:
+                if getattr(term_info, "tradeapi_disabled", False):
+                    return ExecutionReport(
+                        ok=False,
+                        client_order_id=f"mod_{position_id}",
+                        venue=self.venue_id,
+                        position_id=position_id,
+                        message="MT5 blocks external Python trades (tradeapi_disabled=True)",
+                    )
+                if not getattr(term_info, "trade_allowed", True):
+                    return ExecutionReport(
+                        ok=False,
+                        client_order_id=f"mod_{position_id}",
+                        venue=self.venue_id,
+                        position_id=position_id,
+                        message="MT5 Algo Trading is OFF (trade_allowed=False)",
+                    )
+            try:
+                ticket = int(position_id)
+            except (TypeError, ValueError):
+                return ExecutionReport(
+                    ok=False,
+                    client_order_id=f"mod_{position_id}",
+                    venue=self.venue_id,
+                    position_id=position_id,
+                    message=f"Invalid numeric MT5 ticket '{position_id}'",
+                )
             raw = mt5.positions_get(ticket=ticket) or ()
             if not raw:
                 return ExecutionReport(
@@ -650,26 +816,42 @@ class MT5VenueAdapter(VenueAdapter):
                     message=f"MT5 ticket {ticket} not found",
                 )
             p = raw[0]
-            tp_val = float(p.tp) if take_profit is None else float(take_profit)
+            sym = str(p.symbol)
+            sym_info = mt5.symbol_info(sym)
+            tick = mt5.symbol_info_tick(sym)
+            point = float(getattr(sym_info, "point", 0.00001) or 0.00001) if sym_info else 0.00001
+            stops_lvl = int(getattr(sym_info, "trade_stops_level", 0) or 0) if sym_info else 0
+            freeze_lvl = int(getattr(sym_info, "trade_freeze_level", 0) or 0) if sym_info else 0
+            min_clear = (max(stops_lvl, freeze_lvl) + 2) * point
+            is_buy = int(getattr(p, "type", 0)) == 0
+            sl_val = self._round_price_to_tick(float(stop_loss), sym_info) if stop_loss > 0 else 0.0
+            if sl_val > 0.0 and tick is not None:
+                if is_buy and sl_val >= float(tick.bid) - min_clear:
+                    sl_val = self._round_price_to_tick(float(tick.bid) - min_clear, sym_info)
+                elif (not is_buy) and sl_val <= float(tick.ask) + min_clear:
+                    sl_val = self._round_price_to_tick(float(tick.ask) + min_clear, sym_info)
+            tp_raw = float(p.tp) if take_profit is None else float(take_profit)
+            tp_val = self._round_price_to_tick(tp_raw, sym_info) if tp_raw > 0 else 0.0
             req = {
                 "action": getattr(mt5, "TRADE_ACTION_SLTP", 6),
-                "symbol": str(p.symbol),
+                "symbol": sym,
                 "position": ticket,
-                "sl": float(stop_loss),
+                "sl": sl_val,
                 "tp": tp_val,
                 "magic": int(p.magic),
                 "comment": f"JervisOS:{reason[:16]}",
             }
             res = mt5.order_send(req)
-            ok = res is not None and int(getattr(res, "retcode", -1)) in (10008, 10009)
+            rc = int(getattr(res, "retcode", -1)) if res is not None else -1
+            ok = res is not None and rc in (10008, 10009, 10025)
             return ExecutionReport(
                 ok=ok,
                 client_order_id=f"mod_{position_id}",
                 venue=self.venue_id,
                 position_id=position_id,
                 filled_quantity=float(p.volume) if ok else 0.0,
-                fill_price=float(stop_loss) if ok else 0.0,
-                message=f"MT5 SL/TP modify retcode={getattr(res, 'retcode', 'NONE')}",
+                fill_price=sl_val if ok else 0.0,
+                message=f"MT5 SL/TP modify retcode={rc if res is not None else 'NONE'}",
             )
 
     def force_resync_history(self) -> list[ClosedTrade]:
@@ -725,6 +907,22 @@ class MT5VenueAdapter(VenueAdapter):
                 )
                 ins = [d for d in pdeals if int(getattr(d, "entry", -1)) == 0]
                 outs = [d for d in pdeals if int(getattr(d, "entry", -1)) in (1, 2, 3)]
+                if outs and not ins:
+                    try:
+                        full_pos_deals = mt5.history_deals_get(position=pid) or ()
+                        if full_pos_deals:
+                            pdeals = sorted(
+                                [
+                                    d
+                                    for d in full_pos_deals
+                                    if int(getattr(d, "type", -1)) in (deal_buy, deal_sell)
+                                ],
+                                key=lambda x: (int(getattr(x, "time_msc", 0)), int(getattr(x, "ticket", 0))),
+                            )
+                            ins = [d for d in pdeals if int(getattr(d, "entry", -1)) == 0]
+                            outs = [d for d in pdeals if int(getattr(d, "entry", -1)) in (1, 2, 3)]
+                    except Exception:
+                        pass
                 if not ins or not outs:
                     continue
 
@@ -914,7 +1112,7 @@ class MT5VenueAdapter(VenueAdapter):
         v_min = float(getattr(sym_info, "volume_min", 0.01) or 0.01) if sym_info else 0.01
         v_max = float(getattr(sym_info, "volume_max", 1000.0) or 1000.0) if sym_info else 1000.0
         v_step = float(getattr(sym_info, "volume_step", 0.01) or 0.01) if sym_info else 0.01
-        precision = max(0, int(round(-math.log10(v_step)))) if 0 < v_step < 1 else 0
+        precision = MT5VenueAdapter._step_precision(v_step)
 
         if percent >= 99.99:
             return round(pos_volume, precision), 0.0, ""
@@ -999,7 +1197,16 @@ class MT5VenueAdapter(VenueAdapter):
                         position_id=position_id,
                         message="MT5 Algo Trading is OFF. Press Ctrl+E in MT5 and retry.",
                     )
-            ticket = int(position_id)
+            try:
+                ticket = int(position_id)
+            except (TypeError, ValueError):
+                return ExecutionReport(
+                    ok=False,
+                    client_order_id=f"close_{position_id}",
+                    venue=self.venue_id,
+                    position_id=position_id,
+                    message=f"Invalid numeric MT5 ticket '{position_id}'",
+                )
             raw = mt5.positions_get(ticket=ticket) or ()
             if not raw:
                 return ExecutionReport(
@@ -1034,9 +1241,10 @@ class MT5VenueAdapter(VenueAdapter):
                 )
             is_buy = int(p.type) == 0
             close_type = mt5.ORDER_TYPE_SELL if is_buy else mt5.ORDER_TYPE_BUY
-            price = float(tick.bid if is_buy else tick.ask)
             last_res: Any = None
             for fm in self._filling_candidates(mt5, sym_info):
+                live_tk = mt5.symbol_info_tick(sym) or tick
+                price = float(live_tk.bid if is_buy else live_tk.ask)
                 req = {
                     "action": mt5.TRADE_ACTION_DEAL,
                     "symbol": sym,
@@ -1052,7 +1260,10 @@ class MT5VenueAdapter(VenueAdapter):
                 }
                 res = mt5.order_send(req)
                 last_res = res
-                if res is not None and int(getattr(res, "retcode", -1)) in (10008, 10009, 10010):
+                if res is None:
+                    break
+                rc = int(getattr(res, "retcode", -1))
+                if rc in (10008, 10009, 10010):
                     return ExecutionReport(
                         ok=True,
                         client_order_id=f"close_{position_id}",
@@ -1060,8 +1271,10 @@ class MT5VenueAdapter(VenueAdapter):
                         position_id=position_id,
                         filled_quantity=vol,
                         fill_price=float(getattr(res, "price", price) or price),
-                        message=f"MT5 close retcode={getattr(res, 'retcode', 10009)}",
+                        message=f"MT5 close retcode={rc}",
                     )
+                if rc not in (10030, 10004):
+                    break
             return ExecutionReport(
                 ok=False,
                 client_order_id=f"close_{position_id}",
@@ -1077,6 +1290,10 @@ class MT5VenueAdapter(VenueAdapter):
             mt5 = self._ensure_connected()
             if mt5 is None:
                 return False
-            req = {"action": mt5.TRADE_ACTION_REMOVE, "order": int(order_id)}
+            try:
+                ord_ticket = int(order_id)
+            except (TypeError, ValueError):
+                return False
+            req = {"action": mt5.TRADE_ACTION_REMOVE, "order": ord_ticket}
             res = mt5.order_send(req)
             return res is not None and int(getattr(res, "retcode", -1)) in (10008, 10009)

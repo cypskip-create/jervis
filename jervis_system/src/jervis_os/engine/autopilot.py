@@ -375,12 +375,21 @@ class AutopilotEngine:
 
         # 3. Reflex Naked Position (MISSING_SL) Auto-Protection
         if self.config.auto_protect_naked_sl:
+            now_utc_ref = datetime.now(UTC)
             for pos in list(positions):
                 if pos.has_stop_loss:
                     continue
                 venue = self.supervisor.venues.get(pos.venue)
                 if venue is None or not venue.is_armed:
                     continue
+                # On live venues, give freshly opened positions a 5s grace window for 2-step EA SL attachment
+                if self.supervisor.sim_venue is None and pos.open_time:
+                    try:
+                        op_dt = datetime.fromisoformat(pos.open_time.replace("Z", "+00:00"))
+                        if (now_utc_ref - op_dt).total_seconds() < 5.0:
+                            continue
+                    except ValueError:
+                        pass
                 emergency_sl = self._compute_emergency_sl(pos, account)
                 attached = False
                 last_err = ""
@@ -391,7 +400,6 @@ class AutopilotEngine:
                         reason="autopilot:reflex_naked_sl",
                     )
                     if rep.ok:
-                        # Re-read venue positions to verify broker accepted SL
                         live_after = [
                             p for p in venue.list_positions() if p.position_id == pos.position_id
                         ]
@@ -413,6 +421,13 @@ class AutopilotEngine:
                         tier="T2",
                     )
                 elif self.config.auto_close_naked_on_reject:
+                    # Never market-liquidate if SL modify only failed because MT5 Algo/API is disabled or venue lacks SL modify
+                    err_low = last_err.lower()
+                    if any(
+                        tok in err_low
+                        for tok in ("tradeapi_disabled", "trade_allowed=false", "not implemented", "not supported", "market closed")
+                    ):
+                        continue
                     close_rep = venue.close_position(
                         pos.position_id,
                         percent=100.0,
@@ -456,8 +471,12 @@ class AutopilotEngine:
         if self.config.auto_exit_pre_news and news_snap.exit_currencies:
             exit_cur_set = {c.upper() for c in news_snap.exit_currencies}
             for pos in list(self.supervisor._all_open_positions()):
-                # Exempt multi-day Connors mean-reversion swing trades (per JervisNasdaqEA v3.10)
-                if pos.engine.lower() == "connors":
+                # Exempt multi-day swing strategies (Connors) and manual user trades
+                eng_low = (pos.engine or "").lower()
+                if "connors" in eng_low or pos.bot_id in ("manual", "manual_unregistered"):
+                    continue
+                if self.supervisor.sim_venue is None and pos.bot_id == "forex_core":
+                    # Live JervisMultiMarketEA manages its own H1 news guard natively
                     continue
                 venue = self.supervisor.venues.get(pos.venue)
                 if venue is None or not venue.is_armed:
@@ -681,6 +700,9 @@ class AutopilotEngine:
         if not self.config.enabled:
             return False
         now = now_utc or datetime.now(UTC)
+        rollover_hour = max(0, min(23, int(self.config.daily_rollover_hour_utc)))
+        if not force and now.hour < rollover_hour:
+            return False
         today_str = now.strftime("%Y-%m-%d")
         if not force and today_str == self._last_rollover_date:
             return False
@@ -711,9 +733,12 @@ class AutopilotEngine:
             for_week_rollover=(is_monday and self.config.auto_resume_weekly_halt),
         )
         if can_resume:
+            acct_ok = account.connected and account.equity > 0.0
+            daily_safe = account.daily_loss_pct < self.supervisor.policy.max_daily_loss_pct
             weekly_safe = account.weekly_loss_pct < self.supervisor.policy.max_weekly_loss_pct
-            dd_safe = account.drawdown_pct < self.supervisor.policy.max_drawdown_pct
-            if weekly_safe and dd_safe:
+            th_dd = self.supervisor.throttler.evaluate(account, self.supervisor.policy).drawdown_pct
+            dd_safe = max(account.drawdown_pct, th_dd) < self.supervisor.policy.max_drawdown_pct
+            if acct_ok and daily_safe and weekly_safe and dd_safe:
                 prev_reason = ks.halt_reason.value
                 self.cautious_ramp = max(0.25, min(1.0, self.config.auto_resume_cautious_ramp))
                 self.supervisor.store.set_kv("autopilot_cautious_ramp", self.cautious_ramp)

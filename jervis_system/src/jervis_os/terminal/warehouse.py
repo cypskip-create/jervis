@@ -162,45 +162,48 @@ class ParquetMarketWarehouse:
         if not target.exists():
             return []
         with self._lock:
-            if _HAS_PARQUET_STACK and duckdb is not None:
-                con = duckdb.connect(":memory:")
-                try:
-                    q = (
-                        "SELECT ts, open, high, low, close, volume "
-                        "FROM read_parquet(?) "
-                        "ORDER BY ts ASC"
-                    )
-                    res = con.execute(q, [str(target)]).fetchall()
-                finally:
-                    con.close()
+            try:
+                if _HAS_PARQUET_STACK and duckdb is not None:
+                    con = duckdb.connect(":memory:")
+                    try:
+                        q = (
+                            "SELECT ts, open, high, low, close, volume "
+                            "FROM read_parquet(?) "
+                            "ORDER BY ts ASC"
+                        )
+                        res = con.execute(q, [str(target)]).fetchall()
+                    finally:
+                        con.close()
+                    bars = [
+                        {
+                            "ts": float(r[0]),
+                            "open": float(r[1]),
+                            "high": float(r[2]),
+                            "low": float(r[3]),
+                            "close": float(r[4]),
+                            "volume": float(r[5]),
+                        }
+                        for r in res
+                    ]
+                    return bars[-max(1, limit) :]
+                raw = json.loads(target.read_text(encoding="utf-8"))
+                if not isinstance(raw, list):
+                    return []
                 bars = [
                     {
-                        "ts": float(r[0]),
-                        "open": float(r[1]),
-                        "high": float(r[2]),
-                        "low": float(r[3]),
-                        "close": float(r[4]),
-                        "volume": float(r[5]),
+                        "ts": float(r["ts"]),
+                        "open": float(r["open"]),
+                        "high": float(r["high"]),
+                        "low": float(r["low"]),
+                        "close": float(r["close"]),
+                        "volume": float(r["volume"]),
                     }
-                    for r in res
+                    for r in raw
                 ]
+                bars.sort(key=lambda x: x["ts"])
                 return bars[-max(1, limit) :]
-            raw = json.loads(target.read_text(encoding="utf-8"))
-            if not isinstance(raw, list):
+            except Exception:
                 return []
-            bars = [
-                {
-                    "ts": float(r["ts"]),
-                    "open": float(r["open"]),
-                    "high": float(r["high"]),
-                    "low": float(r["low"]),
-                    "close": float(r["close"]),
-                    "volume": float(r["volume"]),
-                }
-                for r in raw
-            ]
-            bars.sort(key=lambda x: x["ts"])
-            return bars[-max(1, limit) :]
 
     def query_universe_stats(self, timeframe: str = "H1") -> list[dict[str, Any]]:
         """Run an in-place DuckDB SQL aggregation across all stored Parquet files for a timeframe."""

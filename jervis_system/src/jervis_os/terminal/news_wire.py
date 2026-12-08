@@ -8,6 +8,7 @@ deduplication, and zero-crash offline resilience.
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -158,20 +159,23 @@ def _classify_headline(title: str, default_category: str) -> tuple[str, list[str
     bear = len(words & _BEARISH_WORDS)
     sentiment = "BULLISH" if bull > bear else ("BEARISH" if bear > bull else "NEUTRAL")
 
+    def _has_word(tok: str) -> bool:
+        return bool(re.search(rf"\b{re.escape(tok)}\b", up))
+
     tickers: list[str] = []
     for tk in _KNOWN_TICKERS:
-        if tk in up and tk not in tickers:
+        if _has_word(tk) and tk not in tickers:
             tickers.append(tk)
     for kw, tk in _KEYWORD_TO_TICKER.items():
-        if kw in up and tk not in tickers:
+        if _has_word(kw) and tk not in tickers:
             tickers.append(tk)
 
     cat = default_category
-    if any(k in up for k in ("NSE", "NAIROBI", "CBK", "SHILLING", "SAFARICOM", "KENYA")):
+    if any(_has_word(k) for k in ("NSE", "NAIROBI", "CBK", "SHILLING", "SAFARICOM", "KENYA")):
         cat = "NSE_KENYA"
-    elif any(k in up for k in ("BITCOIN", "CRYPTO", "ETHEREUM", "SOLANA", "BINANCE")):
+    elif any(_has_word(k) for k in ("BITCOIN", "CRYPTO", "ETHEREUM", "SOLANA", "BINANCE")):
         cat = "CRYPTO"
-    elif any(k in up for k in ("EUR", "GBP", "JPY", "FOREX", "DOLLAR", "ECB")):
+    elif any(_has_word(k) for k in ("EUR", "GBP", "JPY", "FOREX", "DOLLAR", "ECB")):
         cat = "FOREX"
 
     high_kw = ("RATE", "CPI", "NFP", "FOMC", "MPC", "CBR", "EARNINGS", "DIVIDEND", "SURGE", "CRASH")

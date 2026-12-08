@@ -333,3 +333,133 @@ def test_watchdog_fail_safe_auto_resumes_even_when_autopilot_disabled(tmp_path: 
         sup.stop()
 
 
+def test_full_code_audit_regressions(tmp_path: Path) -> None:
+    """Regression suite for the full Jervis backend/terminal/bot code audit."""
+    from jervis_os.domain.instruments import default_instrument_registry
+    from jervis_os.domain.models import AssetClass, Direction, Position
+    from jervis_os.terminal.alt_data import WorldEventsFuturetestEngine
+    from jervis_os.terminal.tearsheet_lab import StrategyFactorLabEngine
+
+    # 1. Profit-locked & breakeven stop losses must count as valid SL with 0.0 open risk
+    pos_be = Position(
+        position_id="1001",
+        venue="mt5_primary",
+        bot_id="forex_core",
+        canonical_symbol="EURUSD",
+        broker_symbol="EURUSDz",
+        asset_class=AssetClass.FOREX,
+        direction=Direction.BUY,
+        quantity=1.0,
+        entry_price=1.1000,
+        current_price=1.1050,
+        stop_loss=1.1005,  # profit-locked above entry
+        take_profit=1.1200,
+        unrealized_pnl=500.0,
+        risk_usd=0.0,
+        risk_pct=0.0,
+        notional_usd=110_000.0,
+    )
+    assert pos_be.has_stop_loss is True
+    reg = default_instrument_registry()
+    assert reg.compute_risk_usd("EURUSD", entry_price=1.1000, stop_loss=1.1005, quantity=1.0, direction=Direction.BUY) == 0.0
+    assert reg.compute_risk_usd("EURUSD", entry_price=1.1000, stop_loss=1.0950, quantity=1.0, direction=Direction.BUY) > 0.0
+
+    # 2. Web API + Engine regressions
+    sup = _make_sup(tmp_path)
+    try:
+        # 2a. FactorLab must never return NaN even on short OHLCV bar series (n < 60)
+        orig_get_bars = sup.market_hub.get_historical_bars
+        short_bars = [
+            {"ts": 1700000000 + i * 3600, "open": 100.0 + i * 0.2, "high": 101.0 + i * 0.2, "low": 99.0 + i * 0.2, "close": 100.5 + i * 0.2, "volume": 1000.0}
+            for i in range(28)
+        ]
+        sup.market_hub.get_historical_bars = lambda *a, **kw: short_bars  # type: ignore[method-assign]
+        try:
+            fl_res = StrategyFactorLabEngine(market_hub=sup.market_hub).run_factor_lab(symbol="XAUUSD", timeframe="H4")
+            assert fl_res["symbol"] == "XAUUSD"
+            import json as _json
+            _json.dumps(fl_res, allow_nan=False)  # must contain zero NaN / Infinity values anywhere
+        finally:
+            sup.market_hub.get_historical_bars = orig_get_bars  # type: ignore[method-assign]
+
+        # 2b. Futuretest must compute non-zero impact for live Position.to_dict() (notional_usd / quantity)
+        ft = WorldEventsFuturetestEngine(market_hub=sup.market_hub).run_futuretest(
+            event_id="KENYA_EUROBOND_FX_SHOCK",
+            open_positions=[
+                pos_be.to_dict(),
+                {
+                    "canonical_symbol": "XAUUSD",
+                    "direction": "BUY",
+                    "quantity": 1.0,
+                    "entry_price": 2650.0,
+                    "notional_usd": 26500.0,
+                },
+            ],
+            holdings=[],
+            equity_usd=100_000.0,
+        )
+        assert ft["is_hypothetical_basket"] is False
+        assert ft["total_impact_usd"] != 0.0
+
+        # 2c. Insert 8 trade outcomes and verify limit=5 returns the 5 MOST RECENT in chronological order
+        for i in range(8):
+            sup.store.save_trade_outcome(
+                {
+                    "outcome_id": f"T-{i}",
+                    "bot_id": "forex_core",
+                    "canonical_symbol": "EURUSD",
+                    "engine": "h1_donchian",
+                    "r_multiple": 1.0,
+                    "net_pnl_usd": 100.0 + i,
+                    "slippage_pips": 0.1,
+                    "is_shadow": False,
+                    "closed_at": f"2026-12-01T{10 + i:02d}:00:00Z",
+                }
+            )
+        recent5 = sup.store.list_trade_outcomes(limit=5)
+        assert [t["outcome_id"] for t in recent5] == ["T-3", "T-4", "T-5", "T-6", "T-7"]
+
+        app = create_app(sup)
+        with TestClient(app) as client:
+            r_yas = client.post(
+                "/api/terminal/quant/yas",
+                json={"mode": "CANADA_GOC", "coupon_pct": 3.5, "years": 10.0, "ytm_pct": 3.25},
+            )
+            assert r_yas.status_code == 200
+
+            r_emsx_ok = client.post(
+                "/api/terminal/emsx/preview",
+                json={"symbol": "EURUSD", "direction": "BUY", "requested_risk_pct": 0.05},
+            )
+            assert r_emsx_ok.status_code == 200
+
+            r_emsx_bad_sl = client.post(
+                "/api/terminal/emsx/preview",
+                json={
+                    "symbol": "EURUSD",
+                    "direction": "BUY",
+                    "requested_risk_pct": 0.5,
+                    "stop_loss": 9.99,
+                },
+            )
+            assert r_emsx_bad_sl.status_code == 400
+
+            # Word-boundary ASKB test: "DEBATE" must NOT match Kenya stock "BAT" ahead of "NVDA"
+            r_askb = client.post(
+                "/api/terminal/askb/query",
+                json={"question": "Run Hedge Fund 4-Agent Debate on NVDA"},
+            )
+            assert r_askb.status_code == 200
+            ans_str = str(r_askb.json()["answer"])
+            assert "NVDA" in ans_str
+            assert "British American Tobacco" not in ans_str
+
+            # <GO> routes: AUTO, COMP, MYQ EURUSD
+            for cmd in ("AUTO", "COMP", "MYQ EURUSD"):
+                rc = client.post("/api/terminal/command", json={"command": cmd})
+                assert rc.status_code == 200, f"<GO> command failed: {cmd}"
+    finally:
+        sup.stop()
+
+
+

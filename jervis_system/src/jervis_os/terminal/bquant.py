@@ -498,22 +498,29 @@ class BQuantLabEngine:
                     filtered.append(r)
             rows = filtered
 
-        # Optional ORDER BY
+        # Optional ORDER BY (safe on empty parens and keeps None values last even on DESC)
         if m_order:
             parts = m_order.group(1).strip().split()
-            sort_col = parts[0].upper()
-            desc = len(parts) > 1 and parts[1].upper() == "DESC"
+            if parts:
+                sort_col = parts[0].upper()
+                desc = len(parts) > 1 and parts[1].upper() == "DESC"
+                non_null: list[dict[str, Any]] = []
+                null_rows: list[dict[str, Any]] = []
+                for rec in rows:
+                    v = rec.get(sort_col)
+                    if v is None:
+                        null_rows.append(rec)
+                    else:
+                        non_null.append(rec)
 
-            def _sort_key(rec: dict[str, Any]) -> tuple[int, float]:
-                v = rec.get(sort_col)
-                if v is None:
-                    return (1, 0.0)
-                try:
-                    return (0, float(v))
-                except (TypeError, ValueError):
-                    return (0, 0.0)
+                def _num_key(rec: dict[str, Any]) -> float:
+                    try:
+                        return float(rec.get(sort_col, 0.0))
+                    except (TypeError, ValueError):
+                        return 0.0
 
-            rows.sort(key=_sort_key, reverse=desc)
+                non_null.sort(key=_num_key, reverse=desc)
+                rows = non_null + null_rows
 
         out_cols = ["SYMBOL", "MARKET", *[f for f in fields if f not in ("SYMBOL", "MARKET")]]
         projected = [{c: r.get(c) for c in out_cols} for r in rows[:50]]

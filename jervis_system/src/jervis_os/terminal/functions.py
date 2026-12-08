@@ -432,7 +432,9 @@ class TerminalFunctionsEngine:
             "CONES": "VOL",
             "HRP": "HRP",
             "MCTR": "HRP",
-            "FACTORS": "HRP",
+            "AUTO": "AUTO",
+            "AUTOPILOT": "AUTO",
+            "COMP": "COMP",
             "ALPHA": "ALPHA",
             "SIGNALS": "ALPHA",
             "SCAN": "ALPHA",
@@ -616,6 +618,16 @@ class TerminalFunctionsEngine:
             }
         if first in ("BMAP", "MAPS", "MAP", "SHIP", "TNKS"):
             return self._dispatch_macro_function(cleaned, "MAPS")
+        if first in ("MYQ", "SWAPS") and self.market_hub.get_quote(second) is not None:
+            return {
+                "ok": True,
+                "raw_command": cleaned,
+                "ticker": second,
+                "function": "MYQ",
+                "title": f"{second} — Multi-Dealer FX Quotes & Swaps",
+                "payload": self.fx_myq.build_myq_board(pair=second),
+                "timestamp": utc_now_iso(),
+            }
         if self.market_hub.get_quote(first) is not None:
             fn = (
                 second
@@ -900,6 +912,13 @@ class TerminalFunctionsEngine:
         if fn == "HOME":
             payload: Any = self.observatory_home_snapshot()
             title = "Observatory — Multi-Market Overview"
+        elif fn == "AUTO":
+            st = self.supervisor.get_dashboard_state()
+            payload = {"autopilot": st.get("autopilot", {}), "system": st.get("system", {}), "ops": st.get("ops", {})}
+            title = "Autopilot, Risk Governor & Watchdog"
+        elif fn == "COMP":
+            payload = self.compare_securities(["EURUSD", "XAUUSD", "NAS100"])
+            title = "Multi-Asset Normalized Comparison (COMP)"
         elif fn == "FXC":
             payload = ov["forex"]
             title = "Forex — Global & East Africa Cross Matrix"

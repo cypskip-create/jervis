@@ -52,15 +52,24 @@ class MT5ProcessHealer:
         self._restart_count: int = 0
 
     def find_running_pids(self) -> list[int]:
-        """Find running terminal64.exe PIDs using psutil if installed, else Windows tasklist."""
+        """Find running terminal64.exe PIDs matching terminal_path (never kill unrelated MT5 terminals)."""
+        target_norm = str(Path(self.terminal_path).resolve()).lower() if self.terminal_path else ""
         try:
             psutil_mod: Any = importlib.import_module("psutil")
 
             pids: list[int] = []
-            for proc in psutil_mod.process_iter(["pid", "name"]):
+            for proc in psutil_mod.process_iter(["pid", "name", "exe"]):
                 name = str(proc.info.get("name") or "").lower()
-                if name == self.process_name.lower():
-                    pids.append(int(proc.info["pid"]))
+                if name != self.process_name.lower():
+                    continue
+                exe_raw = str(proc.info.get("exe") or "").strip()
+                if target_norm and exe_raw:
+                    try:
+                        if str(Path(exe_raw).resolve()).lower() != target_norm:
+                            continue
+                    except OSError:
+                        pass
+                pids.append(int(proc.info["pid"]))
             return pids
         except Exception:
             try:

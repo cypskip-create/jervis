@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import random
+import re
 import threading
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -738,12 +739,16 @@ class WeightedImapTreemapEngine:
         news_counts: dict[str, int] = {}
         for h in recent_news:
             title_u = str(h.get("title", "")).upper()
+            seen_in_headline: set[str] = set()
             for t in h.get("tickers", []) or []:
                 tu = str(t).upper()
-                news_counts[tu] = news_counts.get(tu, 0) + 1
+                if tu:
+                    seen_in_headline.add(tu)
             for q in all_quotes:
-                if q.symbol in title_u:
-                    news_counts[q.symbol] = news_counts.get(q.symbol, 0) + 1
+                if q.symbol not in seen_in_headline and re.search(rf"\b{re.escape(q.symbol)}\b", title_u):
+                    seen_in_headline.add(q.symbol)
+            for sym_hit in seen_in_headline:
+                news_counts[sym_hit] = news_counts.get(sym_hit, 0) + 1
 
         if uni == "NSE":
             qs = [q for q in all_quotes if q.market is MarketSegment.NSE_KENYA and q.sector != "Index"]
@@ -1159,15 +1164,16 @@ class WorldEventsFuturetestEngine:
         for p in open_positions:
             sym = str(p.get("canonical_symbol") or p.get("symbol") or "").upper()
             side = str(p.get("direction") or "BUY").upper()
-            vol = float(p.get("volume", 0.0))
-            price = float(p.get("current_price") or p.get("open_price") or 0.0)
-            # Estimate USD notional cleanly
-            if sym == "XAUUSD":
-                notional = vol * 100.0 * max(price, 2500.0)
-            elif sym == "NAS100":
-                notional = vol * max(price, 20_000.0)
-            else:
-                notional = vol * 100_000.0
+            notional = float(p.get("notional_usd") or 0.0)
+            if notional <= 0.0:
+                vol = float(p.get("quantity") or p.get("volume") or 0.0)
+                price = float(p.get("current_price") or p.get("entry_price") or p.get("open_price") or 0.0)
+                if sym == "XAUUSD":
+                    notional = vol * 100.0 * max(price, 2500.0)
+                elif sym == "NAS100":
+                    notional = vol * max(price, 20_000.0)
+                else:
+                    notional = vol * 100_000.0
             shock_pct = shocks.get(sym, shocks.get("EURUSD", -2.0))
             sign = 1.0 if side in ("BUY", "LONG") else -1.0
             pnl = notional * (shock_pct / 100.0) * sign

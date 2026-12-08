@@ -831,10 +831,10 @@ class AuditStore:
         if bot_id and bot_id != "all":
             query += " WHERE bot_id = ?"
             params.append(bot_id)
-        query += " ORDER BY seq ASC LIMIT ?"
+        query += " ORDER BY seq DESC LIMIT ?"
         params.append(max(1, min(limit, 2000)))
         with self._connect() as conn:
-            rows = conn.execute(query, params).fetchall()
+            rows = list(reversed(conn.execute(query, params).fetchall()))
         return [
             {
                 "outcome_id": str(r["outcome_id"]),
@@ -1112,6 +1112,25 @@ class AuditStore:
         now = utc_now_iso()
         tags = list(mistake_tags or [])
         with self._connect() as conn:
+            if auto_generated:
+                existing = conn.execute(
+                    "SELECT auto_generated, reviewed FROM trade_journal WHERE position_id = ?",
+                    (position_id,),
+                ).fetchone()
+                if existing is not None and (int(existing["auto_generated"]) == 0 or int(existing["reviewed"]) == 1):
+                    return {
+                        "position_id": position_id,
+                        "grade": grade,
+                        "setup_tag": setup_tag,
+                        "emotion_tag": emotion_tag,
+                        "session_tag": session_tag,
+                        "notes": notes,
+                        "lessons": lessons,
+                        "mistake_tags": tags,
+                        "auto_generated": False,
+                        "reviewed": True,
+                        "updated_at": now,
+                    }
             conn.execute(
                 """
                 INSERT INTO trade_journal(

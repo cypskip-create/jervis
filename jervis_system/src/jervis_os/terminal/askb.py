@@ -13,6 +13,7 @@ Features:
 from __future__ import annotations
 
 import os
+import re
 import threading
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -194,10 +195,11 @@ class AskBCopilotEngine:
         term = self.supervisor.terminal
         hub = self.supervisor.market_hub
 
-        # Detect any mentioned symbols in the universe
+        # Detect any mentioned symbols in the universe using strict word boundaries
+        # (prevents substrings like "BAT" matching inside "DEBATE" before "NVDA"!)
         mentioned_syms: list[str] = []
         for q in hub.list_quotes():
-            if q.symbol in up and q.symbol not in mentioned_syms:
+            if q.symbol not in mentioned_syms and re.search(rf"\b{re.escape(q.symbol)}\b", up):
                 mentioned_syms.append(q.symbol)
         # Friendly aliases (FX, Commodities, US Mega-Caps, Bonds, NSE Kenya)
         alias_map = {

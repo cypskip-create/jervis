@@ -21,15 +21,15 @@ from __future__ import annotations
 
 import csv
 import io
-import json
 import math
 import sqlite3
 import threading
-from datetime import UTC, datetime
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..domain.models import utc_now_iso
+from ..storage.sqlite_safe import connect_sqlite
 
 if TYPE_CHECKING:
     from .market_hub import MarketDataHub
@@ -90,8 +90,11 @@ def _rsi_series(closes: list[float], period: int = 14) -> list[float]:
         else:
             avg_g = (avg_g * (period - 1) + g) / period
             avg_l = (avg_l * (period - 1) + l) / period
-        rs = avg_g / max(avg_l, 1e-12)
-        out.append(100.0 - (100.0 / (1.0 + rs)))
+        if avg_g <= 1e-12 and avg_l <= 1e-12:
+            out.append(50.0)
+        else:
+            rs = avg_g / max(avg_l, 1e-12)
+            out.append(100.0 - (100.0 / (1.0 + rs)))
     return out
 
 
@@ -110,11 +113,27 @@ def _adx_di(bars: list[dict[str, float]], period: int = 14) -> tuple[float, floa
         lo = float(bars[i]["low"])
         pc = float(bars[i - 1]["close"])
         trs.append(max(hi - lo, abs(hi - pc), abs(lo - pc)))
-    atr_s = sum(trs[-period:]) / period
-    p_di = 100.0 * (sum(plus_dm[-period:]) / period) / max(atr_s, 1e-12)
-    m_di = 100.0 * (sum(minus_dm[-period:]) / period) / max(atr_s, 1e-12)
-    dx = 100.0 * abs(p_di - m_di) / max(p_di + m_di, 1e-12)
-    return round(dx, 2), round(p_di, 2), round(m_di, 2)
+    sm_tr = sum(trs[:period])
+    sm_p = sum(plus_dm[:period])
+    sm_m = sum(minus_dm[:period])
+    dx_vals: list[float] = []
+    p_di = 100.0 * sm_p / max(sm_tr, 1e-12)
+    m_di = 100.0 * sm_m / max(sm_tr, 1e-12)
+    dx_vals.append(100.0 * abs(p_di - m_di) / max(p_di + m_di, 1e-12))
+    for i in range(period, len(trs)):
+        sm_tr = sm_tr - (sm_tr / period) + trs[i]
+        sm_p = sm_p - (sm_p / period) + plus_dm[i]
+        sm_m = sm_m - (sm_m / period) + minus_dm[i]
+        p_di = 100.0 * sm_p / max(sm_tr, 1e-12)
+        m_di = 100.0 * sm_m / max(sm_tr, 1e-12)
+        dx_vals.append(100.0 * abs(p_di - m_di) / max(p_di + m_di, 1e-12))
+    if len(dx_vals) >= period:
+        adx = sum(dx_vals[:period]) / period
+        for dx_v in dx_vals[period:]:
+            adx = ((adx * (period - 1)) + dx_v) / period
+    else:
+        adx = sum(dx_vals) / max(1, len(dx_vals))
+    return round(adx, 2), round(p_di, 2), round(m_di, 2)
 
 
 def _realized_vol_forecast(bars: list[dict[str, float]]) -> dict[str, Any]:
@@ -257,8 +276,16 @@ class HedgeFundDebateDesk:
 
         # News & RMS thesis signals
         news = self.news_wire.query(ticker=sym, limit=6)
-        pos_news = sum(1 for n in news if float(n.get("sentiment_score", 0.0)) > 0.1)
-        neg_news = sum(1 for n in news if float(n.get("sentiment_score", 0.0)) < -0.1)
+        pos_news = sum(
+            1
+            for n in news
+            if str(n.get("sentiment", "")).upper() == "BULLISH" or float(n.get("sentiment_score", 0.0)) > 0.1
+        )
+        neg_news = sum(
+            1
+            for n in news
+            if str(n.get("sentiment", "")).upper() == "BEARISH" or float(n.get("sentiment_score", 0.0)) < -0.1
+        )
         rms_notes = self.rms.list_notes(ticker=sym, limit=3) if self.rms is not None else []
 
         # Directional bias & conviction scoring
@@ -710,9 +737,21 @@ class AiAgentLensEngine:
         self._lock = threading.RLock()
         self._init_db()
 
+    @contextmanager
+    def _connect(self) -> Any:
+        conn = connect_sqlite(self.db_path, timeout=15.0)
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
     def _init_db(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.db_path) as conn:
+        with self._lock, self._connect() as conn:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS ai_lens_decisions (
@@ -974,7 +1013,7 @@ class AiAgentLensEngine:
             "risk_pct": float(rm["risk_pct"]),
             "reason": str(packet["missing_condition"]),
         }
-        with self._lock, sqlite3.connect(self.db_path) as conn:
+        with self._lock, self._connect() as conn:
             cur = conn.execute(
                 """
                 INSERT INTO ai_lens_decisions
@@ -983,12 +1022,11 @@ class AiAgentLensEngine:
                 """,
                 tuple(row.values()),
             )
-            conn.commit()
             row["id"] = cur.lastrowid
         return row
 
     def list_decisions(self, *, limit: int = 30) -> list[dict[str, Any]]:
-        with self._lock, sqlite3.connect(self.db_path) as conn:
+        with self._lock, self._connect() as conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT * FROM ai_lens_decisions ORDER BY id DESC LIMIT ?",

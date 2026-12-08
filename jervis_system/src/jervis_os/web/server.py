@@ -388,7 +388,7 @@ class OvmeOptionPayload(BaseModel):
 
 
 class YasBondPayload(BaseModel):
-    mode: str = Field(default="KENYA_TBILL", pattern="^(KENYA_TBILL|COUPON_BOND)$")
+    mode: str = Field(default="KENYA_TBILL", pattern="^(KENYA_TBILL|COUPON_BOND|CANADA_GOC|CANADA_BOND|GOC)$")
     face_value: float = Field(default=500_000.0, gt=0.0)
     yield_pct: float = Field(default=8.75, gt=0.01, le=50.0)
     coupon_pct: float = Field(default=12.50, ge=0.0, le=40.0)
@@ -400,7 +400,7 @@ class YasBondPayload(BaseModel):
 class EmsxOrderPayload(BaseModel):
     symbol: str = Field(..., min_length=2, max_length=24)
     direction: str = Field(..., pattern="^(BUY|SELL)$")
-    requested_risk_pct: float = Field(default=0.50, gt=0.05, le=5.0)
+    requested_risk_pct: float = Field(default=0.50, ge=0.05, le=5.0)
     stop_loss: float | None = Field(default=None, gt=0.0)
     take_profit: float | None = Field(default=None, gt=0.0)
     use_garch_sizing: bool = True
@@ -591,7 +591,7 @@ def create_app(
             try:
                 if supervisor.is_stopping:
                     return
-                initial = supervisor.get_dashboard_state()
+                initial = await asyncio.to_thread(supervisor.get_dashboard_state)
                 yield f"event: state\ndata: {json.dumps(initial)}\n\n"
                 idle_ticks = 0
                 quote_ticks = 0
@@ -610,13 +610,13 @@ def create_app(
                         quote_ticks += 1
                         if quote_ticks >= 3:
                             quote_ticks = 0
-                            q_snap = supervisor.market_hub.get_live_tick_snapshot()
+                            q_snap = await asyncio.to_thread(supervisor.market_hub.get_live_tick_snapshot)
                             yield f"event: quotes_tick\ndata: {json.dumps({'quotes': q_snap})}\n\n"
-                            top_h = supervisor.news_wire.query(limit=1)
+                            top_h = await asyncio.to_thread(supervisor.news_wire.query, limit=1)
                             cur_head = str(top_h[0]["headline_id"]) if top_h else ""
                             if cur_head and cur_head != last_news_head:
                                 last_news_head = cur_head
-                                latest_news = supervisor.news_wire.query(limit=25)
+                                latest_news = await asyncio.to_thread(supervisor.news_wire.query, limit=25)
                                 yield f"event: news_tick\ndata: {json.dumps({'headlines': latest_news})}\n\n"
                         if idle_ticks >= 15:
                             idle_ticks = 0
@@ -780,9 +780,12 @@ def create_app(
 
     @app.put("/api/ops/config")
     def api_ops_config(body: OpsConfigPatchPayload) -> dict[str, Any]:
-        patch = body.model_dump(exclude_none=True)
-        updated = supervisor.update_ops_config(patch)
-        return {"ok": True, **updated, "state": supervisor.get_dashboard_state()}
+        try:
+            patch = body.model_dump(exclude_none=True)
+            updated = supervisor.update_ops_config(patch)
+            return {"ok": True, **updated, "state": supervisor.get_dashboard_state()}
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/ops/news/refresh")
     def api_ops_news_refresh() -> dict[str, Any]:
@@ -855,8 +858,11 @@ def create_app(
 
     @app.put("/api/intelligence/config")
     def api_intelligence_config(body: IntelligenceConfigPatchPayload) -> dict[str, Any]:
-        updated = supervisor.update_intelligence_config(body.model_dump(exclude_none=True))
-        return {"ok": True, **updated, "state": supervisor.get_dashboard_state()}
+        try:
+            updated = supervisor.update_intelligence_config(body.model_dump(exclude_none=True))
+            return {"ok": True, **updated, "state": supervisor.get_dashboard_state()}
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/intelligence/outcomes")
     def api_intelligence_record_outcome(body: RecordOutcomePayload) -> dict[str, Any]:
@@ -1030,8 +1036,8 @@ def create_app(
     @app.get("/api/observatory/calendar")
     def api_observatory_calendar(
         bot: str = Query(default="all"),
-        year: int | None = Query(default=None),
-        month: int | None = Query(default=None),
+        year: int | None = Query(default=None, ge=1970, le=2100),
+        month: int | None = Query(default=None, ge=1, le=12),
     ) -> dict[str, Any]:
         now = datetime.now(UTC)
         y = year or now.year
@@ -1046,10 +1052,11 @@ def create_app(
     def api_observatory_export_csv(bot: str = Query(default="all")) -> PlainTextResponse:
         trades = supervisor.store.list_closed_trades(bot_id=bot, limit=5000)
         csv_text = export_trades_csv(trades)
+        safe_bot = "".join(ch for ch in bot if ch.isalnum() or ch in ("_", "-"))[:40] or "all"
         return PlainTextResponse(
             content=csv_text,
             media_type="text/csv",
-            headers={"Content-Disposition": f'attachment; filename="jervis_trades_{bot}.csv"'},
+            headers={"Content-Disposition": f'attachment; filename="jervis_trades_{safe_bot}.csv"'},
         )
 
     @app.put("/api/journal/trade/{position_id}")
@@ -1088,8 +1095,11 @@ def create_app(
 
     @app.put("/api/autopilot/config")
     def api_autopilot_config(body: AutopilotConfigPatchPayload) -> dict[str, Any]:
-        cfg = supervisor.update_autopilot_config(body.patch)
-        return {"ok": True, "config": cfg.to_dict(), "state": supervisor.get_dashboard_state()}
+        try:
+            cfg = supervisor.update_autopilot_config(body.patch)
+            return {"ok": True, "config": cfg.to_dict(), "state": supervisor.get_dashboard_state()}
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @app.post("/api/autopilot/rollover")
     def api_autopilot_rollover() -> dict[str, Any]:
@@ -1928,11 +1938,21 @@ def create_app(
         bot_id: str = Query(default="all"),
         strategy_symbol: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        eq = max(1_000.0, float(supervisor._last_account.equity))
+        acct = supervisor._last_account
+        prim = supervisor.autopilot.get_active_primary_profile()
+        init_eq = (
+            float(acct.initial_deposit)
+            if getattr(acct, "initial_deposit", 0.0) > 0
+            else (
+                float(prim.initial_balance)
+                if prim is not None and prim.initial_balance > 0
+                else max(1_000.0, float(acct.equity))
+            )
+        )
         trades = supervisor.store.list_closed_trades(limit=500)
         res = supervisor.terminal.qflib.build_tearsheet(
             closed_trades=trades,
-            initial_equity=eq,
+            initial_equity=init_eq,
             bot_filter=bot_id,
             strategy_symbol=strategy_symbol,
         )

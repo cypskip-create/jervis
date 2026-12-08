@@ -66,10 +66,18 @@ class EmsxExecutionDesk:
         sl = float(stop_loss) if (stop_loss is not None and stop_loss > 0) else (
             entry - 1.5 * atr14 if dir_enum is Direction.BUY else entry + 1.5 * atr14
         )
+        if dir_enum is Direction.BUY and sl >= entry:
+            raise ValueError(f"Invalid BUY Stop Loss ({sl}) must be strictly below entry ({entry:.{spec.digits}f})")
+        if dir_enum is Direction.SELL and sl <= entry:
+            raise ValueError(f"Invalid SELL Stop Loss ({sl}) must be strictly above entry ({entry:.{spec.digits}f})")
         stop_dist = abs(entry - sl)
         tp = float(take_profit) if (take_profit is not None and take_profit > 0) else (
             entry + 2.5 * stop_dist if dir_enum is Direction.BUY else entry - 2.5 * stop_dist
         )
+        if dir_enum is Direction.BUY and tp <= entry:
+            raise ValueError(f"Invalid BUY Take Profit ({tp}) must be strictly above entry ({entry:.{spec.digits}f})")
+        if dir_enum is Direction.SELL and tp >= entry:
+            raise ValueError(f"Invalid SELL Take Profit ({tp}) must be strictly below entry ({entry:.{spec.digits}f})")
 
         eff_risk_pct = round(max(0.05, min(3.0, requested_risk_pct * garch_scalar)), 3)
         # Map manual ticket onto a configured bot slot for governor evaluation if "manual" isn't in bots

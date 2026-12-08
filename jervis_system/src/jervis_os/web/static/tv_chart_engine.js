@@ -327,12 +327,14 @@
         didPanMove: false,
       });
       svgEl.style.cursor = "grabbing";
+      window.addEventListener("pointerup", onPointerUp);
       try {
         svgEl.setPointerCapture(e.pointerId);
       } catch (_) {}
     };
 
     const onPointerUp = (e) => {
+      window.removeEventListener("pointerup", onPointerUp);
       if (!dragging) return;
       dragging = false;
       const st = dragStates.get(svgEl);
@@ -390,7 +392,6 @@
     svgEl.addEventListener("pointerdown", onPointerDown);
     svgEl.addEventListener("pointerup", onPointerUp);
     svgEl.addEventListener("pointercancel", onPointerUp);
-    window.addEventListener("pointerup", onPointerUp);
     svgEl.addEventListener("wheel", onWheel, { passive: false });
     svgEl.addEventListener("dblclick", onDblClick);
 
@@ -411,12 +412,14 @@
    * histogram, yearly bar, Q-Q plot, or knowledge-graph SVGs.
    */
   function attachPointTooltip(svgEl, points, opts = {}) {
-    if (!svgEl || !points?.length) return;
+    if (!svgEl) return;
     if (cleanupFns.has(svgEl)) {
       try {
         cleanupFns.get(svgEl)();
       } catch (_) {}
+      cleanupFns.delete(svgEl);
     }
+    if (!points?.length) return;
     const { width = 400, height = 200, maxDist = 42, onClick = null } = opts;
 
     let ring = svgEl.querySelector("circle.jtv-pt-ring");

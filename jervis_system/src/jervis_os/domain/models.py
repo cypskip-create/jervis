@@ -272,11 +272,8 @@ class Position:
 
     @property
     def has_stop_loss(self) -> bool:
-        if self.stop_loss <= 0:
-            return False
-        if self.direction is Direction.BUY:
-            return self.stop_loss < self.entry_price or self.stop_loss < self.current_price
-        return self.stop_loss > self.entry_price or self.stop_loss > self.current_price
+        """Any positive Stop Loss protects the position (including breakeven & profit-locked stops)."""
+        return self.stop_loss > 0.0
 
     @property
     def r_multiple(self) -> float | None:

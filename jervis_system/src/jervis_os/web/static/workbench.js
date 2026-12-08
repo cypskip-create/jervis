@@ -1569,7 +1569,7 @@
         <tbody>
           ${fleet
             .map(
-              (b) => `<tr><td class="mono">${esc(b.display_name || b.bot_id)}</td><td class="${b.enabled ? "pos" : "muted"} mono">${b.enabled ? "LIVE" : "PAUSED"}</td><td class="num mono">${fmtNum(b.risk_per_trade_pct, 2)}%</td><td class="mono muted">${esc(b.stage || "LIVE")}</td></tr>`
+              (b) => `<tr><td class="mono">${esc(b.display_name || b.bot_id)}</td><td class="${b.enabled ? "pos" : "muted"} mono">${b.enabled ? "LIVE" : "PAUSED"}</td><td class="num mono">${fmtNum(b.effective_risk_pct ?? b.base_risk_pct ?? 0, 2)}%</td><td class="mono muted">${esc(st.lab?.promotion_stages?.[b.bot_id] || "FULL_LIVE")}</td></tr>`
             )
             .join("")}
         </tbody>
@@ -1619,6 +1619,7 @@
   async function renderDebateWidget(w, body) {
     const sym = symbolForWidget(w) || "XAUUSD";
     const resp = await fetch("/api/terminal/v3/debate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol: sym }) });
+    if (!resp.ok) throw new Error(`Debate HTTP ${resp.status}`);
     const d = await resp.json();
     body.innerHTML = `
       <div class="item-head" style="margin-bottom:6px"><span class="pill ${d.verdict === "GO" ? "green" : d.verdict === "NO-GO" ? "red" : "amber"}">${esc(d.verdict)}</span> <strong class="mono">${esc(d.symbol)} ${esc(d.side)} (${d.conviction_score}/100)</strong><button type="button" class="btn-secondary wb-open-desk">Full Debate</button></div>
@@ -1646,6 +1647,7 @@
   async function renderFanWidget(w, body) {
     const sym = symbolForWidget(w) || "BTCUSDT";
     const resp = await fetch("/api/terminal/v3/fan-replay", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ symbol: sym }) });
+    if (!resp.ok) throw new Error(`Fan replay HTTP ${resp.status}`);
     const d = await resp.json();
     const rp = d.replay || {};
     body.innerHTML = `
@@ -1729,6 +1731,12 @@
   window.loadWorkbenchView = initWorkbench;
 
   window.openWorkbenchCommand = function openWorkbenchCommand(fn, ticker) {
+    if (!wbState.initialized) {
+      wbState.initialized = true;
+      loadLayout();
+      renderAddMenu();
+      bindToolbar();
+    }
     if (ticker) wbState.linkedSymbols.amber = String(ticker).toUpperCase().trim();
     const tabMap = {
       ANR: "analysts",
@@ -1777,14 +1785,19 @@
       wbState.widgetState.sectorMode = "sectors";
     }
     saveLayout();
-    if (typeof window.switchView === "function") {
-      window.switchView("workbench");
-    } else {
-      const btn = document.querySelector('.nav-btn[data-view="workbench"]');
-      btn?.click();
-    }
-    initWorkbench();
     renderGrid();
-    loadAllWidgets(true);
+    const alreadyWorkbench = document.getElementById("view-workbench") && !document.getElementById("view-workbench").classList.contains("hidden");
+    if (!alreadyWorkbench) {
+      if (typeof window.switchView === "function") {
+        window.switchView("workbench");
+      } else if (window.JervisApp?.switchView) {
+        window.JervisApp.switchView("workbench");
+      } else {
+        const btn = document.querySelector('.nav-btn[data-view="workbench"]');
+        btn?.click();
+      }
+    } else {
+      loadAllWidgets(true);
+    }
   };
 })();

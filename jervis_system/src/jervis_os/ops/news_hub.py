@@ -166,6 +166,8 @@ class NewsCalendarHub:
         self._custom_events: dict[str, NewsEvent] = {e.event_id: e for e in (custom_events or [])}
         self._last_refresh_utc: str = ""
         self._last_refresh_dt: datetime | None = None
+        self._last_attempt_dt: datetime | None = None
+        self._refresh_in_flight: bool = False
         self._last_refresh_error: str = ""
         self._load_disk_cache()
 
@@ -303,21 +305,41 @@ class NewsCalendarHub:
             return True, f"Loaded {len(parsed)} calendar events"
         except Exception as exc:
             with self._lock:
+                self._last_attempt_dt = datetime.now(UTC)
                 self._last_refresh_error = str(exc)
             return False, str(exc)
 
     def maybe_auto_refresh(self, *, now_utc: datetime | None = None) -> None:
+        """Non-blocking auto-refresh with 10-minute failure backoff so supervisor._lock never stalls."""
         if not self.config.auto_fetch_remote:
             return
         ref = now_utc or datetime.now(UTC)
         with self._lock:
+            if self._refresh_in_flight:
+                return
+            if (
+                self._last_attempt_dt is not None
+                and (ref - self._last_attempt_dt).total_seconds() < 600.0
+            ):
+                return
             stale = (
                 self._last_refresh_dt is None
                 or (ref - self._last_refresh_dt).total_seconds()
                 >= self.config.cache_ttl_minutes * 60
             )
-        if stale:
-            self.refresh_remote()
+            if not stale:
+                return
+            self._refresh_in_flight = True
+            self._last_attempt_dt = ref
+
+        def _bg_refresh() -> None:
+            try:
+                self.refresh_remote()
+            finally:
+                with self._lock:
+                    self._refresh_in_flight = False
+
+        threading.Thread(target=_bg_refresh, name="jervis-news-hub-refresh", daemon=True).start()
 
     def affected_currencies_for_symbol(
         self, canonical_symbol: str, registry: InstrumentRegistry

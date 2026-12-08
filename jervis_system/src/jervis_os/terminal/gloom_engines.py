@@ -287,11 +287,11 @@ class GloomberbAnalyticsEngine:
         # Options Chain (OMON) — 7 strikes around spot via exact BSM
         vol_est = 22.0 if is_nse else (55.0 if (q and q.market is MarketSegment.CRYPTO) else 14.0)
         rate_est = 8.75 if is_nse else 4.50
-        step = max(0.25, round(px * 0.025, 2)) if px < 50 else max(1.0, round(px * 0.02, 1))
+        step = max(10.0 ** (-digs), round(px * 0.02, digs)) if px < 50 else max(1.0, round(px * 0.02, 1))
         atm = round(px / step) * step
         chain: list[dict[str, Any]] = []
         for k_off in (-3, -2, -1, 0, 1, 2, 3):
-            strike = round(max(0.05, atm + k_off * step), digs)
+            strike = round(max(10.0 ** (-digs), atm + k_off * step), digs)
             skew_vol = vol_est + abs(k_off) * 1.4
             c_p = price_option_ovme(spot=px, strike=strike, days_to_expiry=30, vol_pct=skew_vol, rate_pct=rate_est, dividend_yield_pct=div_y, option_type="CALL")
             p_p = price_option_ovme(spot=px, strike=strike, days_to_expiry=30, vol_pct=skew_vol + 0.8, rate_pct=rate_est, dividend_yield_pct=div_y, option_type="PUT")
@@ -596,9 +596,9 @@ class GloomberbAnalyticsEngine:
             {"issue": "IFB1/2026/10Yr (Tax-Free)", "tenor": "10Y", "coupon_pct": 14.35, "tax_status": "Tax-Exempt", "bid_cover": "2.4x"},
             {"issue": "FXD1/2026/05Yr", "tenor": "5Y", "coupon_pct": 12.15, "tax_status": "10% WHT", "bid_cover": "1.8x"},
             {"issue": "FXD2/2025/15Yr", "tenor": "15Y", "coupon_pct": 13.60, "tax_status": "10% WHT", "bid_cover": "1.5x"},
-            {"issue": "91-Day T-Bill (Weekly)", "tenor": "91D", "coupon_pct": float(cbk.get("tbill_91d", 7.75)), "tax_status": "15% WHT", "bid_cover": "1.6x"},
-            {"issue": "182-Day T-Bill (Weekly)", "tenor": "182D", "coupon_pct": float(cbk.get("tbill_182d", 7.80)), "tax_status": "15% WHT", "bid_cover": "1.4x"},
-            {"issue": "364-Day T-Bill (Weekly)", "tenor": "364D", "coupon_pct": float(cbk.get("tbill_364d", 8.85)), "tax_status": "15% WHT", "bid_cover": "1.9x"},
+            {"issue": "91-Day T-Bill (Weekly)", "tenor": "91D", "coupon_pct": float(cbk.get("tbill_91d_pct", cbk.get("tbill_91d", 8.75))), "tax_status": "15% WHT", "bid_cover": "1.6x"},
+            {"issue": "182-Day T-Bill (Weekly)", "tenor": "182D", "coupon_pct": float(cbk.get("tbill_182d_pct", cbk.get("tbill_182d", 9.18))), "tax_status": "15% WHT", "bid_cover": "1.4x"},
+            {"issue": "364-Day T-Bill (Weekly)", "tenor": "364D", "coupon_pct": float(cbk.get("tbill_364d_pct", cbk.get("tbill_364d", 9.85))), "tax_status": "15% WHT", "bid_cover": "1.9x"},
         ]
         credit_spreads = [
             {"index": "US Investment Grade OAS", "code": "CDX.IG", "oas_bps": 92, "chg_1w_bps": -3, "regime": "TIGHT"},

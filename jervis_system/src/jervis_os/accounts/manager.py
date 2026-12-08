@@ -209,11 +209,7 @@ def default_account_profiles() -> dict[str, AccountProfile]:
                 consistency_rule_enabled=True,
                 max_best_day_share_pct=30.0,
             ),
-            daily_realized_history={
-                "2026-12-01": 950.0,
-                "2026-12-02": 1120.0,
-                "2026-12-03": 840.0,
-            },
+            daily_realized_history={},
             notes="Strict Prop-Firm profile (4.5% daily cap, 8% trailing DD, 30% consistency guard)",
         ),
         "crypto_binance_testnet": AccountProfile(

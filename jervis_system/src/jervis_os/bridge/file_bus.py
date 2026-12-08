@@ -12,6 +12,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +31,7 @@ def _default_mt5_common_jervis_os_dir() -> Path | None:
 
 
 def atomic_write_text(path: Path, text: str) -> None:
-    """Write text to a same-directory temp file and atomically replace target."""
+    """Write text to a same-directory temp file and atomically replace target with Windows retry."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     try:
@@ -38,7 +39,17 @@ def atomic_write_text(path: Path, text: str) -> None:
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, path)
+        last_exc: OSError | None = None
+        for attempt in range(8):
+            try:
+                os.replace(tmp_name, path)
+                last_exc = None
+                break
+            except (PermissionError, OSError) as exc:
+                last_exc = exc
+                time.sleep(0.015 * (attempt + 1))
+        if last_exc is not None:
+            raise last_exc
     except Exception:
         try:
             os.unlink(tmp_name)
@@ -182,10 +193,18 @@ class AtomicFileBus:
                 if size == offset:
                     continue
                 try:
-                    with path.open("r", encoding="utf-8") as handle:
+                    with path.open("rb") as handle:
                         handle.seek(offset)
-                        for line in handle:
-                            text = line.strip()
+                        consumed = offset
+                        while True:
+                            raw_line = handle.readline()
+                            if not raw_line:
+                                break
+                            if not raw_line.endswith(b"\n"):
+                                # Partial/torn line still being written; wait for newline on next poll
+                                break
+                            consumed += len(raw_line)
+                            text = raw_line.decode("utf-8", errors="ignore").strip()
                             if not text:
                                 continue
                             try:
@@ -193,7 +212,7 @@ class AtomicFileBus:
                                 decisions.append(parse_scanner_dict(raw))
                             except (json.JSONDecodeError, KeyError, ValueError):
                                 continue
-                        self._scanner_offsets[path] = handle.tell()
+                        self._scanner_offsets[path] = consumed
                 except OSError:
                     continue
         return decisions

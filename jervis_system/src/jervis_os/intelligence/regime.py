@@ -224,17 +224,23 @@ def compute_adx(bars: Sequence[PriceBar], period: int = 14) -> float:
     if len(tr_tail) < period:
         return 0.0
 
-    # Wilder smoothing
+    # Wilder smoothing: compute initial DX from first `period` bars, then smooth from index `period` onward
     sm_tr = sum(tr_tail[:period])
     sm_p = sum(plus_dm[:period])
     sm_m = sum(minus_dm[:period])
     dx_vals: list[float] = []
+    if sm_tr > 1e-12:
+        pdi0 = 100.0 * (sm_p / sm_tr)
+        mdi0 = 100.0 * (sm_m / sm_tr)
+        denom0 = pdi0 + mdi0
+        dx_vals.append(100.0 * abs(pdi0 - mdi0) / denom0 if denom0 > 1e-12 else 0.0)
+    else:
+        dx_vals.append(0.0)
 
     for i in range(period, len(tr_tail)):
-        if i > period:
-            sm_tr = sm_tr - (sm_tr / period) + tr_tail[i]
-            sm_p = sm_p - (sm_p / period) + plus_dm[i]
-            sm_m = sm_m - (sm_m / period) + minus_dm[i]
+        sm_tr = sm_tr - (sm_tr / period) + tr_tail[i]
+        sm_p = sm_p - (sm_p / period) + plus_dm[i]
+        sm_m = sm_m - (sm_m / period) + minus_dm[i]
         if sm_tr <= 1e-12:
             dx_vals.append(0.0)
             continue

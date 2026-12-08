@@ -61,8 +61,8 @@ class DriftConfig:
         base = cls()
         return cls(
             enabled=bool(data.get("enabled", base.enabled)),
-            window_size=int(data.get("window_size", base.window_size)),
-            min_trades_required=int(data.get("min_trades_required", base.min_trades_required)),
+            window_size=max(1, int(data.get("window_size", base.window_size))),
+            min_trades_required=max(1, int(data.get("min_trades_required", base.min_trades_required))),
             baseline_expectancy_r=float(
                 data.get("baseline_expectancy_r", base.baseline_expectancy_r)
             ),
