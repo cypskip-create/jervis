@@ -17,9 +17,9 @@
 //|            4.00R Trend Target (72h Max Hold) + Tier-1 News Guard |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "3.23"
+#property version   "3.24"
 #property strict
-#property description "Institutional H1 Donchian(20) Swing EA v3.22 for 6 Trend Leaders (EURUSD, GBPUSD, USDJPY, AUDJPY, USDCHF, XAUUSD). Price-Drift Freshness Guard (30m window + <=0.25R max chase, never skips valid H1 bars blindly!), Clean BE + 2-Step Ratchet & Tier-1 News Guard."
+#property description "Institutional H1 Donchian(20) Swing EA v3.24 for 6 Trend Leaders (EURUSD, GBPUSD, USDJPY, AUDJPY, USDCHF, XAUUSD). Price-Drift Guard, Calendar/BrokerNow Clock Isolation, Full SL/TP Loss Tracking, OnTick BE/Ratchet & ECN Safety."
 
 #include <Trade\Trade.mqh>
 
@@ -173,11 +173,16 @@ int              g_ctrl_config_version     = 0;
 string           g_ctrl_global_mode        = "RUNNING";
 bool             g_ctrl_emergency_flatten  = false;
 double           g_ctrl_effective_risk_pct = -1.0;
+bool             g_ctrl_shadow_mode        = false;
+bool             g_ctrl_h1_donchian_on     = true;
+int              g_ctrl_max_open           = -1;
+int              g_ctrl_max_daily          = -1;
 string           g_ctrl_blocked_ccy        = "";
 string           g_ctrl_news_blackout      = "";
 string           g_ctrl_news_exit          = "";
 ulong            g_last_ctrl_ms            = 0;
 ulong            g_last_hb_ms              = 0;
+ulong            g_last_tick_mgmt_ms       = 0;
 
 string JsonEscape(const string src)
   {
@@ -211,13 +216,36 @@ datetime BrokerNow()
    return TimeTradeServer();
   }
 
+// Native MT5 CalendarValueHistory() always operates in TimeTradeServer() clock
+datetime CalendarNow()
+  {
+   datetime ts = TimeTradeServer();
+   if(ts > 0) return ts;
+   return BrokerNow();
+  }
+
+datetime HistoryUpperBound()
+  {
+   if(MQLInfoInteger(MQL_TESTER)) return BrokerNow() + 60;
+   datetime a = BrokerNow();
+   datetime b = TimeTradeServer();
+   return (a > b ? a : b) + 3600;
+  }
+
+bool IsValidInd(const double v)
+  {
+   return (MathIsValidNumber(v) && v > 0.0 && v < EMPTY_VALUE * 0.5);
+  }
+
 bool CsvListMatchesSymbol(const string csv_ccy, const string canon)
   {
    if(csv_ccy == "") return false;
+   string tok_c = canon;
+   StringToUpper(tok_c);
    string c1 = "", c2 = "";
-   if(StringFind(canon, "XAU") >= 0) { c1 = "XAU"; c2 = "USD"; }
-   else if(StringLen(canon) >= 6) { c1 = StringSubstr(canon, 0, 3); c2 = StringSubstr(canon, 3, 3); }
-   else c1 = canon;
+   if(StringFind(tok_c, "XAU") >= 0 || StringFind(tok_c, "GOLD") >= 0) { c1 = "XAU"; c2 = "USD"; }
+   else if(StringLen(tok_c) >= 6) { c1 = StringSubstr(tok_c, 0, 3); c2 = StringSubstr(tok_c, 3, 3); }
+   else c1 = tok_c;
    string parts[];
    int cnt = StringSplit(csv_ccy, ',', parts);
    for(int i = 0; i < cnt; i++)
@@ -376,28 +404,53 @@ void RefreshDashboardControl()
       return;
    g_last_ctrl_ms = now_ms;
 
-   // Prefer canonical v3 control packet; fall back to legacy jervis_control.cfg
-   int fh = FileOpen("jervis_os\\jervis_os_control.cfg",
-                     FILE_READ | FILE_TXT | FILE_COMMON | FILE_ANSI | FILE_SHARE_READ | FILE_SHARE_WRITE);
-   bool is_v3 = (fh != INVALID_HANDLE);
-   if(!is_v3)
+   // Prefer canonical v3 control packet; keep last-good state on transient Windows sharing lock
+   bool v3_exists = FileIsExist("jervis_os\\jervis_os_control.cfg", FILE_COMMON);
+   int fh = INVALID_HANDLE;
+   bool is_v3 = false;
+   if(v3_exists)
+     {
+      fh = FileOpen("jervis_os\\jervis_os_control.cfg",
+                    FILE_READ | FILE_TXT | FILE_COMMON | FILE_ANSI | FILE_SHARE_READ | FILE_SHARE_WRITE);
+      if(fh == INVALID_HANDLE)
+         return;
+      is_v3 = true;
+     }
+   else
+     {
       fh = FileOpen("jervis_control.cfg",
                     FILE_READ | FILE_TXT | FILE_COMMON | FILE_ANSI | FILE_SHARE_READ | FILE_SHARE_WRITE);
+     }
    if(fh == INVALID_HANDLE)
      {
-      g_ctrl_file_active = false;
+      g_ctrl_file_active        = false;
+      g_ctrl_emergency_flatten  = false;
+      g_ctrl_shadow_mode        = false;
+      g_ctrl_h1_donchian_on     = true;
+      g_ctrl_blocked_ccy        = "";
+      g_ctrl_news_blackout      = "";
+      g_ctrl_news_exit          = "";
+      g_ctrl_effective_risk_pct = -1.0;
+      g_ctrl_max_open           = -1;
+      g_ctrl_max_daily          = -1;
+      g_ctrl_global_mode        = "RUNNING";
+      g_ctrl_master_on          = true;
       return;
      }
-   g_ctrl_file_active = true;
-   bool allow_new = true;
-   bool bot_on    = g_ctrl_master_on;
-   if(is_v3)
-     {
-      g_ctrl_emergency_flatten = false;
-      g_ctrl_blocked_ccy = "";
-      g_ctrl_news_blackout = "";
-      g_ctrl_news_exit = "";
-     }
+   g_ctrl_file_active        = true;
+   bool allow_new            = true;
+   bool bot_on               = true;
+   g_ctrl_emergency_flatten  = false;
+   g_ctrl_shadow_mode        = false;
+   g_ctrl_h1_donchian_on     = true;
+   g_ctrl_blocked_ccy        = "";
+   g_ctrl_news_blackout      = "";
+   g_ctrl_news_exit          = "";
+   g_ctrl_effective_risk_pct = -1.0;
+   g_ctrl_max_open           = -1;
+   g_ctrl_max_daily          = -1;
+   if(!is_v3)
+      g_ctrl_global_mode = "RUNNING";
    while(!FileIsEnding(fh))
      {
       string line = FileReadString(fh);
@@ -428,8 +481,16 @@ void RefreshDashboardControl()
          g_ctrl_news_exit = val;
       else if(key == "BOT.forex_core.ENABLED")
          bot_on = is_on;
+      else if(key == "BOT.forex_core.SHADOW_MODE")
+         g_ctrl_shadow_mode = is_on;
       else if(key == "BOT.forex_core.EFFECTIVE_RISK_PCT")
          g_ctrl_effective_risk_pct = StringToDouble(val);
+      else if(key == "BOT.forex_core.MAX_OPEN")
+         g_ctrl_max_open = (int)StringToInteger(val);
+      else if(key == "BOT.forex_core.MAX_DAILY")
+         g_ctrl_max_daily = (int)StringToInteger(val);
+      else if(key == "BOT.forex_core.ENG.h1_donchian" || key == "forex_engine_h1_donchian")
+         g_ctrl_h1_donchian_on = is_on;
       else if(StringFind(key, "BOT.forex_core.SYM.") == 0)
         {
          string canon = CleanAlphaNum(StringSubstr(key, 19));
@@ -481,13 +542,15 @@ void WriteHeartbeatToBridge(const bool force = false, const string override_stat
       if(!InpAutoTrade) st_str = "SCAN_ONLY";
       else st_str = g_ctrl_master_on ? "ACTIVE" : "PAUSED";
      }
-   double eff_risk = (g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0) ? g_ctrl_effective_risk_pct : InpRiskPercent;
+   double eff_risk = (g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0)
+                     ? MathMin(g_ctrl_effective_risk_pct, InpRiskPercent * 1.5)
+                     : InpRiskPercent;
    string msg = (override_note != "")
                 ? override_note
                 : StringFormat("H1 Donchian | Pairs:%d | Open:%d", ArraySize(g_markets), open_cnt);
 
    string json = StringFormat(
-      "{\"bot_id\":\"forex_core\",\"version\":\"3.23\",\"asset_class\":\"forex\","
+      "{\"bot_id\":\"forex_core\",\"version\":\"3.24\",\"asset_class\":\"forex\","
       "\"status\":\"%s\",\"mode\":\"%s\",\"broker_connected\":%s,\"algo_trading_enabled\":%s,"
       "\"open_positions\":%d,\"ack_config_version\":%d,\"effective_risk_pct\":%.4f,"
       "\"last_message\":\"%s\",\"timestamp\":\"%s\"}",
@@ -549,17 +612,23 @@ void RefreshEconomicCalendar()
       return;
      }
 
-   datetime now_srv = BrokerNow();
-   if(g_last_news_refresh > 0 && (now_srv - g_last_news_refresh) < 60)
+   datetime now_cal = CalendarNow();
+   if(g_last_news_refresh > 0 && (now_cal - g_last_news_refresh) < 60)
       return;
-   g_last_news_refresh = now_srv;
 
-   ArrayResize(g_news, 0);
    MqlCalendarValue values[];
-   int count = CalendarValueHistory(values, now_srv - 86400, now_srv + 86400);
-   if(count <= 0)
+   int count = CalendarValueHistory(values, now_cal - 86400, now_cal + 86400);
+   if(count < 0)
      {
-      g_news_banner = "Calendar empty/unavailable";
+      g_last_news_refresh = now_cal - 50;
+      if(ArraySize(g_news) == 0) g_news_banner = "Calendar syncing...";
+      return;
+     }
+   g_last_news_refresh = now_cal;
+   ArrayResize(g_news, 0);
+   if(count == 0)
+     {
+      g_news_banner = "Active (0 high-impact +/-24h)";
       return;
      }
 
@@ -612,13 +681,13 @@ int CheckNewsStatus(const string canonical, string &reason)
    GetSymbolCurrencies(canonical, c1, c2);
    if(c1 == "" && c2 == "") return 0;
 
-   datetime now_srv = BrokerNow();
+   datetime now_cal = CalendarNow();
    int worst = 0;
    for(int i = 0; i < ArraySize(g_news); i++)
      {
       if(g_news[i].currency != c1 && g_news[i].currency != c2)
          continue;
-      double mins_until = (double)(g_news[i].event_time - now_srv) / 60.0;
+      double mins_until = (double)(g_news[i].event_time - now_cal) / 60.0;
       if(InpNewsExitBeforeMin > 0 && IsTier1ShockEvent(g_news[i].title) &&
          mins_until >= -InpNewsBlockAfterMin && mins_until <= InpNewsExitBeforeMin)
         {
@@ -815,9 +884,13 @@ int OnInit()
    if(!g_multi_chart_warn)
       WriteHeartbeatToBridge(true);
    RefreshEconomicCalendar();
-   EventSetTimer(InpScanSeconds);
+   if(!EventSetTimer(InpScanSeconds))
+     {
+      Print("Jervis Forex & Gold EA v3.24: EventSetTimer failed.");
+      return INIT_FAILED;
+     }
 
-   PrintFormat("Jervis Institutional FX & Gold EA v3.02 initialized | Account %I64d | %d markets | Confidence>=%d/5 | CorrGuard=%s",
+   PrintFormat("Jervis Institutional FX & Gold EA v3.24 initialized | Account %I64d | %d markets | Confidence>=%d/5 | CorrGuard=%s",
                login_id, ArraySize(g_markets), InpMinConfidenceScore,
                (InpBlockEurGbpDuplicate || InpMaxSameUsdDir > 0) ? "ON" : "OFF");
    return INIT_SUCCEEDED;
@@ -852,6 +925,28 @@ void OnDeinit(const int reason)
 //+------------------------------------------------------------------+
 //| Timer loop: manage open positions first, then scan H1 breakouts  |
 //+------------------------------------------------------------------+
+// Lightweight OnTick for sub-second BE/Ratchet management when positions are open (no 5s blind spot!)
+void OnTick()
+  {
+   if(g_multi_chart_warn) return;
+   ulong now_ms = GetTickCount64();
+   if(!MQLInfoInteger(MQL_TESTER) && g_last_tick_mgmt_ms > 0 && (now_ms - g_last_tick_mgmt_ms) < 500)
+      return;
+   bool has_open = false;
+   for(int p = PositionsTotal() - 1; p >= 0; p--)
+     {
+      ulong tk = PositionGetTicket(p);
+      if(tk > 0 && (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagic) { has_open = true; break; }
+     }
+   if(has_open)
+     {
+      g_last_tick_mgmt_ms = now_ms;
+      string auth_reason = "";
+      if(AccountAndTerminalAllowed(auth_reason))
+         ManageOpenPositions();
+     }
+  }
+
 void OnTimer()
   {
    UpdateMultiChartStatus();
@@ -882,16 +977,22 @@ void OnTimer()
 
    EntryCandidate candidates[];
    ArrayResize(candidates, 0);
-   if(g_ctrl_master_on)
+   if(g_ctrl_master_on && g_ctrl_h1_donchian_on)
      {
       for(int i = 0; i < ArraySize(g_markets); i++)
         {
-         if(g_markets[i].status == "PAUSED via Web Dashboard")
-            g_markets[i].status = "active — waiting next H1 close";
+         if(g_markets[i].status == "PAUSED via Web Dashboard" ||
+            g_markets[i].status == "H1 Donchian engine OFF via Dashboard")
+            g_markets[i].status = "active — scanning H1";
          if(!g_markets[i].ctrl_enabled)
            {
             g_markets[i].status = "blocked via Web Dashboard";
             continue;
+           }
+         if(g_markets[i].status == "blocked via Web Dashboard")
+           {
+            g_markets[i].last_h1_bar = 0;
+            g_markets[i].status = "active — scanning H1";
            }
          EntryCandidate cand;
          if(EvaluateMarketCandidate(i, cand))
@@ -907,7 +1008,7 @@ void OnTimer()
    else
      {
       for(int i = 0; i < ArraySize(g_markets); i++)
-         g_markets[i].status = "PAUSED via Web Dashboard";
+         g_markets[i].status = !g_ctrl_master_on ? "PAUSED via Web Dashboard" : "H1 Donchian engine OFF via Dashboard";
      }
 
    RenderDashboard();
@@ -1114,8 +1215,10 @@ bool SendMarketOrderWithFallback(const string sym, const bool is_buy, const doub
          continue;
         }
 
-      // 2-step fallback for ECN Market Execution accounts that disallow SL/TP on open order
-      if(code == TRADE_RETCODE_INVALID_STOPS && exe_mode == SYMBOL_TRADE_EXECUTION_MARKET && norm_sl > 0.0)
+      // 2-step fallback for ECN Market/Exchange Execution accounts that disallow SL/TP on open order
+      if(code == TRADE_RETCODE_INVALID_STOPS &&
+         (exe_mode == SYMBOL_TRADE_EXECUTION_MARKET || exe_mode == SYMBOL_TRADE_EXECUTION_EXCHANGE) &&
+         norm_sl > 0.0)
         {
          bool ok2 = is_buy ? g_trade.Buy(volume, sym, 0.0, 0.0, 0.0, comment)
                            : g_trade.Sell(volume, sym, 0.0, 0.0, 0.0, comment);
@@ -1126,10 +1229,18 @@ bool SendMarketOrderWithFallback(const string sym, const bool is_buy, const doub
             double fill_px = (out_ticket > 0 && PositionSelectByTicket(out_ticket))
                              ? PositionGetDouble(POSITION_PRICE_OPEN) : (g_trade.ResultPrice() > 0.0 ? g_trade.ResultPrice() : px);
             bool attached = false;
-            for(int m = 0; m < 3 && !attached; m++)
+            for(int m = 0; m < 4 && !attached; m++)
               {
+               if(out_ticket == 0)
+                 {
+                  Sleep(150);
+                  out_ticket = ResolvePositionTicketFromTrade(sym);
+                 }
+               if(out_ticket > 0 && PositionSelectByTicket(out_ticket) && fill_px <= 0.0)
+                  fill_px = PositionGetDouble(POSITION_PRICE_OPEN);
                MqlTick mtk;
-               SymbolInfoTick(sym, mtk);
+               if(!SymbolInfoTick(sym, mtk) || mtk.bid <= 0.0 || mtk.ask <= 0.0)
+                 { Sleep(150); continue; }
                double m_opp = is_buy ? mtk.bid : mtk.ask;
                double m_sl = NormalizePriceToTick(sym, is_buy ? MathMin(fill_px - eff_sl_dist, m_opp - min_clear)
                                                               : MathMax(fill_px + eff_sl_dist, m_opp + min_clear));
@@ -1137,7 +1248,7 @@ bool SendMarketOrderWithFallback(const string sym, const bool is_buy, const doub
                              ? NormalizePriceToTick(sym, is_buy ? MathMax(fill_px + tp_dist, m_opp + min_clear)
                                                                 : MathMin(fill_px - tp_dist, m_opp - min_clear))
                              : 0.0;
-               if(out_ticket > 0 && g_trade.PositionModify(out_ticket, m_sl, m_tp))
+               if(out_ticket > 0 && m_sl > 0.0 && g_trade.PositionModify(out_ticket, m_sl, m_tp))
                  {
                   attached = true;
                   out_entry = fill_px;
@@ -1146,11 +1257,24 @@ bool SendMarketOrderWithFallback(const string sym, const bool is_buy, const doub
                  }
                else Sleep(150);
               }
-            if(!attached && out_ticket > 0)
+            if(!attached)
               {
-               PrintFormat("Jervis v3.04 CRITICAL: 2-step SL attach failed on #%I64u (%u %s); emergency-closing!",
+               if(out_ticket == 0)
+                  out_ticket = ResolvePositionTicketFromTrade(sym);
+               PrintFormat("Jervis v3.24 CRITICAL: 2-step SL attach failed on #%I64u (%u %s); emergency-closing!",
                            out_ticket, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
-               ClosePositionWithFallback(out_ticket, sym, 0.0);
+               if(out_ticket > 0)
+                  ClosePositionWithFallback(out_ticket, sym, 0.0);
+               else
+                 {
+                  for(int pp = PositionsTotal() - 1; pp >= 0; pp--)
+                    {
+                     ulong ptk = PositionGetTicket(pp);
+                     if(ptk > 0 && (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagic &&
+                        PositionGetString(POSITION_SYMBOL) == sym && PositionGetDouble(POSITION_SL) <= 0.0)
+                        ClosePositionWithFallback(ptk, sym, 0.0);
+                    }
+                 }
                out_ticket = 0;
                return false;
               }
@@ -1180,8 +1304,15 @@ bool ClosePositionWithFallback(const ulong ticket, const string sym, const doubl
       bool ok = (volume > 0.0) ? g_trade.PositionClosePartial(ticket, volume, InpMaxSlippagePoints)
                                : g_trade.PositionClose(ticket, InpMaxSlippagePoints);
       uint code = g_trade.ResultRetcode();
-      if(ok && (code == TRADE_RETCODE_DONE || code == TRADE_RETCODE_DONE_PARTIAL))
+      if(ok && code == TRADE_RETCODE_DONE)
          return true;
+      if(ok && code == TRADE_RETCODE_DONE_PARTIAL)
+        {
+         if(volume > 0.0 || !PositionSelectByTicket(ticket))
+            return true;
+         Sleep(150);
+         continue;
+        }
       if(code == TRADE_RETCODE_INVALID_FILL && fill_idx < 3)
         {
          g_trade.SetTypeFilling(fills[fill_idx++]);
@@ -1223,7 +1354,7 @@ void ManageOpenPositions()
 
       string sym     = PositionGetString(POSITION_SYMBOL);
       int idx        = FindMarketIndexByBroker(sym);
-      string canon   = (idx >= 0) ? g_markets[idx].canonical : sym;
+      string canon   = (idx >= 0) ? g_markets[idx].canonical : CleanAlphaNum(sym);
       bool is_buy    = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY);
       double volume  = PositionGetDouble(POSITION_VOLUME);
       double entry   = PositionGetDouble(POSITION_PRICE_OPEN);
@@ -1244,17 +1375,24 @@ void ManageOpenPositions()
       string pt_key = StringFormat("JERVIS_PT_%I64u", ticket);
       string pk_key = StringFormat("JERVIS_PK_%I64u", ticket);
       double init_r = GlobalVariableCheck(r_key) ? GlobalVariableGet(r_key) : 0.0;
-      if(init_r <= 0.0 && cur_sl > 0.0)
+      // Only recover init_r from cur_sl if SL is strictly on the LOSS side of entry (prevents 10x R-inflation after BE!)
+      bool sl_on_loss_side = is_buy ? (cur_sl > 0.0 && cur_sl < entry) : (cur_sl > entry);
+      if(init_r <= 0.0 && sl_on_loss_side)
         {
          init_r = MathAbs(entry - cur_sl);
          GlobalVariableSet(r_key, init_r);
+        }
+      else if(init_r <= 0.0 && cur_tp > 0.0 && InpTargetRR > 0.0)
+        {
+         init_r = MathAbs(cur_tp - entry) / InpTargetRR;
+         if(init_r > 0.0) GlobalVariableSet(r_key, init_r);
         }
 
       double h1_atr_val = 0.0;
       if(idx >= 0 && g_markets[idx].ready)
         {
          double atr_buf[1];
-         if(CopyBuffer(g_markets[idx].h1_atr, 0, 1, 1, atr_buf) == 1)
+         if(CopyBuffer(g_markets[idx].h1_atr, 0, 1, 1, atr_buf) == 1 && IsValidInd(atr_buf[0]))
             h1_atr_val = atr_buf[0];
         }
       if(init_r <= 0.0 && h1_atr_val > 0.0)
@@ -1288,8 +1426,10 @@ void ManageOpenPositions()
          continue;
         }
 
-      // 2. Unscheduled Flash-Volatility Shock Guard
-      if(InpEnableShockExit && idx >= 0 && h1_atr_val > 0.0)
+      // 2. Unscheduled Flash-Volatility Shock Guard (ignores routine 20:55-22:15 UTC rollover spread widening!)
+      int utc_min = gmt.hour * 60 + gmt.min;
+      bool in_rollover = (utc_min >= 20 * 60 + 55 && utc_min <= 22 * 60 + 15);
+      if(InpEnableShockExit && !MQLInfoInteger(MQL_TESTER) && idx >= 0 && h1_atr_val > 0.0)
         {
          MqlRates live_bar[1];
          if(CopyRates(sym, PERIOD_H1, 0, 1, live_bar) == 1)
@@ -1298,15 +1438,17 @@ void ManageOpenPositions()
             double spread    = tick.ask - tick.bid;
             double max_spr   = MaxAllowedSpreadPrice(g_markets[idx]);
             bool shock_bar   = (bar_range >= 3.2 * h1_atr_val);
-            bool shock_spr   = (max_spr > 0.0 && spread >= 4.0 * max_spr);
+            bool shock_spr   = (!in_rollover && max_spr > 0.0 && spread >= 4.0 * max_spr && bar_range >= 1.2 * h1_atr_val);
             bool adverse     = is_buy ? (live_bar[0].close < live_bar[0].open)
                                       : (live_bar[0].close > live_bar[0].open);
             if((shock_bar || shock_spr) && adverse)
               {
-               g_markets[idx].shock_cooldown_until = BrokerNow() + 1800;
-               PrintFormat("Jervis v3 FLASH-SHOCK EXIT %s #%I64u", sym, ticket);
                if(InpAutoTrade && ClosePositionWithFallback(ticket, sym, 0.0))
+                 {
+                  g_markets[idx].shock_cooldown_until = BrokerNow() + 1800;
+                  PrintFormat("Jervis v3.24 FLASH-SHOCK EXIT %s #%I64u", sym, ticket);
                   CleanupPositionVars(r_key, pt_key, pk_key);
+                 }
                continue;
               }
            }
@@ -1315,9 +1457,11 @@ void ManageOpenPositions()
       // 3. Optional Friday Pre-Weekend Flatten
       if(friday_flatten_now)
         {
-         PrintFormat("Jervis v3 FRIDAY FLATTEN %s #%I64u", sym, ticket);
          if(InpAutoTrade && ClosePositionWithFallback(ticket, sym, 0.0))
+           {
+            PrintFormat("Jervis v3.24 FRIDAY FLATTEN %s #%I64u", sym, ticket);
             CleanupPositionVars(r_key, pt_key, pk_key);
+           }
          continue;
         }
 
@@ -1339,9 +1483,11 @@ void ManageOpenPositions()
       // 4. Max Hold Time Stop (72 trading H1 bars default -> frees capital from dead ranges)
       if(InpMaxHoldHours > 0 && h1_bars_held >= InpMaxHoldHours)
         {
-         PrintFormat("Jervis v3 MAX-HOLD EXIT %s #%I64u (bars=%dh, R=%.2f)", sym, ticket, h1_bars_held, r_mult);
          if(InpAutoTrade && ClosePositionWithFallback(ticket, sym, 0.0))
+           {
+            PrintFormat("Jervis v3.24 MAX-HOLD EXIT %s #%I64u (bars=%dh, R=%.2f)", sym, ticket, h1_bars_held, r_mult);
             CleanupPositionVars(r_key, pt_key, pk_key);
+           }
          continue;
         }
 
@@ -1354,16 +1500,18 @@ void ManageOpenPositions()
          double e20_buf[1];
          MqlRates closed_h1[1];
          if(CopyBuffer(g_markets[idx].h1_ema20, 0, 1, 1, e20_buf) == 1 &&
-            CopyRates(sym, PERIOD_H1, 1, 1, closed_h1) == 1 && e20_buf[0] > 0.0)
+            CopyRates(sym, PERIOD_H1, 1, 1, closed_h1) == 1 && IsValidInd(e20_buf[0]))
            {
             bool ema_broken = is_buy ? (closed_h1[0].close < e20_buf[0])
                                      : (closed_h1[0].close > e20_buf[0]);
             if(ema_broken)
               {
-               PrintFormat("Jervis v3 FAILED-BREAKOUT CUT %s #%I64u (bars=%dh, peak=%.2fR, now=%.2fR)",
-                           sym, ticket, h1_bars_held, peak_r, r_mult);
                if(InpAutoTrade && ClosePositionWithFallback(ticket, sym, 0.0))
+                 {
+                  PrintFormat("Jervis v3.24 FAILED-BREAKOUT CUT %s #%I64u (bars=%dh, peak=%.2fR, now=%.2fR)",
+                              sym, ticket, h1_bars_held, peak_r, r_mult);
                   CleanupPositionVars(r_key, pt_key, pk_key);
+                 }
                continue;
               }
            }
@@ -1379,33 +1527,19 @@ void ManageOpenPositions()
       double min_stop_dist = MathMax(stops_lvl, freeze_lvl) * point + MathMax(point * 2.0, tick_size);
       int pt_stage = GlobalVariableCheck(pt_key) ? (int)MathRound(GlobalVariableGet(pt_key)) : 0;
 
-      // 6A. Clean Risk-Free Breakeven (+1.00R -> +0.10R, NO partial close -> full 4.0R upside!)
+      // 6-8. Compute single highest triggered SL across Clean BE / Synth-BE / Stage-2 / Stage-3 (1 PositionModify!)
+      double desired_sl = cur_sl;
+      string sl_stage_lbl = "";
+
+      // 6A. Clean Risk-Free Breakeven (+1.00R -> +0.10R)
       if(InpEnableBreakeven && !InpEnableSynthBE && init_r > 0.0 && (r_mult >= InpBeTriggerR || peak_r >= InpBeTriggerR))
         {
-         double be_sl = NormalizePriceToTick(
-            sym, is_buy ? (entry + init_r * InpBeLockR) : (entry - init_r * InpBeLockR)
-         );
-         bool sl_better = is_buy ? (cur_sl <= 0.0 || be_sl > cur_sl + sl_eps)
-                                 : (cur_sl <= 0.0 || be_sl < cur_sl - sl_eps);
-         bool sl_valid  = is_buy ? (be_sl < tick.bid - min_stop_dist)
-                                 : (be_sl > tick.ask + min_stop_dist);
-         if(sl_better && sl_valid && InpAutoTrade)
-           {
-            if(g_trade.PositionModify(ticket, be_sl, cur_tp))
-              {
-               cur_sl = be_sl;
-               PrintFormat("Jervis v3.21 RISK-FREE BE %s #%I64u SL -> %.*f (+%.2fR lock, peak=%.2fR)",
-                           sym, ticket, digits, be_sl, InpBeLockR, peak_r);
-              }
-            else
-              {
-               PrintFormat("Jervis v3.21 BE SL MODIFY FAILED %s #%I64u -> %.*f ret=%u (%s)",
-                           sym, ticket, digits, be_sl, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
-              }
-           }
+         double cand_sl = NormalizePriceToTick(sym, is_buy ? (entry + init_r * InpBeLockR) : (entry - init_r * InpBeLockR));
+         if(cand_sl > 0.0 && (is_buy ? (desired_sl <= 0.0 || cand_sl > desired_sl) : (desired_sl <= 0.0 || cand_sl < desired_sl)))
+           { desired_sl = cand_sl; sl_stage_lbl = StringFormat("RISK-FREE BE (+%.2fR)", InpBeLockR); }
         }
 
-      // 6B. Optional Legacy Stage 1 (+1.15R): Synthetic Risk-Free Breakeven (disabled by default in v3.20)
+      // 6B. Optional Legacy Stage 1 (+1.15R): Synthetic Risk-Free Breakeven
       if(InpEnableSynthBE && init_r > 0.0 && (r_mult >= InpSynthBETriggerR || pt_stage >= 1))
         {
          if(pt_stage < 1 && InpSynthBEPartialPct > 0.0 && InpAutoTrade)
@@ -1417,84 +1551,59 @@ void ManageOpenPositions()
                  {
                   pt_stage = 1;
                   GlobalVariableSet(pt_key, 1.0);
-                  PrintFormat("Jervis v3.04 STAGE-1 SYNTH-BE PARTIAL (%.0f%%) %s #%I64u closed %.2f lots at +%.2fR",
+                  PrintFormat("Jervis v3.24 STAGE-1 SYNTH-BE PARTIAL (%.0f%%) %s #%I64u closed %.2f lots at +%.2fR",
                               InpSynthBEPartialPct, sym, ticket, cvol, r_mult);
                  }
               }
             else
               {
-               // Volume too small to split -> still mark stage 1 so SL cushion applies cleanly
                pt_stage = 1;
                GlobalVariableSet(pt_key, 1.0);
               }
            }
-
-         double synth_sl = NormalizePriceToTick(
-            sym, is_buy ? (entry + init_r * InpSynthBESlR) : (entry - init_r * InpSynthBESlR)
-         );
-         bool sl_better = is_buy ? (cur_sl <= 0.0 || synth_sl > cur_sl + sl_eps)
-                                 : (cur_sl <= 0.0 || synth_sl < cur_sl - sl_eps);
-         bool sl_valid  = is_buy ? (synth_sl < tick.bid - min_stop_dist)
-                                 : (synth_sl > tick.ask + min_stop_dist);
-         if(sl_better && sl_valid && InpAutoTrade)
+         if(pt_stage >= 1 || InpSynthBEPartialPct <= 0.0)
            {
-            if(g_trade.PositionModify(ticket, synth_sl, cur_tp))
-              {
-               cur_sl = synth_sl;
-               PrintFormat("Jervis v3.04 STAGE-1 SYNTH-BE SL (%.2fR) %s #%I64u -> %.*f (at +%.2fR)",
-                           InpSynthBESlR, sym, ticket, digits, synth_sl, r_mult);
-              }
-            else
-               PrintFormat("Jervis v3.04 STAGE-1 SL MODIFY FAILED %s #%I64u -> %.*f ret=%u (%s)",
-                           sym, ticket, digits, synth_sl, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
+            double cand_sl = NormalizePriceToTick(sym, is_buy ? (entry + init_r * InpSynthBESlR) : (entry - init_r * InpSynthBESlR));
+            if(cand_sl > 0.0 && (is_buy ? (desired_sl <= 0.0 || cand_sl > desired_sl) : (desired_sl <= 0.0 || cand_sl < desired_sl)))
+              { desired_sl = cand_sl; sl_stage_lbl = StringFormat("STAGE-1 SYNTH-BE (%.2fR)", InpSynthBESlR); }
            }
         }
 
-      // 7. STAGE 2 (+2.25R): Ratchet SL into Clear Positive Profit (+1.00R, protecting big swings from BE round-trips!)
+      // 7. STAGE 2 (+2.25R -> +1.00R Ratchet)
       if(InpEnableProfitLock && init_r > 0.0 && (r_mult >= InpProfitLockTriggerR || peak_r >= InpProfitLockTriggerR))
         {
-         double lock_sl = NormalizePriceToTick(
-            sym, is_buy ? (entry + init_r * InpProfitLockSlR) : (entry - init_r * InpProfitLockSlR)
-         );
-         bool l_better = is_buy ? (cur_sl <= 0.0 || lock_sl > cur_sl + sl_eps)
-                                : (cur_sl <= 0.0 || lock_sl < cur_sl - sl_eps);
-         bool l_valid  = is_buy ? (lock_sl < tick.bid - min_stop_dist)
-                                : (lock_sl > tick.ask + min_stop_dist);
-         if(l_better && l_valid && InpAutoTrade)
-           {
-            if(g_trade.PositionModify(ticket, lock_sl, cur_tp))
-              {
-               cur_sl = lock_sl;
-               PrintFormat("Jervis v3.21 STAGE-2 RATCHET (+%.2fR SL) %s #%I64u -> %.*f (peak=%.2fR)",
-                           InpProfitLockSlR, sym, ticket, digits, lock_sl, peak_r);
-              }
-            else
-               PrintFormat("Jervis v3.21 STAGE-2 SL MODIFY FAILED %s #%I64u -> %.*f ret=%u (%s)",
-                           sym, ticket, digits, lock_sl, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
-           }
+         double cand_sl = NormalizePriceToTick(sym, is_buy ? (entry + init_r * InpProfitLockSlR) : (entry - init_r * InpProfitLockSlR));
+         if(cand_sl > 0.0 && (is_buy ? (desired_sl <= 0.0 || cand_sl > desired_sl) : (desired_sl <= 0.0 || cand_sl < desired_sl)))
+           { desired_sl = cand_sl; sl_stage_lbl = StringFormat("STAGE-2 RATCHET (+%.2fR)", InpProfitLockSlR); }
         }
 
-      // 8. STAGE 3 (+3.25R): High-R Runner Ratchet (+2.00R SL, banking >= +2.0R if 4.0R TP misses by a hair!)
+      // 8. STAGE 3 (+3.25R -> +2.00R Ratchet)
       if(InpEnableProfitLock2 && init_r > 0.0 && (r_mult >= InpProfitLock2TriggerR || peak_r >= InpProfitLock2TriggerR))
         {
-         double lock2_sl = NormalizePriceToTick(
-            sym, is_buy ? (entry + init_r * InpProfitLock2SlR) : (entry - init_r * InpProfitLock2SlR)
-         );
-         bool l2_better = is_buy ? (cur_sl <= 0.0 || lock2_sl > cur_sl + sl_eps)
-                                 : (cur_sl <= 0.0 || lock2_sl < cur_sl - sl_eps);
-         bool l2_valid  = is_buy ? (lock2_sl < tick.bid - min_stop_dist)
-                                 : (lock2_sl > tick.ask + min_stop_dist);
-         if(l2_better && l2_valid && InpAutoTrade)
+         double cand_sl = NormalizePriceToTick(sym, is_buy ? (entry + init_r * InpProfitLock2SlR) : (entry - init_r * InpProfitLock2SlR));
+         if(cand_sl > 0.0 && (is_buy ? (desired_sl <= 0.0 || cand_sl > desired_sl) : (desired_sl <= 0.0 || cand_sl < desired_sl)))
+           { desired_sl = cand_sl; sl_stage_lbl = StringFormat("STAGE-3 RATCHET (+%.2fR)", InpProfitLock2SlR); }
+        }
+
+      if(desired_sl > 0.0 && InpAutoTrade)
+        {
+         bool sl_better = is_buy ? (cur_sl <= 0.0 || desired_sl > cur_sl + sl_eps)
+                                 : (cur_sl <= 0.0 || desired_sl < cur_sl - sl_eps);
+         bool sl_valid  = is_buy ? (desired_sl < tick.bid - min_stop_dist)
+                                 : (desired_sl > tick.ask + min_stop_dist);
+         if(sl_better && sl_valid)
            {
-            if(g_trade.PositionModify(ticket, lock2_sl, cur_tp))
+            if(g_trade.PositionModify(ticket, desired_sl, cur_tp))
               {
-               cur_sl = lock2_sl;
-               PrintFormat("Jervis v3.21 STAGE-3 RATCHET (+%.2fR SL) %s #%I64u -> %.*f (peak=%.2fR)",
-                           InpProfitLock2SlR, sym, ticket, digits, lock2_sl, peak_r);
+               cur_sl = desired_sl;
+               PrintFormat("Jervis v3.24 %s %s #%I64u SL -> %.*f (peak=%.2fR)",
+                           sl_stage_lbl, sym, ticket, digits, desired_sl, peak_r);
               }
             else
-               PrintFormat("Jervis v3.21 STAGE-3 SL MODIFY FAILED %s #%I64u -> %.*f ret=%u (%s)",
-                           sym, ticket, digits, lock2_sl, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
+              {
+               PrintFormat("Jervis v3.24 %s MODIFY FAILED %s #%I64u -> %.*f ret=%u (%s)",
+                           sl_stage_lbl, sym, ticket, digits, desired_sl, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
+              }
            }
         }
      }
@@ -1587,9 +1696,39 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
 
    // CopyBuffer with start_pos=1, count=50 returns chronological order -> index 49 is bar[1] (latest closed H1 bar)
    double atr = h1_atr[49];
+   if(!IsValidInd(d1_e20[0]) || !IsValidInd(d1_e50[0]) || !IsValidInd(d1_e200[0]) ||
+      !IsValidInd(d1_atr_buf[0]) || !IsValidInd(h4_e50[0]) || !IsValidInd(h4_e200[0]) ||
+      !IsValidInd(atr) || !MathIsValidNumber(h4_adx[0]) || h4_adx[0] >= EMPTY_VALUE * 0.5 ||
+      !MathIsValidNumber(h4_pdi[0]) || !MathIsValidNumber(h4_mdi[0]))
+     {
+      g_markets[i].status = "syncing HTF indicators";
+      return false;
+     }
    double atr_avg50 = 0.0;
-   for(int a = 0; a < 50; a++) atr_avg50 += h1_atr[a];
+   for(int a = 0; a < 50; a++)
+     {
+      if(!IsValidInd(h1_atr[a])) { g_markets[i].status = "syncing H1 ATR history"; return false; }
+      atr_avg50 += h1_atr[a];
+     }
    atr_avg50 /= 50.0;
+
+   double d1_er = 1.0;
+   if(InpEnableDailyER && InpMinDailyER > 0.0 && InpDailyErPeriod >= 1)
+     {
+      int er_need = InpDailyErPeriod + 1;
+      double dc[];
+      ArraySetAsSeries(dc, true);
+      if(CopyClose(sym, PERIOD_D1, 1, er_need, dc) != er_need)
+        {
+         g_markets[i].status = "syncing D1 ER history";
+         return false;
+        }
+      double net_mv = MathAbs(dc[0] - dc[InpDailyErPeriod]);
+      double p_sum  = 0.0;
+      for(int ek = 0; ek < InpDailyErPeriod; ek++)
+         p_sum += MathAbs(dc[ek] - dc[ek + 1]);
+      d1_er = (p_sum > 1e-12) ? (net_mv / p_sum) : 0.0;
+     }
 
    double weekly_open = iOpen(sym, PERIOD_W1, 0);
    if(InpRequireWeeklyOpen && weekly_open <= 0.0)
@@ -1633,25 +1772,10 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
         }
      }
 
-   double d1_er = 1.0;
-   if(InpEnableDailyER && InpMinDailyER > 0.0)
+   if(InpEnableDailyER && InpMinDailyER > 0.0 && d1_er < InpMinDailyER)
      {
-      int er_need = InpDailyErPeriod + 1;
-      double dc[];
-      ArraySetAsSeries(dc, true);
-      if(CopyClose(sym, PERIOD_D1, 1, er_need, dc) == er_need)
-        {
-         double net_mv = MathAbs(dc[0] - dc[InpDailyErPeriod]);
-         double p_sum  = 0.0;
-         for(int ek = 0; ek < InpDailyErPeriod; ek++)
-            p_sum += MathAbs(dc[ek] - dc[ek + 1]);
-         d1_er = (p_sum > 1e-12) ? (net_mv / p_sum) : 0.0;
-        }
-      if(d1_er < InpMinDailyER)
-        {
-         g_markets[i].status = StringFormat("D1 chop guard: ER(%d)=%.2f < %.2f", InpDailyErPeriod, d1_er, InpMinDailyER);
-         return false;
-        }
+      g_markets[i].status = StringFormat("D1 chop guard: ER(%d)=%.2f < %.2f", InpDailyErPeriod, d1_er, InpMinDailyER);
+      return false;
      }
 
    // 2. Gate 2: H4 Trend + ADX(14) >= 20 (enforced for FX Majors; Gold uses D1 + Weekly Open)
@@ -1813,7 +1937,9 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
       double adverse_r = (sl_dist > 0.0) ? ((d1_dir == 1 ? (entry - h1[1].close) : (h1[1].close - entry)) / sl_dist) : 0.0;
       if(InpMaxEntryChaseR > 0.0 && adverse_r > InpMaxEntryChaseR)
         {
-         g_markets[i].status = StringFormat("%s chased (+%.2fR > %.2fR) — skipped", d1_dir == 1 ? "BUY" : "SELL", adverse_r, InpMaxEntryChaseR);
+         // Allow retry if price pulls back inside <=0.25R within InpMaxBarAgeSeconds!
+         g_markets[i].last_h1_bar = 0;
+         g_markets[i].status = StringFormat("%s chased (+%.2fR > %.2fR) — waiting pullback", d1_dir == 1 ? "BUY" : "SELL", adverse_r, InpMaxEntryChaseR);
          return false;
         }
      }
@@ -1868,7 +1994,8 @@ void ExecuteRankedCandidates(EntryCandidate &cands[])
 
       if(!AcquireExecutionMutex(g_exec_mutex_key, 500))
         {
-         g_markets[i].status = "mutex busy; skipped";
+         g_markets[i].last_h1_bar = 0;
+         g_markets[i].status = "mutex busy; retrying";
          continue;
         }
 
@@ -1897,19 +2024,18 @@ void ExecuteRankedCandidates(EntryCandidate &cands[])
          continue;
         }
 
-      if(!InpAutoTrade)
+      if(!InpAutoTrade || g_ctrl_shadow_mode)
         {
-         g_markets[i].status = StringFormat("[SIGNAL] %s H1_DON (%d/5) vol=%.2f",
+         g_markets[i].status = StringFormat("[%s] %s H1_DON (%d/5) vol=%.2f",
+                                            g_ctrl_shadow_mode ? "SHADOW" : "SIGNAL",
                                             dir == 1 ? "BUY" : "SELL", cands[idx].conf_score, vol);
          ReleaseExecutionMutex(g_exec_mutex_key);
          continue;
         }
 
+      // Persist H1 bar dedup across MT5 restarts (never GlobalVariableTemp!)
       if(!MQLInfoInteger(MQL_TESTER))
-        {
-         GlobalVariableTemp(bar_key);
          GlobalVariableSet(bar_key, (double)cands[idx].closed_bar);
-        }
 
       ulong ticket = 0;
       double fill_entry = 0.0, fill_sl = 0.0, fill_tp = 0.0;
@@ -1936,9 +2062,13 @@ void ExecuteRankedCandidates(EntryCandidate &cands[])
       else
         {
          if(!MQLInfoInteger(MQL_TESTER)) GlobalVariableDel(bar_key);
+         uint rc = g_trade.ResultRetcode();
+         if(rc == TRADE_RETCODE_CONNECTION || rc == TRADE_RETCODE_REQUOTE || rc == TRADE_RETCODE_PRICE_CHANGED ||
+            rc == TRADE_RETCODE_PRICE_OFF || rc == TRADE_RETCODE_TOO_MANY_REQUESTS)
+            g_markets[i].last_h1_bar = 0;
          g_markets[i].status = "order error: " + g_trade.ResultRetcodeDescription();
-         PrintFormat("Jervis v3.04 ORDER FAILED %s %s: %u (%s)",
-                     dir == 1 ? "BUY" : "SELL", sym, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
+         PrintFormat("Jervis v3.24 ORDER FAILED %s %s: %u (%s)",
+                     dir == 1 ? "BUY" : "SELL", sym, rc, g_trade.ResultRetcodeDescription());
         }
 
       ReleaseExecutionMutex(g_exec_mutex_key);
@@ -1985,7 +2115,7 @@ bool PortfolioRiskGatesPass(const int slot_idx, const int dir, string &reason)
       int    p_dir  = (PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY) ? 1 : -1;
       int    midx   = FindMarketIndexByBroker(psym);
       string pcanon = (midx >= 0) ? g_markets[midx].canonical : CleanAlphaNum(psym);
-      bool   p_gold = (midx >= 0) ? g_markets[midx].is_gold : (StringFind(pcanon, "XAU") >= 0);
+      bool   p_gold = (midx >= 0) ? g_markets[midx].is_gold : (StringFind(pcanon, "XAU") >= 0 || StringFind(pcanon, "GOLD") >= 0);
 
       if(my_usd_dir != 0 && GetUsdDirection(pcanon, p_dir) == my_usd_dir)
          same_usd_open++;
@@ -2004,6 +2134,12 @@ bool PortfolioRiskGatesPass(const int slot_idx, const int dir, string &reason)
          if(!is_gold && non_usd != "" && GetNonUsdCurrency(pcanon) == non_usd)
             dup_non_usd = true;
         }
+     }
+
+   if(g_ctrl_file_active && g_ctrl_max_open > 0 && (fx_open + gold_open) >= g_ctrl_max_open)
+     {
+      reason = StringFormat("max open (%d) reached via dashboard", g_ctrl_max_open);
+      return false;
      }
 
    if(eur_gbp_dup)
@@ -2080,21 +2216,55 @@ datetime StartOfWeek()
    return today - ((tm.day_of_week + 6) % 7) * 86400;
   }
 
-double ClosedTradingPnl(const datetime since)
+// Verify position ownership via DEAL_ENTRY_IN magic (immune to broker DEAL_MAGIC=0 on SL/TP/manual exits!)
+bool PositionBelongsToMagic(const ulong pos_id, const ulong magic)
   {
-   if(!HistorySelect(since, BrokerNow() + 60)) return 0.0;
-   double result = 0.0;
+   if(pos_id == 0 || !HistorySelectByPosition(pos_id)) return false;
    for(int i = 0; i < HistoryDealsTotal(); i++)
      {
       ulong tk = HistoryDealGetTicket(i);
       if(tk == 0) continue;
-      if((ulong)HistoryDealGetInteger(tk, DEAL_MAGIC) != InpMagic) continue;
+      if(HistoryDealGetInteger(tk, DEAL_ENTRY) == DEAL_ENTRY_IN &&
+         (ulong)HistoryDealGetInteger(tk, DEAL_MAGIC) == magic)
+         return true;
+     }
+   return false;
+  }
+
+double ClosedTradingPnl(const datetime since)
+  {
+   if(!HistorySelect(since, HistoryUpperBound())) return 0.0;
+   ulong pos_ids[];
+   ArrayResize(pos_ids, 0);
+   for(int i = 0; i < HistoryDealsTotal(); i++)
+     {
+      ulong tk = HistoryDealGetTicket(i);
+      if(tk == 0) continue;
       long type = HistoryDealGetInteger(tk, DEAL_TYPE);
-      if(type == DEAL_TYPE_BUY || type == DEAL_TYPE_SELL)
+      if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL) continue;
+      ulong pid = (ulong)HistoryDealGetInteger(tk, DEAL_POSITION_ID);
+      if(pid == 0) continue;
+      bool dup = false;
+      for(int k = 0; k < ArraySize(pos_ids); k++)
+         if(pos_ids[k] == pid) { dup = true; break; }
+      if(!dup) { int n = ArraySize(pos_ids); ArrayResize(pos_ids, n + 1); pos_ids[n] = pid; }
+     }
+   double result = 0.0;
+   for(int k = 0; k < ArraySize(pos_ids); k++)
+     {
+      if(!PositionBelongsToMagic(pos_ids[k], InpMagic)) continue;
+      for(int i = 0; i < HistoryDealsTotal(); i++)
+        {
+         ulong tk = HistoryDealGetTicket(i);
+         if(tk == 0) continue;
+         long type = HistoryDealGetInteger(tk, DEAL_TYPE);
+         if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL) continue;
+         if((datetime)HistoryDealGetInteger(tk, DEAL_TIME) < since) continue;
          result += HistoryDealGetDouble(tk, DEAL_PROFIT)
                    + HistoryDealGetDouble(tk, DEAL_SWAP)
                    + HistoryDealGetDouble(tk, DEAL_COMMISSION)
                    + HistoryDealGetDouble(tk, DEAL_FEE);
+        }
      }
    return result;
   }
@@ -2121,7 +2291,7 @@ bool HasRecentSymbolLoss(const string sym, const int cooldown_minutes)
   {
    if(cooldown_minutes <= 0) return false;
    datetime now_srv = BrokerNow();
-   if(!HistorySelect(now_srv - cooldown_minutes * 60, now_srv + 60)) return false;
+   if(!HistorySelect(now_srv - cooldown_minutes * 60, HistoryUpperBound())) return false;
    double scratch_floor = MathMax(0.25, AccountInfoDouble(ACCOUNT_BALANCE) * 0.0005);
    ulong cand_pos[];
    ArrayResize(cand_pos, 0);
@@ -2129,10 +2299,9 @@ bool HasRecentSymbolLoss(const string sym, const int cooldown_minutes)
      {
       ulong tk = HistoryDealGetTicket(i);
       if(tk == 0) continue;
-      if((ulong)HistoryDealGetInteger(tk, DEAL_MAGIC) != InpMagic) continue;
       if(HistoryDealGetString(tk, DEAL_SYMBOL) != sym) continue;
       long ent = HistoryDealGetInteger(tk, DEAL_ENTRY);
-      if(ent != DEAL_ENTRY_OUT && ent != DEAL_ENTRY_OUT_BY) continue;
+      if(ent != DEAL_ENTRY_OUT && ent != DEAL_ENTRY_OUT_BY && ent != DEAL_ENTRY_INOUT) continue;
       ulong pid = (ulong)HistoryDealGetInteger(tk, DEAL_POSITION_ID);
       bool dup = false;
       for(int k = 0; k < ArraySize(cand_pos); k++)
@@ -2145,14 +2314,17 @@ bool HasRecentSymbolLoss(const string sym, const int cooldown_minutes)
         }
      }
    for(int k = 0; k < ArraySize(cand_pos); k++)
+     {
+      if(!PositionBelongsToMagic(cand_pos[k], InpMagic)) continue;
       if(PositionTotalNetPnl(cand_pos[k]) < -scratch_floor)
          return true;
+     }
    return false;
   }
 
 int CountTodaySymbolLosses(const string sym)
   {
-   if(!HistorySelect(StartOfDay(), BrokerNow() + 60)) return 0;
+   if(!HistorySelect(StartOfDay(), HistoryUpperBound())) return 0;
    double scratch_floor = MathMax(0.25, AccountInfoDouble(ACCOUNT_BALANCE) * 0.0005);
    ulong cand_pos[];
    ArrayResize(cand_pos, 0);
@@ -2160,10 +2332,9 @@ int CountTodaySymbolLosses(const string sym)
      {
       ulong tk = HistoryDealGetTicket(i);
       if(tk == 0) continue;
-      if((ulong)HistoryDealGetInteger(tk, DEAL_MAGIC) != InpMagic) continue;
       if(HistoryDealGetString(tk, DEAL_SYMBOL) != sym) continue;
       long ent = HistoryDealGetInteger(tk, DEAL_ENTRY);
-      if(ent != DEAL_ENTRY_OUT && ent != DEAL_ENTRY_OUT_BY) continue;
+      if(ent != DEAL_ENTRY_OUT && ent != DEAL_ENTRY_OUT_BY && ent != DEAL_ENTRY_INOUT) continue;
       ulong pid = (ulong)HistoryDealGetInteger(tk, DEAL_POSITION_ID);
       bool dup = false;
       for(int k = 0; k < ArraySize(cand_pos); k++)
@@ -2177,14 +2348,17 @@ int CountTodaySymbolLosses(const string sym)
      }
    int losses = 0;
    for(int k = 0; k < ArraySize(cand_pos); k++)
+     {
+      if(!PositionBelongsToMagic(cand_pos[k], InpMagic)) continue;
       if(PositionTotalNetPnl(cand_pos[k]) < -scratch_floor)
          losses++;
+     }
    return losses;
   }
 
 int CountTodayPortfolioLosses()
   {
-   if(!HistorySelect(StartOfDay(), BrokerNow() + 60)) return 0;
+   if(!HistorySelect(StartOfDay(), HistoryUpperBound())) return 0;
    double scratch_floor = MathMax(0.25, AccountInfoDouble(ACCOUNT_BALANCE) * 0.0005);
    ulong cand_pos[];
    ArrayResize(cand_pos, 0);
@@ -2192,9 +2366,8 @@ int CountTodayPortfolioLosses()
      {
       ulong tk = HistoryDealGetTicket(i);
       if(tk == 0) continue;
-      if((ulong)HistoryDealGetInteger(tk, DEAL_MAGIC) != InpMagic) continue;
       long ent = HistoryDealGetInteger(tk, DEAL_ENTRY);
-      if(ent != DEAL_ENTRY_OUT && ent != DEAL_ENTRY_OUT_BY) continue;
+      if(ent != DEAL_ENTRY_OUT && ent != DEAL_ENTRY_OUT_BY && ent != DEAL_ENTRY_INOUT) continue;
       ulong pid = (ulong)HistoryDealGetInteger(tk, DEAL_POSITION_ID);
       bool dup = false;
       for(int k = 0; k < ArraySize(cand_pos); k++)
@@ -2208,8 +2381,11 @@ int CountTodayPortfolioLosses()
      }
    int losses = 0;
    for(int k = 0; k < ArraySize(cand_pos); k++)
+     {
+      if(!PositionBelongsToMagic(cand_pos[k], InpMagic)) continue;
       if(PositionTotalNetPnl(cand_pos[k]) < -scratch_floor)
          losses++;
+     }
    return losses;
   }
 
@@ -2236,8 +2412,11 @@ double CalculateRiskVolume(const string sym, const int dir, const double entry, 
    double equity    = AccountInfoDouble(ACCOUNT_EQUITY);
    double free_mgn  = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
    double eff_risk  = InpRiskPercent;
-   if(g_ctrl_file_active && g_ctrl_effective_risk_pct > 0.0)
+   if(g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0)
+     {
+      if(g_ctrl_effective_risk_pct <= 0.0) return 0.0;
       eff_risk = MathMin(g_ctrl_effective_risk_pct, InpRiskPercent * 1.5);
+     }
    double risk_cash = equity * (eff_risk / 100.0);
    double raw_vol   = risk_cash / loss_per_lot;
 
@@ -2257,8 +2436,8 @@ double CalculateRiskVolume(const string sym, const int dir, const double entry, 
    if(step <= 0.0 || min_vol <= 0.0 || max_vol <= 0.0) return 0.0;
 
    double vol = MathFloor((raw_vol + 1e-12) / step) * step;
-   if(vol < min_vol) return 0.0;
-   if(vol > max_vol) vol = MathFloor(max_vol / step) * step;
+   if(vol < min_vol - 1e-9) return 0.0;
+   if(vol > max_vol) vol = MathFloor((max_vol + 1e-12) / step) * step;
 
    int dec = 0;
    double scaled = step;
@@ -2285,18 +2464,23 @@ void RenderDashboard()
       else fx_open++;
      }
 
-   datetime h1_cur = (ArraySize(g_markets) > 0 && g_markets[0].ready) ? iTime(g_markets[0].broker_symbol, PERIOD_H1, 0) : 0;
+   datetime h1_cur = 0;
+   for(int k = 0; k < ArraySize(g_markets); k++)
+     {
+      if(g_markets[k].ready) { h1_cur = iTime(g_markets[k].broker_symbol, PERIOD_H1, 0); if(h1_cur > 0) break; }
+     }
    int rem_sec = (h1_cur > 0) ? (int)MathMax(0, 3600 - (long)(BrokerNow() - h1_cur)) : 0;
    string next_h1_str = StringFormat("%02dm %02ds", rem_sec / 60, rem_sec % 60);
+   double disp_risk = (g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0) ? MathMin(g_ctrl_effective_risk_pct, InpRiskPercent * 1.5) : InpRiskPercent;
 
-   string out = StringFormat("JERVIS FOREX & GOLD EA v3.23 | %s | %s | %s\n",
+   string out = StringFormat("JERVIS FOREX & GOLD EA v3.24 | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str,
-                             (!g_ctrl_master_on) ? "PAUSED (DASHBOARD)" : (InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY"));
+                             (!g_ctrl_master_on) ? "PAUSED (DASHBOARD)" : (g_ctrl_shadow_mode ? "SHADOW MODE" : (InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY")));
    if(g_multi_chart_warn)
       out += "WARNING: Duplicate EA chart detected! Keep EA on ONE chart only.\n";
    out += StringFormat("Strategy: H1 Don(%d) + D1 EMA200 + ER(%d)>=%.2f + Conf>=%d/5 + Drift<=%.2fR | Risk: %.2f%% | FX: %d/%d | Gold: %d/1\n",
                        InpDonchianPeriod, InpDailyErPeriod, InpMinDailyER, InpMinConfidenceScore, InpMaxEntryChaseR,
-                       InpRiskPercent, fx_open, InpMaxOpenFX, gold_open);
+                       disp_risk, fx_open, InpMaxOpenFX, gold_open);
    out += StringFormat("Mgmt: BE(+%.1fR->+%.2fR) | Ratchet(+%.2f->+%.1f, +%.2f->+%.1f) | TP: %.1fR | MaxHold: %dh\n",
                        InpBeTriggerR, InpBeLockR, InpProfitLockTriggerR, InpProfitLockSlR,
                        InpProfitLock2TriggerR, InpProfitLock2SlR, InpTargetRR, InpMaxHoldHours);

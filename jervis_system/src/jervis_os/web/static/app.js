@@ -245,8 +245,8 @@
         const msg = JSON.parse(ev.data);
         const quotes = msg.quotes || {};
         const livePositions = msg.open_positions || null;
-        if (livePositions && state.snap) {
-          state.snap.open_positions = livePositions;
+        if (livePositions && state.live) {
+          state.live.positions = livePositions;
         }
         window.JervisTerminalPro?.onLiveTick?.(quotes, livePositions);
         window.JervisProSuite?.onLiveTick?.(quotes, livePositions);

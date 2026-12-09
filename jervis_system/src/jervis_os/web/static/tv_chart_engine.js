@@ -308,6 +308,10 @@
     };
 
     const onPointerMove = (e) => {
+      if (dragging && e.buttons === 0) {
+        onPointerUp(e);
+        return;
+      }
       const { sx, sy, rect } = toSvgCoords(e);
       if (dragging && onViewportChange && totalLen > minBars) {
         const st = dragStates.get(svgEl);
@@ -451,6 +455,7 @@
       });
       svgEl.style.cursor = dragMode === "yscale" ? "ns-resize" : "grabbing";
       window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("blur", onPointerUp);
       try {
         svgEl.setPointerCapture(e.pointerId);
       } catch (_) {}
@@ -458,6 +463,7 @@
 
     const onPointerUp = (e) => {
       window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("blur", onPointerUp);
       if (!dragging) return;
       dragging = false;
       const st = dragStates.get(svgEl);
@@ -465,7 +471,7 @@
       dragStates.delete(svgEl);
       svgEl.style.cursor = canZoomPan() ? "grab" : "crosshair";
       try {
-        svgEl.releasePointerCapture(e.pointerId);
+        if (e && e.pointerId != null) svgEl.releasePointerCapture(e.pointerId);
       } catch (_) {}
       if (moved) {
         svgEl.dataset.jtvJustPanned = "1";
@@ -514,6 +520,11 @@
 
     svgEl.style.cursor = dragging ? (dragMode === "yscale" ? "ns-resize" : "grabbing") : onViewportChange && canZoomPan() ? "grab" : "crosshair";
     svgEl.style.userSelect = "none";
+    if (dragging) {
+      window.addEventListener("pointerup", onPointerUp);
+      window.addEventListener("blur", onPointerUp);
+    }
+
     svgEl.addEventListener("pointermove", onPointerMove);
     svgEl.addEventListener("pointerleave", onPointerLeave);
     svgEl.addEventListener("pointerdown", onPointerDown);
@@ -529,6 +540,7 @@
       svgEl.removeEventListener("pointerup", onPointerUp);
       svgEl.removeEventListener("pointercancel", onPointerUp);
       window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("blur", onPointerUp);
       svgEl.removeEventListener("wheel", onWheel);
       svgEl.removeEventListener("dblclick", onDblClick);
     });

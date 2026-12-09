@@ -347,12 +347,12 @@ class AskBFavoritePayload(BaseModel):
 
 class ChartAnnotationPayload(BaseModel):
     symbol: str = Field(..., min_length=2, max_length=24)
-    timeframe: str = Field(default="H1", pattern="^(M15|H1|H4|D1|W1)$")
+    timeframe: str = Field(default="H1", pattern="^(M1|M5|M15|M30|H1|H4|D1|W1)$")
     kind: str = Field(default="HLINE", pattern="^(HLINE|TRENDLINE|FIB|NOTE|MEASURE)$")
     p1_price: float = Field(..., gt=0.0)
-    p1_idx: int = Field(default=0, ge=0, le=500)
+    p1_idx: int = Field(default=0, ge=0, le=5000)
     p2_price: float | None = Field(default=None, gt=0.0)
-    p2_idx: int | None = Field(default=None, ge=0, le=500)
+    p2_idx: int | None = Field(default=None, ge=0, le=5000)
     label: str = Field(default="", max_length=120)
     color: str = Field(default="#ff9900", max_length=24)
 
@@ -610,7 +610,8 @@ def create_app(
                         quote_ticks += 1
                         # Sub-second / 1s real-time tick stream (live bid/ask + open position PnL!)
                         q_snap = await asyncio.to_thread(supervisor.market_hub.get_live_tick_snapshot)
-                        open_pos_live = [p.to_dict() for p in supervisor._all_open_positions()]
+                        open_pos_raw = await asyncio.to_thread(supervisor._all_open_positions)
+                        open_pos_live = [p.to_dict() for p in open_pos_raw]
                         yield f"event: quotes_tick\ndata: {json.dumps({'quotes': q_snap, 'open_positions': open_pos_live})}\n\n"
                         if quote_ticks >= 4:
                             quote_ticks = 0
@@ -1216,7 +1217,11 @@ def create_app(
             try:
                 all_closed = supervisor.store.list_closed_trades(limit=120)
                 for ct in all_closed:
-                    ct_sym = str(getattr(ct, "canonical_symbol", None) or getattr(ct, "symbol", "")).upper()
+                    ct_sym = str(
+                        (ct.get("canonical_symbol") or ct.get("symbol") or "")
+                        if isinstance(ct, dict)
+                        else (getattr(ct, "canonical_symbol", None) or getattr(ct, "symbol", ""))
+                    ).upper()
                     if ct_sym == q.symbol:
                         recent_closed.append(ct.to_dict() if hasattr(ct, "to_dict") else dict(ct))
                         if len(recent_closed) >= 20:

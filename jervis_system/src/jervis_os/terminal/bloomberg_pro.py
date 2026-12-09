@@ -649,7 +649,9 @@ class BloombergProEngine:
                 ("CH", 0.09, 0.18, "Gold / Precision Pharma"),
             ],
         }
-        raw_flows = flows_by_hub.get(h, flows_by_hub["US"])
+        if h not in flows_by_hub:
+            h = "US"
+        raw_flows = flows_by_hub[h]
         edges: list[dict[str, Any]] = []
         node_lookup = {n["id"]: n for n in nodes}
         for partner, exp_b, imp_b, goods in raw_flows:

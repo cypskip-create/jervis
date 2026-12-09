@@ -1931,29 +1931,31 @@
         p.classList.toggle("hidden", p.id !== `desk-pane-${tab}`)
       );
       stopFlowAuto();
-      A().switchView("desks");
-      if (tab === "pro_suite" && window.JervisProSuite) {
-        if (sym && cmd === "DRSK" && $("drsk-sym")) {
-          $("drsk-sym").value = sym;
-        } else if (sym && ["VOLDESK", "VOL3D", "OVDV"].includes(cmd) && $("vol-desk-sym")) {
-          $("vol-desk-sym").value = sym;
+      if (tab === "pro_suite") {
+        if (sym && cmd === "DRSK" && $("bbg-drsk-sym")) {
+          $("bbg-drsk-sym").value = sym;
+        } else if (sym && ["VOLDESK", "VOL3D", "OVDV"].includes(cmd) && $("bbg-vol-sym")) {
+          $("bbg-vol-sym").value = sym;
         }
-        window.JervisProSuite.loadAll();
-      } else if (sym) {
-        if (tab === "altd" && cmd === "ALTD") loadAltdChart(dState.altdPreset, sym);
-        else if (tab === "altd" && cmd === "MYQ") loadMyqBoard(sym, "ALL");
-        else if (tab === "debate") runDebateDesk(sym);
-        else if (tab === "smc_lens" && cmd === "LENS") loadAiLensDesk(sym);
-        else if (tab === "smc_lens") loadSmcDesk(sym);
-        else if (tab === "forecast") {
-          if ($("fan-sym")) $("fan-sym").value = sym;
-          if ($("sweep-sym")) $("sweep-sym").value = sym;
-          loadActiveDeskTab("forecast");
-        } else if (tab === "flow") loadOrderFlowDesk(true, sym);
-        else if (tab === "mm") runMarketMakerDesk(sym);
-        else if (tab === "lab" && cmd === "FACTORS") {
-          if ($("factor-sym")) $("factor-sym").value = sym;
-          loadActiveDeskTab("lab");
+        A().switchView("desks");
+      } else {
+        A().switchView("desks");
+        if (sym) {
+          if (tab === "altd" && cmd === "ALTD") loadAltdChart(dState.altdPreset, sym);
+          else if (tab === "altd" && cmd === "MYQ") loadMyqBoard(sym, "ALL");
+          else if (tab === "debate") runDebateDesk(sym);
+          else if (tab === "smc_lens" && cmd === "LENS") loadAiLensDesk(sym);
+          else if (tab === "smc_lens") loadSmcDesk(sym);
+          else if (tab === "forecast") {
+            if ($("fan-sym")) $("fan-sym").value = sym;
+            if ($("sweep-sym")) $("sweep-sym").value = sym;
+            loadActiveDeskTab("forecast");
+          } else if (tab === "flow") loadOrderFlowDesk(true, sym);
+          else if (tab === "mm") runMarketMakerDesk(sym);
+          else if (tab === "lab" && cmd === "FACTORS") {
+            if ($("factor-sym")) $("factor-sym").value = sym;
+            loadActiveDeskTab("lab");
+          }
         }
       }
       return true;

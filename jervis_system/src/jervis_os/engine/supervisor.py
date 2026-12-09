@@ -782,6 +782,8 @@ class JervisSupervisor:
                     eng = k[len("scalper_engine_") :].lower()
                     if eng in ("asia_gold_volexp", "asia_gold"):
                         sc.engines["asia_gold_volexp"] = v
+                    elif eng in ("london_jpy_volexp", "london_jpy"):
+                        sc.engines["london_jpy_volexp"] = v
                     elif eng in ("ny_volexp", "ny"):
                         sc.engines["ny_volexp"] = v
                     elif eng in sc.engines:
@@ -840,9 +842,11 @@ class JervisSupervisor:
                 ch = self.evolution.get_active_champion(bid)
                 bot_genomes[bid] = (ch.version, dict(ch.params))
 
+        prop_paused = bool(hasattr(self, "autopilot") and self.autopilot.prop_consistency_paused)
         sig = (
             self._config_version,
             self.kill_switch.mode.value,
+            prop_paused,
             round(mult, 3),
             tuple(blocked_cur),
             tuple(blocked_cl),
@@ -867,6 +871,8 @@ class JervisSupervisor:
             portfolio_regime=port_regime,
             bot_intelligence=bot_intel,
             bot_genomes=bot_genomes,
+            prop_consistency_paused=prop_paused,
+            max_single_trade_risk_pct=float(self.policy.max_single_trade_risk_pct),
         )
         if force or sig != self._last_published_sig:
             self.bus.publish_control(packet)
@@ -1928,8 +1934,10 @@ class JervisSupervisor:
             )
             for bid in self.bots
         }
+        # Always use deterministic posterior mean in the 1.5s polling loop so live MT5 never jitters
+        # risk or rewrites jervis_os_control.cfg 57,600x/day!
         self._last_bandit_multipliers = self.bandit.compute_multipliers(
-            contexts, deterministic=(self.sim_venue is not None)
+            contexts, deterministic=True
         )
 
     def _on_closed_trade_learn(self, trade: Any) -> None:

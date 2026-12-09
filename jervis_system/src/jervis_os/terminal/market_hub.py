@@ -225,18 +225,23 @@ def kenya_nse_session_status(now_utc: datetime | None = None) -> dict[str, Any]:
 
 
 def world_market_clocks(now_utc: datetime | None = None) -> list[dict[str, Any]]:
-    """Return live status of major global financial centers (NYC, LDN, TYO, SYD, NBO)."""
+    """Return live status of major global financial centers (NYC, LDN, TYO, SYD, NBO) with DST awareness."""
     utc_dt = now_utc or datetime.now(UTC)
     specs = (
-        ("NYC", "New York", -5, 9 * 60 + 30, 16 * 60, "US Equities & NY FX"),
-        ("LDN", "London", 0, 8 * 60, 16 * 60 + 30, "London FX & FTSE"),
-        ("TYO", "Tokyo", 9, 9 * 60, 15 * 60, "Asia Session & Nikkei"),
-        ("SYD", "Sydney", 11, 10 * 60, 16 * 60, "Pacific Open"),
-        ("NBO", "Nairobi", 3, 9 * 60 + 30, 15 * 60, "NSE Kenya (EAT)"),
+        ("NYC", "New York", "America/New_York", -5, 9 * 60 + 30, 16 * 60, "US Equities & NY FX"),
+        ("LDN", "London", "Europe/London", 0, 8 * 60, 16 * 60 + 30, "London FX & FTSE"),
+        ("TYO", "Tokyo", "Asia/Tokyo", 9, 9 * 60, 15 * 60, "Asia Session & Nikkei"),
+        ("SYD", "Sydney", "Australia/Sydney", 11, 10 * 60, 16 * 60, "Pacific Open"),
+        ("NBO", "Nairobi", "Africa/Nairobi", 3, 9 * 60 + 30, 15 * 60, "NSE Kenya (EAT)"),
     )
     out: list[dict[str, Any]] = []
-    for code, city, off_h, open_m, close_m, desc in specs:
-        local = utc_dt + timedelta(hours=off_h)
+    for code, city, tz_name, off_h, open_m, close_m, desc in specs:
+        try:
+            from zoneinfo import ZoneInfo
+
+            local = utc_dt.astimezone(ZoneInfo(tz_name))
+        except Exception:
+            local = utc_dt + timedelta(hours=off_h)
         wd = local.weekday()
         hm = local.hour * 60 + local.minute
         is_open = wd < 5 and (open_m <= hm < close_m)
@@ -599,23 +604,37 @@ class MarketDataHub:
                 if q.market in (MarketSegment.FOREX, MarketSegment.COMMODITIES, MarketSegment.INDICES)
             ]
         updates: dict[str, tuple[float, float, float]] = {}
+        prev_updates: dict[str, float] = {}
+        now_mono = time.monotonic()
+        need_prev_sync = (now_mono - self._last_refresh_mono.get("mt5_prev_close", 0.0)) >= 900.0
         for sym in target_syms:
             bid, ask = self.primary_venue.get_quote(sym)
             if bid > 0 and ask > 0:
                 updates[sym] = (bid, ask, (bid + ask) * 0.5)
+                if need_prev_sync:
+                    try:
+                        d1 = self.primary_venue.get_ohlcv_bars(sym, timeframe="D1", count=2)
+                        if d1 and len(d1) >= 2 and float(d1[-2].get("close", 0.0)) > 0.0:
+                            prev_updates[sym] = float(d1[-2]["close"])
+                    except Exception:
+                        pass
         if not updates:
             return
         now_iso = utc_now_iso()
         with self._lock:
+            if need_prev_sync and prev_updates:
+                self._last_refresh_mono["mt5_prev_close"] = now_mono
             for sym, (bid, ask, mid) in updates.items():
                 self._live_bid_ask[sym] = (bid, ask)
                 q = self._quotes.get(sym)
                 if q is not None:
+                    if sym in prev_updates:
+                        q.prev_close = prev_updates[sym]
                     q.price = mid
                     q.change = mid - q.prev_close
                     q.change_pct = (q.change / q.prev_close) * 100.0 if q.prev_close else 0.0
-                    q.high_24h = max(q.high_24h, mid)
-                    q.low_24h = min(q.low_24h, mid)
+                    q.high_24h = max(q.high_24h, mid) if q.high_24h > 0 else mid
+                    q.low_24h = min(q.low_24h, mid) if q.low_24h > 0 else mid
                     q.source = f"venue:{self.primary_venue.venue_id}"
                     q.updated_at = now_iso
 
@@ -915,7 +934,8 @@ class MarketDataHub:
             except Exception:
                 pass
             if updated > 0:
-                self._last_refresh_mono["boc_bonds"] = now_mono
+                with self._lock:
+                    self._last_refresh_mono["boc_bonds"] = now_mono
                 return f"bank_of_canada_valet:{updated}"
             return "cached"
 
@@ -1144,8 +1164,7 @@ class MarketDataHub:
                     with self._lock:
                         self._bar_cache[(sym, tf)] = (time.monotonic(), bars)
                         q = self._quotes.get(sym)
-                        if q is not None and not q.source.startswith("venue:"):
-                            px = float(meta.get("regularMarketPrice") or bars[-1]["close"])
+                        if q is not None:
                             prev_raw = meta.get("regularMarketPreviousClose") or meta.get("previousClose")
                             if prev_raw and float(prev_raw) > 0:
                                 prev = float(prev_raw)
@@ -1154,15 +1173,22 @@ class MarketDataHub:
                                 prev = float(bars[back_idx]["close"])
                             else:
                                 prev = q.prev_close
-                            if px > 0:
-                                q.price = px
-                                if prev > 0:
+                            if q.source.startswith("venue:"):
+                                if prev > 0 and q.price > 0:
                                     q.prev_close = prev
-                                q.change = q.price - q.prev_close
-                                q.change_pct = (q.change / q.prev_close) * 100.0 if q.prev_close else 0.0
-                                q.high_24h = max(b["high"] for b in bars[-24:])
-                                q.low_24h = min(b["low"] for b in bars[-24:])
-                                q.source = "yahoo_chart"
+                                    q.change = q.price - q.prev_close
+                                    q.change_pct = (q.change / q.prev_close) * 100.0 if q.prev_close else 0.0
+                            else:
+                                px = float(meta.get("regularMarketPrice") or bars[-1]["close"])
+                                if px > 0:
+                                    q.price = px
+                                    if prev > 0:
+                                        q.prev_close = prev
+                                    q.change = q.price - q.prev_close
+                                    q.change_pct = (q.change / q.prev_close) * 100.0 if q.prev_close else 0.0
+                                    q.high_24h = max(b["high"] for b in bars[-24:])
+                                    q.low_24h = min(b["low"] for b in bars[-24:])
+                                    q.source = "yahoo_chart"
                                 q.updated_at = utc_now_iso()
                     if self.warehouse is not None:
                         self.warehouse.write_bars(sym, tf, bars)

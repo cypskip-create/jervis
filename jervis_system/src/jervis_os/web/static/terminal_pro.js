@@ -325,7 +325,8 @@
         const pctTp = tp > 0 && Math.abs(tp - entry) > 1e-9
           ? Math.max(0, Math.min(100, (((isBuy ? cur - entry : entry - cur) / Math.abs(tp - entry)) * 100)))
           : null;
-        const openTs = p.opened_at ? Date.parse(p.opened_at) : 0;
+        const rawOpen = p.open_time || p.opened_at;
+        const openTs = rawOpen ? Date.parse(rawOpen) : 0;
         const holdMin = openTs ? Math.max(0, Math.floor((Date.now() - openTs) / 60000)) : 0;
         const holdStr = holdMin >= 60 ? `${Math.floor(holdMin / 60)}h ${holdMin % 60}m` : `${holdMin}m`;
         return `<div class="live-pos-item">
@@ -529,8 +530,9 @@
         const tp = Number(p.take_profit || 0);
         if (!ep) return;
         let startX = pad.l;
-        if (p.opened_at) {
-          const openSec = Date.parse(p.opened_at) / 1000;
+        const rawOpen = p.open_time || p.opened_at;
+        if (rawOpen) {
+          const openSec = Date.parse(rawOpen) / 1000;
           const idxMatch = bars.findIndex((b) => Number(b.ts || 0) >= openSec);
           if (idxMatch >= 0) startX = xAt(idxMatch);
         }
@@ -712,16 +714,20 @@
       const tMin = Number(bars[0].ts || 0);
       const tMax = Number(bars[bars.length - 1].ts || 0) + (TF_SECONDS[tfLbl] || 3600);
       closedTrades.forEach((ct) => {
-        const ot = ct.opened_at ? Date.parse(ct.opened_at) / 1000 : 0;
-        const xt = ct.closed_at ? Date.parse(ct.closed_at) / 1000 : 0;
+        const rawOt = ct.open_time || ct.opened_at;
+        const rawXt = ct.close_time || ct.closed_at;
+        const ot = rawOt ? Date.parse(rawOt) / 1000 : 0;
+        const xt = rawXt ? Date.parse(rawXt) / 1000 : 0;
         if (xt < tMin || ot > tMax) return;
-        const iOpen = Math.max(0, bars.findIndex((b) => Number(b.ts || 0) >= ot));
-        const iClose = Math.max(0, bars.findIndex((b) => Number(b.ts || 0) >= xt));
+        const rawOpenIdx = bars.findIndex((b) => Number(b.ts || 0) >= ot);
+        const rawCloseIdx = bars.findIndex((b) => Number(b.ts || 0) >= xt);
+        const iOpen = rawOpenIdx >= 0 ? rawOpenIdx : 0;
+        const iClose = rawCloseIdx >= 0 ? rawCloseIdx : bars.length - 1;
         const ep = Number(ct.entry_price || 0);
         const xp = Number(ct.exit_price || 0);
         if (!ep || !xp || ep < minV || ep > maxV) return;
         const x1 = xAt(iOpen), y1 = yAt(ep);
-        const x2 = xAt(iClose >= 0 ? iClose : bars.length - 1), y2 = yAt(Math.max(minV, Math.min(maxV, xp)));
+        const x2 = xAt(iClose), y2 = yAt(Math.max(minV, Math.min(maxV, xp)));
         const pnl = Number(ct.net_pnl ?? ct.pnl ?? 0);
         const pCol = pnl >= 0 ? "#00d26a" : "#ff3b30";
         body += `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="${pCol}" stroke-width="1.2" stroke-dasharray="2,2" opacity="0.85" />`;
@@ -763,8 +769,9 @@
         const usdPerUnit = dPrice > 1e-7 && Math.abs(pnl) > 0.01 ? Math.abs(pnl) / dPrice : 0;
 
         // Entry candle marker arrow
-        if (p.opened_at && ep >= minV && ep <= maxV) {
-          const openSec = Date.parse(p.opened_at) / 1000;
+        const rawEntryTime = p.open_time || p.opened_at;
+        if (rawEntryTime && ep >= minV && ep <= maxV) {
+          const openSec = Date.parse(rawEntryTime) / 1000;
           const idxMatch = bars.findIndex((b) => Number(b.ts || 0) >= openSec);
           if (idxMatch >= 0) {
             const ex = xAt(idxMatch);
@@ -2875,7 +2882,7 @@
         pro.mapsCustomVb = null;
         if (["SATMAP", "SAT", "TERMINALS", "REFINERY"].includes(first)) {
           pro.mapsBasemap = "hybrid";
-          document.querySelectorAll("#bmap-basemap-group .seg-btn").forEach((x) => x.classList.toggle("active", x.getAttribute("data-basemap") === "hybrid"));
+          document.querySelectorAll("#maps-basemap-group .seg-btn").forEach((x) => x.classList.toggle("active", x.getAttribute("data-basemap") === "hybrid"));
         }
         document.querySelectorAll("#maps-layer-group .seg-btn").forEach((x) => x.classList.toggle("active", x.getAttribute("data-layer") === "maritime"));
       }

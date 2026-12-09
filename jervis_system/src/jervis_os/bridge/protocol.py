@@ -72,6 +72,7 @@ class ControlPacket:
     news_exit_currencies: list[str] = field(default_factory=list)
     watchdog_state: str = "HEALTHY"
     portfolio_regime: str = "UNKNOWN"
+    allow_new_entries: bool = True
     published_at: str = field(default_factory=utc_now_iso)
 
     @classmethod
@@ -91,9 +92,12 @@ class ControlPacket:
         portfolio_regime: str = "UNKNOWN",
         bot_intelligence: dict[str, tuple[float, str, bool]] | None = None,
         bot_genomes: dict[str, tuple[int, dict[str, float]]] | None = None,
+        prop_consistency_paused: bool = False,
+        max_single_trade_risk_pct: float = 1.0,
     ) -> ControlPacket:
         directives: dict[str, BotOutboundDirective] = {}
-        allow_entries = global_mode is SystemMode.RUNNING
+        allow_entries = (global_mode is SystemMode.RUNNING) and (not prop_consistency_paused)
+        risk_cap = max(0.1, float(max_single_trade_risk_pct))
         intel_map = bot_intelligence or {}
         genome_map = bot_genomes or {}
         for bot_id, cfg in bot_configs.items():
@@ -101,7 +105,7 @@ class ControlPacket:
             g_ver, g_params = genome_map.get(bot_id, (1, {}))
             combined_mult = min(throttle_multiplier, max(0.0, min(1.35, intel_mult)))
             bot_live = allow_entries and cfg.enabled and (not shadow_mode) and (combined_mult > 0.0)
-            eff_risk = round(min(1.0, cfg.base_risk_pct * combined_mult), 4) if bot_live else 0.0
+            eff_risk = round(min(risk_cap, cfg.base_risk_pct * combined_mult), 4) if bot_live else 0.0
             directives[bot_id] = BotOutboundDirective(
                 bot_id=bot_id,
                 enabled=bot_live,
@@ -131,6 +135,7 @@ class ControlPacket:
             news_exit_currencies=list(news_exit_currencies or []),
             watchdog_state=watchdog_state,
             portfolio_regime=portfolio_regime,
+            allow_new_entries=allow_entries,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -156,7 +161,7 @@ class ControlPacket:
             f"SCHEMA_VERSION={self.schema_version}",
             f"CONFIG_VERSION={self.config_version}",
             f"GLOBAL_MODE={self.global_mode.value}",
-            f"ALLOW_NEW_ENTRIES={1 if self.global_mode is SystemMode.RUNNING else 0}",
+            f"ALLOW_NEW_ENTRIES={1 if (self.global_mode is SystemMode.RUNNING and self.allow_new_entries) else 0}",
             f"EMERGENCY_FLATTEN={1 if self.global_mode is SystemMode.EMERGENCY_FLATTEN else 0}",
             f"WATCHDOG_STATE={self.watchdog_state}",
             f"PORTFOLIO_REGIME={self.portfolio_regime}",
@@ -205,6 +210,8 @@ class ControlPacket:
         if fx:
             for sym, on in sorted(fx.symbols.items()):
                 lines.append(f"pair_{sym.upper()}={1 if on else 0}")
+            for eng, on in sorted(fx.engines.items()):
+                lines.append(f"forex_engine_{eng.lower()}={1 if on else 0}")
         if nq:
             for sym, on in sorted(nq.symbols.items()):
                 up = sym.upper()
@@ -221,6 +228,8 @@ class ControlPacket:
                 lines.append(f"scalper_engine_{low}={1 if on else 0}")
                 if low == "asia_gold_volexp":
                     lines.append(f"scalper_engine_asia_gold={1 if on else 0}")
+                elif low == "london_jpy_volexp":
+                    lines.append(f"scalper_engine_london_jpy={1 if on else 0}")
                 elif low == "ny_volexp":
                     lines.append(f"scalper_engine_ny={1 if on else 0}")
                 elif low == "sweep_engulf":

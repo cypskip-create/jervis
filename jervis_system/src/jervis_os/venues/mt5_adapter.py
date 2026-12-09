@@ -81,6 +81,7 @@ class MT5VenueAdapter(VenueAdapter):
         self._last_deposit_sync_mono = 0.0
         self._initial_history_synced = False
         self._symbol_cache: dict[str, str] = {}
+        self._unresolved_cache: dict[str, float] = {}  # canonical -> mono_ts (300s negative cache!)
         self._seen_closed_positions: set[str] = set()
         self._excursion_cache: dict[str, tuple[float, float]] = {}  # pos_id -> (peak_fav_r, peak_adv_r)
         self._cached_server_offset: float | None = None
@@ -99,6 +100,7 @@ class MT5VenueAdapter(VenueAdapter):
             self._initial_deposit = 0.0
             self._last_deposit_sync_mono = 0.0
             self._symbol_cache.clear()
+            self._unresolved_cache.clear()
             self._excursion_cache.clear()
 
     @staticmethod
@@ -140,6 +142,7 @@ class MT5VenueAdapter(VenueAdapter):
             return None
         self._connected = True
         self._symbol_cache.clear()
+        self._unresolved_cache.clear()
         self._last_error = ""
         return mt5
 
@@ -158,6 +161,9 @@ class MT5VenueAdapter(VenueAdapter):
         cached = self._symbol_cache.get(canonical, "")
         if cached:
             return cached
+        neg_ts = self._unresolved_cache.get(canonical, 0.0)
+        if neg_ts > 0.0 and (time.monotonic() - neg_ts) < 300.0:
+            return ""
         spec = self.registry.get(canonical)
         roots: list[str] = [canonical, *spec.broker_aliases]
         candidates: list[str] = []
@@ -187,6 +193,7 @@ class MT5VenueAdapter(VenueAdapter):
                     return sname
         except Exception:
             pass
+        self._unresolved_cache[canonical] = time.monotonic()
         return ""
 
     def _classify_bot(self, magic: int, comment: str, canonical: str) -> str:
@@ -335,6 +342,7 @@ class MT5VenueAdapter(VenueAdapter):
         engine = ""
         for eng_kw, eng_name in (
             ("ASIA_GOLD", "asia_gold_volexp"),
+            ("LONDON_JPY", "london_jpy_volexp"),
             ("NY_VOLEXP", "ny_volexp"),
             ("VOLEXP", "ny_volexp"),
             ("CRABEL", "crabel"),
@@ -393,7 +401,7 @@ class MT5VenueAdapter(VenueAdapter):
             day_start = now_utc.replace(hour=0, minute=0, second=0, microsecond=0)
             week_start = day_start - timedelta(days=day_start.weekday())
             now_mono = time.monotonic()
-            need_deposit_sync = (self._initial_deposit <= 0.0) or ((now_mono - self._last_deposit_sync_mono) >= 300.0)
+            need_deposit_sync = (self._last_deposit_sync_mono <= 0.0) or ((now_mono - self._last_deposit_sync_mono) >= 300.0)
             query_start = (
                 now_utc - timedelta(days=self._history_days)
                 if need_deposit_sync
@@ -432,7 +440,7 @@ class MT5VenueAdapter(VenueAdapter):
                     )
                 else:
                     continue
-                deal_ts = datetime.fromtimestamp(float(getattr(d, "time", 0)) - srv_offset, tz=UTC)
+                deal_ts = datetime.fromtimestamp(max(0.0, float(getattr(d, "time", 0)) - srv_offset), tz=UTC)
                 if deal_ts >= week_start:
                     weekly_realized += net
                 if deal_ts >= day_start:
@@ -553,7 +561,7 @@ class MT5VenueAdapter(VenueAdapter):
                     canonical, mark_price=current, quantity=volume, fx_rates=rates
                 )
                 open_ts = (
-                    datetime.fromtimestamp(float(getattr(p, "time", 0)) - srv_offset, tz=UTC)
+                    datetime.fromtimestamp(max(0.0, float(getattr(p, "time", 0)) - srv_offset), tz=UTC)
                     .isoformat()
                     .replace("+00:00", "Z")
                 )
@@ -990,6 +998,7 @@ class MT5VenueAdapter(VenueAdapter):
                     stop_loss=init_sl,
                     quantity=in_vol,
                     fx_rates=rates,
+                    direction=direction,
                 )
                 # Prefer pure price-distance R when initial SL is on the risk side (exact MT5 dashboard parity)
                 r_mult: float
@@ -1013,8 +1022,8 @@ class MT5VenueAdapter(VenueAdapter):
                 mae_r = max(peak_adv, abs(min(0.0, r_mult)))
                 mfe_cap = (r_mult / mfe_r) if mfe_r > 1e-6 else 0.0
 
-                t_in = float(getattr(first_in, "time", 0)) - srv_offset
-                t_out = float(getattr(last_out, "time", t_in)) - srv_offset
+                t_in = max(0.0, float(getattr(first_in, "time", 0)) - srv_offset)
+                t_out = max(0.0, float(getattr(last_out, "time", t_in)) - srv_offset)
                 open_iso = datetime.fromtimestamp(t_in, tz=UTC).isoformat().replace("+00:00", "Z")
                 close_iso = datetime.fromtimestamp(t_out, tz=UTC).isoformat().replace("+00:00", "Z")
 
@@ -1105,9 +1114,10 @@ class MT5VenueAdapter(VenueAdapter):
             }
             tf = tf_map.get(tf_key, getattr(mt5, "TIMEFRAME_H1", 16385))
             n_req = max(10, min(int(count), 2000))
+            srv_offset = self._server_offset_seconds(mt5, [sym])
             if before_ts is not None and before_ts > 0:
                 step_sec = tf_sec_map.get(tf_key, 3600)
-                dt_end = datetime.fromtimestamp(max(1.0, float(before_ts) - step_sec), tz=UTC)
+                dt_end = datetime.fromtimestamp(max(1.0, float(before_ts) + srv_offset - step_sec), tz=UTC)
                 rates = mt5.copy_rates_from(sym, tf, dt_end, n_req)
             else:
                 start_pos = 0 if include_forming else 1
@@ -1116,7 +1126,7 @@ class MT5VenueAdapter(VenueAdapter):
                 return []
             bars: list[dict[str, float]] = []
             for row in rates:
-                bar_ts = float(row["time"])
+                bar_ts = max(0.0, float(row["time"]) - srv_offset)
                 if before_ts is not None and bar_ts >= float(before_ts):
                     continue
                 bars.append(

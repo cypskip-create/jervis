@@ -284,6 +284,9 @@ def default_instrument_registry() -> InstrumentRegistry:
         "GBPJPY": _fx_spec(
             "GBPJPY", clusters=("JPY_CARRY_BLOCK", "EUR_GBP_BLOCK"), max_spread_pips=3.5
         ),
+        "AUDJPY": _fx_spec(
+            "AUDJPY", clusters=("JPY_CARRY_BLOCK", "COMMODITY_FX"), max_spread_pips=2.6
+        ),
         # --- Precious Metals ---
         "XAUUSD": InstrumentSpec(
             canonical_symbol="XAUUSD",
