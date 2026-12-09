@@ -608,10 +608,12 @@ def create_app(
                     except TimeoutError:
                         idle_ticks += 1
                         quote_ticks += 1
-                        if quote_ticks >= 3:
+                        # Sub-second / 1s real-time tick stream (live bid/ask + open position PnL!)
+                        q_snap = await asyncio.to_thread(supervisor.market_hub.get_live_tick_snapshot)
+                        open_pos_live = [p.to_dict() for p in supervisor._all_open_positions()]
+                        yield f"event: quotes_tick\ndata: {json.dumps({'quotes': q_snap, 'open_positions': open_pos_live})}\n\n"
+                        if quote_ticks >= 4:
                             quote_ticks = 0
-                            q_snap = await asyncio.to_thread(supervisor.market_hub.get_live_tick_snapshot)
-                            yield f"event: quotes_tick\ndata: {json.dumps({'quotes': q_snap})}\n\n"
                             top_h = await asyncio.to_thread(supervisor.news_wire.query, limit=1)
                             cur_head = str(top_h[0]["headline_id"]) if top_h else ""
                             if cur_head and cur_head != last_news_head:
@@ -1190,30 +1192,49 @@ def create_app(
     @app.get("/api/terminal/chart/{symbol}")
     def api_terminal_chart(
         symbol: str,
-        count: int = Query(default=60, ge=15, le=200),
+        count: int = Query(default=240, ge=15, le=1000),
         timeframe: str = Query(default="H1"),
+        before_ts: float | None = Query(default=None),
         include_studies: bool = Query(default=True),
     ) -> dict[str, Any]:
         q = supervisor.market_hub.get_quote(symbol)
         if q is None:
             raise HTTPException(status_code=404, detail=f"Unknown symbol '{symbol}'")
         tf = timeframe.upper().strip()
-        if tf not in ("M15", "H1", "H4", "D1", "W1"):
+        if tf not in ("M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1"):
             tf = "H1"
-        bars = supervisor.market_hub.get_historical_bars(q.symbol, count=count, timeframe=tf)
+        bars = supervisor.market_hub.get_historical_bars(
+            q.symbol, count=count, timeframe=tf, before_ts=before_ts
+        )
         open_pos = [
             p.to_dict()
             for p in supervisor._all_open_positions()
             if p.canonical_symbol == q.symbol
         ]
+        recent_closed: list[dict[str, Any]] = []
+        if before_ts is None:
+            try:
+                all_closed = supervisor.store.list_closed_trades(limit=120)
+                for ct in all_closed:
+                    ct_sym = str(getattr(ct, "canonical_symbol", None) or getattr(ct, "symbol", "")).upper()
+                    if ct_sym == q.symbol:
+                        recent_closed.append(ct.to_dict() if hasattr(ct, "to_dict") else dict(ct))
+                        if len(recent_closed) >= 20:
+                            break
+            except Exception:
+                recent_closed = []
+        tick_info = supervisor.market_hub.get_live_tick_snapshot().get(q.symbol, {})
         return {
             "ok": True,
             "symbol": q.symbol,
             "timeframe": tf,
-            "quote": q.to_dict(),
+            "before_ts": before_ts,
+            "has_more": len(bars) >= min(count, 20),
+            "quote": {**q.to_dict(), "bid": tick_info.get("bid", q.price), "ask": tick_info.get("ask", q.price), "spread": tick_info.get("spread", 0.0)},
             "bars": bars,
-            "studies": compute_chart_studies(bars, digits=q.digits) if include_studies else {},
+            "studies": compute_chart_studies(bars, digits=q.digits) if (include_studies and before_ts is None) else {},
             "open_positions": open_pos,
+            "recent_closed_trades": recent_closed,
         }
 
     @app.get("/api/terminal/compare")
@@ -1977,6 +1998,55 @@ def create_app(
                 z_threshold=body.z_threshold,
             ),
         }
+
+    @app.get("/api/terminal/pro/vol-desk")
+    def api_pro_vol_desk(symbol: str = Query(default="NVDA")) -> dict[str, Any]:
+        return {"ok": True, "vol_desk": supervisor.terminal.bloomberg_pro.build_vol_desk(symbol)}
+
+    @app.get("/api/terminal/pro/drsk")
+    def api_pro_drsk(
+        symbol: str = Query(default="TSLA"),
+        vol_override: float | None = Query(default=None),
+        debt_mult: float = Query(default=1.0, ge=0.2, le=4.0),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "drsk": supervisor.terminal.bloomberg_pro.build_drsk(
+                symbol, vol_override_pct=vol_override, debt_mult=debt_mult
+            ),
+        }
+
+    @app.get("/api/terminal/pro/macro-overlay")
+    def api_pro_macro_overlay(
+        symbols: str = Query(default="SPX500,XAUUSD,US10Y,DXY,WTI"),
+        timeframe: str = Query(default="D1"),
+        count: int = Query(default=240, ge=30, le=600),
+        normalize: bool = Query(default=True),
+    ) -> dict[str, Any]:
+        sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
+        return {
+            "ok": True,
+            "overlay": supervisor.terminal.bloomberg_pro.build_macro_overlay(
+                sym_list, timeframe=timeframe, count=count, normalize=normalize
+            ),
+        }
+
+    @app.get("/api/terminal/pro/fear-greed")
+    def api_pro_fear_greed() -> dict[str, Any]:
+        return {"ok": True, "fear_greed": supervisor.terminal.bloomberg_pro.build_fear_greed()}
+
+    @app.get("/api/terminal/pro/fxip")
+    def api_pro_fxip() -> dict[str, Any]:
+        open_pos = [p.to_dict() for p in supervisor._all_open_positions()]
+        return {"ok": True, "fxip": supervisor.terminal.bloomberg_pro.build_fxip_board(open_pos)}
+
+    @app.get("/api/terminal/pro/sector-wheel")
+    def api_pro_sector_wheel(scope: str = Query(default="NSE")) -> dict[str, Any]:
+        return {"ok": True, "wheel": supervisor.terminal.bloomberg_pro.build_sector_wheel(scope)}
+
+    @app.get("/api/terminal/pro/trade-viz")
+    def api_pro_trade_viz(hub: str = Query(default="US")) -> dict[str, Any]:
+        return {"ok": True, "trade_viz": supervisor.terminal.bloomberg_pro.build_trade_viz(hub)}
 
     @app.get("/api/terminal/v3/quantmind")
     def api_v3_quantmind(

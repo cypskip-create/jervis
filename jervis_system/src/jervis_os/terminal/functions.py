@@ -19,6 +19,7 @@ from .alt_data import (
 )
 from .analytics_port import PortfolioAnalyticsEngine
 from .askb import AskBCopilotEngine
+from .bloomberg_pro import BloombergProEngine
 from .bquant import BQuantLabEngine
 from .charts_studio import ChartStudioEngine
 from .deep_engines import BloombergDeepIntelligence
@@ -127,6 +128,7 @@ class TerminalFunctionsEngine:
             rms=self.rms,
         )
         self.predictions = PredictionMarketsFeed(allow_network=market_hub.allow_network)
+        self.bloomberg_pro = BloombergProEngine(market_hub=market_hub)
         # Terminal v3 Institutional Desks & Quant Engines
         self.alt_data = AlternativeDataEngine(market_hub=market_hub)
         self.fx_myq = FxMyQuotesEngine(market_hub=market_hub)

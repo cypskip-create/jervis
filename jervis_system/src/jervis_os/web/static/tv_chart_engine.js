@@ -1,12 +1,13 @@
-/* Jervis TradingView-Grade Interactive Chart Engine (tv_chart_engine.js)
+/* Jervis TradingView-Grade Interactive Chart Engine v2 (tv_chart_engine.js)
  *
- * Provides authentic TradingView chart interactivity across EVERY SVG chart in the terminal:
- *  - Smooth cursor-anchored mouse-wheel zoom (in/out)
+ * Authentic TradingView / Quantower chart interactivity across EVERY SVG chart in the terminal:
+ *  - Infinite left-scroll historical pagination via onReachLeftEdge(vp) + shiftViewport(svgEl, added)
+ *  - Smooth cursor-anchored mouse-wheel zoom (in/out) with optional right-edge future whitespace
  *  - Click-and-drag horizontal pan across historical bars (yields to active drawing tools)
- *  - Double-click anywhere to reset zoom/pan cleanly
- *  - Precision vertical + horizontal dashed crosshairs
- *  - Floating right-axis Price/Value Pill + bottom-axis Date/Time Pill
- *  - Collision-aware rich dark tooltip following the pointer
+ *  - TradingView-style Y-axis vertical drag scaling (grab right price axis to stretch/compress)
+ *  - Double-click anywhere to reset zoom/pan/Y-scale cleanly
+ *  - Viewport preservation when live ticks append bars or history prepends bars (never jumps!)
+ *  - Precision vertical + horizontal dashed crosshairs + axis pills + collision-aware dark tooltip
  *  - Scatter / Histogram / Bar / Q-Q / Graph nearest-point interactive inspection
  */
 (() => {
@@ -63,19 +64,51 @@
   function getViewport(svgEl, dataKey, totalLen, defaultVisible = null) {
     let vp = viewports.get(svgEl);
     const vis = Math.min(totalLen, Math.max(12, defaultVisible || totalLen));
-    if (!vp || vp.dataKey !== dataKey || vp.totalLen !== totalLen) {
+    if (!vp || vp.dataKey !== dataKey) {
       vp = {
         dataKey,
         totalLen,
         start: Math.max(0, totalLen - vis),
         end: totalLen,
+        rightPad: 0,
+        yScale: 1.0,
       };
       viewports.set(svgEl, vp);
     } else {
-      vp.start = Math.max(0, Math.min(totalLen - 10, vp.start));
-      vp.end = Math.max(vp.start + Math.min(10, totalLen), Math.min(totalLen, vp.end));
+      const prevTotal = vp.totalLen || totalLen;
+      const wasPinnedRight = vp.end >= prevTotal - 1;
+      vp.totalLen = totalLen;
+      if (wasPinnedRight && totalLen > prevTotal) {
+        const span = Math.max(12, vp.end - vp.start);
+        vp.end = totalLen;
+        vp.start = Math.max(0, totalLen - span);
+      } else {
+        vp.start = Math.max(0, Math.min(Math.max(0, totalLen - 10), vp.start));
+        vp.end = Math.max(vp.start + Math.min(10, totalLen), Math.min(totalLen, vp.end));
+      }
+      if (!Number.isFinite(vp.yScale) || vp.yScale <= 0) vp.yScale = 1.0;
+      if (!Number.isFinite(vp.rightPad)) vp.rightPad = 0;
     }
     return vp;
+  }
+
+  /**
+   * Shift an active viewport right by `addedCount` bars after prepending older historical bars
+   * so the user's current view and active drag never jump or flicker!
+   */
+  function shiftViewport(svgEl, addedCount, newTotalLen) {
+    if (!svgEl || !addedCount) return;
+    const vp = viewports.get(svgEl);
+    if (vp) {
+      vp.start = Math.max(0, vp.start + addedCount);
+      vp.end = Math.min(newTotalLen, vp.end + addedCount);
+      vp.totalLen = newTotalLen;
+    }
+    const st = dragStates.get(svgEl);
+    if (st && st.active) {
+      st.startStart += addedCount;
+      st.startEnd += addedCount;
+    }
   }
 
   function resetViewport(svgEl) {
@@ -90,7 +123,8 @@
 
   /**
    * Attach TradingView-style crosshair, Y-axis price pill, X-axis date pill, floating tooltip,
-   * mouse-wheel zoom, click-and-drag pan, and double-click reset to any time-series SVG chart.
+   * mouse-wheel zoom, click-and-drag pan, Y-axis drag scaling, infinite left-edge history backfill,
+   * and double-click reset to any time-series SVG chart.
    */
   function attachInteractiveViewport(svgEl, opts) {
     if (!svgEl) return;
@@ -116,9 +150,12 @@
       onHover = null,
       onLeave = null,
       onViewportChange = null,
+      onReachLeftEdge = null,
+      loadingHistory = false,
       canZoomPan = () => true,
       minBars = 14,
       barCentered = false,
+      maxRightPad = 14,
     } = opts;
 
     const iw = Math.max(1, width - pad.l - pad.r);
@@ -149,7 +186,7 @@
       "stroke-dasharray": "3,3",
       opacity: 0.72,
     });
-    const yPillW = Math.max(46, Math.min(72, pad.r - 2));
+    const yPillW = Math.max(48, Math.min(76, pad.r - 2));
     const yPillRect = svgCreate("rect", {
       x: width - pad.r + 1,
       y: 0,
@@ -169,12 +206,12 @@
     const xPillRect = svgCreate("rect", {
       x: 0,
       y: height - pad.b + 1,
-      width: 92,
+      width: 96,
       height: 16,
       rx: 2,
-      fill: "#1e293b",
+      fill: "#111827",
       stroke: "#ff9900",
-      "stroke-width": 0.8,
+      "stroke-width": 0.9,
     });
     const xPillText = svgCreate("text", {
       x: 0,
@@ -189,16 +226,28 @@
     ov.append(vLine, hLine, yPillRect, yPillText, xPillRect, xPillText);
     svgEl.appendChild(ov);
 
-    // Subtle zoom badge if zoomed in
-    if (onViewportChange && totalLen > 0 && sliceLen < totalLen) {
+    // Loading older history indicator pill on left edge
+    if (loadingHistory) {
+      const ld = svgCreate("g", { class: "jtv-hist-pill", "pointer-events": "none" });
+      ld.append(
+        svgCreate("rect", { x: pad.l + 6, y: pad.t + 6, width: 138, height: 18, rx: 3, fill: "rgba(10,14,22,0.92)", stroke: "#38bdf8", "stroke-width": 0.9 }),
+        Object.assign(svgCreate("text", { x: pad.l + 13, y: pad.t + 18, fill: "#38bdf8", "font-size": 8.8, "font-weight": 700, "font-family": "var(--font-mono)" }), { textContent: "◂ LOADING HISTORY…" })
+      );
+      svgEl.appendChild(ld);
+    }
+
+    // Subtle zoom/scroll badge + clickable "Jump to Live ->" button when scrolled back
+    const vpCur = viewports.get(svgEl);
+    const isScrolledBack = vpCur && vpCur.end < totalLen - 1;
+    if (onViewportChange && totalLen > 0 && (sliceLen < totalLen || isScrolledBack || (vpCur && Math.abs((vpCur.yScale || 1) - 1) > 0.04))) {
       const badge = svgCreate("g", { class: "jtv-zoom-badge", "pointer-events": "none" });
       const bRect = svgCreate("rect", {
         x: pad.l + 6,
         y: height - pad.b - 20,
-        width: 148,
+        width: 178,
         height: 16,
         rx: 3,
-        fill: "rgba(15,23,42,0.85)",
+        fill: "rgba(8,12,20,0.88)",
         stroke: "rgba(255,153,0,0.45)",
       });
       const bTxt = svgCreate("text", {
@@ -208,16 +257,41 @@
         "font-size": 8.5,
         "font-family": "var(--font-mono)",
       });
-      bTxt.textContent = `ZOOM ${sliceLen}/${totalLen} · Dbl-click reset`;
+      const yLbl = vpCur && Math.abs((vpCur.yScale || 1) - 1) > 0.04 ? ` · Y ${(vpCur.yScale).toFixed(1)}x` : "";
+      bTxt.textContent = `${sliceLen}/${totalLen}b${yLbl} · Dbl-click reset`;
       badge.append(bRect, bTxt);
       svgEl.appendChild(badge);
     }
 
+    if (onViewportChange && isScrolledBack) {
+      const liveBtn = svgCreate("g", { class: "jtv-live-jump", style: "cursor:pointer" });
+      const lx = width - pad.r - 92;
+      const ly = height - pad.b - 22;
+      liveBtn.append(
+        svgCreate("rect", { x: lx, y: ly, width: 86, height: 18, rx: 3, fill: "rgba(255,153,0,0.92)", stroke: "#fff", "stroke-width": 0.6 }),
+        Object.assign(svgCreate("text", { x: lx + 43, y: ly + 12, "text-anchor": "middle", fill: "#05070b", "font-size": 8.8, "font-weight": 800, "font-family": "var(--font-mono)" }), { textContent: "LIVE EDGE →" })
+      );
+      liveBtn.addEventListener("pointerdown", (ev) => {
+        ev.stopPropagation();
+        const vp = getViewport(svgEl, dataKey, totalLen);
+        const span = Math.max(minBars, vp.end - vp.start);
+        vp.end = totalLen;
+        vp.start = Math.max(0, totalLen - span);
+        vp.rightPad = 0;
+        onViewportChange(vp);
+      });
+      svgEl.appendChild(liveBtn);
+    }
+
     const existingDrag = dragStates.get(svgEl);
     let dragging = Boolean(existingDrag && existingDrag.active);
+    let dragMode = existingDrag ? existingDrag.mode : "pan"; // pan | yscale
     let dragStartX = existingDrag ? existingDrag.startX : 0;
+    let dragStartY = existingDrag ? existingDrag.startY : 0;
     let dragStartStart = existingDrag ? existingDrag.startStart : 0;
     let dragStartEnd = existingDrag ? existingDrag.startEnd : 0;
+    let dragStartRightPad = existingDrag ? existingDrag.startRightPad : 0;
+    let dragStartYScale = existingDrag ? existingDrag.startYScale : 1.0;
     let didPanMove = existingDrag ? existingDrag.didPanMove : false;
 
     const toSvgCoords = (e) => {
@@ -227,51 +301,91 @@
       return { sx, sy, rect };
     };
 
+    const maybeTriggerLeftBackfill = (vp) => {
+      if (typeof onReachLeftEdge === "function" && vp.start <= 18) {
+        onReachLeftEdge(vp);
+      }
+    };
+
     const onPointerMove = (e) => {
       const { sx, sy, rect } = toSvgCoords(e);
       if (dragging && onViewportChange && totalLen > minBars) {
+        const st = dragStates.get(svgEl);
+        if (dragMode === "yscale") {
+          const dyPx = e.clientY - dragStartY;
+          if (Math.abs(dyPx) > 2) {
+            didPanMove = true;
+            if (st) st.didPanMove = true;
+          }
+          const vp = getViewport(svgEl, dataKey, totalLen);
+          const nextScale = Math.max(0.35, Math.min(4.0, dragStartYScale * Math.exp(dyPx * 0.006)));
+          if (Math.abs(nextScale - (vp.yScale || 1.0)) > 0.01) {
+            vp.yScale = nextScale;
+            hideTooltip();
+            onViewportChange(vp);
+          }
+          return;
+        }
+
         const dxPx = e.clientX - dragStartX;
         if (Math.abs(dxPx) > 3) {
           didPanMove = true;
-          const st = dragStates.get(svgEl);
           if (st) st.didPanMove = true;
         }
-        const span = Math.max(minBars, dragStartEnd - dragStartStart);
+        const curStartStart = st ? st.startStart : dragStartStart;
+        const curStartEnd = st ? st.startEnd : dragStartEnd;
+        const span = Math.max(minBars, curStartEnd - curStartStart);
         const barsPerPx = span / Math.max(rect.width * (iw / width), 40);
         const shift = Math.round(-dxPx * barsPerPx);
-        let ns = dragStartStart + shift;
-        let ne = dragStartEnd + shift;
+        let ns = curStartStart + shift;
+        let ne = curStartEnd + shift;
+        let nextRightPad = dragStartRightPad;
+
+        if (ne > totalLen) {
+          const overflow = ne - totalLen;
+          nextRightPad = Math.min(maxRightPad, Math.max(0, overflow));
+          ne = totalLen;
+          ns = Math.max(0, totalLen - span);
+        } else {
+          nextRightPad = 0;
+        }
         if (ns < 0) {
           ne -= ns;
           ns = 0;
         }
-        if (ne > totalLen) {
-          ns -= ne - totalLen;
-          ne = totalLen;
-        }
         ns = Math.max(0, ns);
         ne = Math.min(totalLen, Math.max(ns + minBars, ne));
         const vp = getViewport(svgEl, dataKey, totalLen);
-        if (ns !== vp.start || ne !== vp.end) {
+        if (ns !== vp.start || ne !== vp.end || nextRightPad !== (vp.rightPad || 0)) {
           vp.start = ns;
           vp.end = ne;
+          vp.rightPad = nextRightPad;
           hideTooltip();
+          maybeTriggerLeftBackfill(vp);
           onViewportChange(vp);
+        } else if (ns <= 18) {
+          maybeTriggerLeftBackfill(vp);
         }
         return;
+      }
+
+      // Hover cursor hint over right price axis
+      if (onViewportChange && canZoomPan()) {
+        svgEl.style.cursor = sx >= width - pad.r ? "ns-resize" : "grab";
       }
 
       if (sliceLen <= 0) return;
       const clampedX = Math.max(pad.l, Math.min(width - pad.r, sx));
       const clampedY = Math.max(pad.t, Math.min(height - pad.b, sy));
       const fracX = (clampedX - pad.l) / iw;
+      const effLen = sliceLen + Math.max(0, Math.round((vpCur?.rightPad || 0)));
       const localIdx = barCentered
-        ? Math.max(0, Math.min(sliceLen - 1, Math.floor(fracX * sliceLen)))
-        : Math.max(0, Math.min(sliceLen - 1, Math.round(fracX * Math.max(1, sliceLen - 1))));
+        ? Math.max(0, Math.min(sliceLen - 1, Math.floor(fracX * effLen)))
+        : Math.max(0, Math.min(sliceLen - 1, Math.round(fracX * Math.max(1, effLen - 1))));
       const snapX = barCentered
-        ? pad.l + ((localIdx + 0.5) / Math.max(1, sliceLen)) * iw
-        : sliceLen > 1
-        ? pad.l + (localIdx / (sliceLen - 1)) * iw
+        ? pad.l + ((localIdx + 0.5) / Math.max(1, effLen)) * iw
+        : effLen > 1
+        ? pad.l + (localIdx / (effLen - 1)) * iw
         : pad.l + iw / 2;
       const valAtY = maxVal - ((clampedY - pad.t) / ih) * (maxVal - minVal);
 
@@ -285,7 +399,7 @@
       yPillText.textContent = String(formatY(valAtY)).slice(0, 10);
 
       const xLbl = String(getXLabel(localIdx) || "");
-      const xW = Math.max(54, Math.min(122, xLbl.length * 5.8 + 12));
+      const xW = Math.max(58, Math.min(128, xLbl.length * 5.8 + 12));
       const xBoxX = Math.max(pad.l, Math.min(width - pad.r - xW, snapX - xW / 2));
       xPillRect.setAttribute("x", xBoxX.toFixed(1));
       xPillRect.setAttribute("width", xW.toFixed(1));
@@ -313,20 +427,29 @@
 
     const onPointerDown = (e) => {
       if (e.button !== 0 || !onViewportChange || !canZoomPan() || totalLen <= minBars) return;
+      const { sx } = toSvgCoords(e);
       const vp = getViewport(svgEl, dataKey, totalLen);
       dragging = true;
       didPanMove = false;
+      dragMode = sx >= width - pad.r ? "yscale" : "pan";
       dragStartX = e.clientX;
+      dragStartY = e.clientY;
       dragStartStart = vp.start;
       dragStartEnd = vp.end;
+      dragStartRightPad = vp.rightPad || 0;
+      dragStartYScale = vp.yScale || 1.0;
       dragStates.set(svgEl, {
         active: true,
+        mode: dragMode,
         startX: e.clientX,
+        startY: e.clientY,
         startStart: vp.start,
         startEnd: vp.end,
+        startRightPad: dragStartRightPad,
+        startYScale: dragStartYScale,
         didPanMove: false,
       });
-      svgEl.style.cursor = "grabbing";
+      svgEl.style.cursor = dragMode === "yscale" ? "ns-resize" : "grabbing";
       window.addEventListener("pointerup", onPointerUp);
       try {
         svgEl.setPointerCapture(e.pointerId);
@@ -359,7 +482,10 @@
       const curSpan = vp.end - vp.start;
       const factor = e.deltaY > 0 ? 1.18 : 0.84;
       const nextSpan = Math.max(minBars, Math.min(totalLen, Math.round(curSpan * factor)));
-      if (nextSpan === curSpan) return;
+      if (nextSpan === curSpan) {
+        if (e.deltaY > 0 && vp.start <= 18) maybeTriggerLeftBackfill(vp);
+        return;
+      }
       const anchorIdx = vp.start + curSpan * anchor;
       let ns = Math.round(anchorIdx - nextSpan * anchor);
       let ne = ns + nextSpan;
@@ -373,6 +499,7 @@
       }
       vp.start = Math.max(0, ns);
       vp.end = Math.min(totalLen, Math.max(vp.start + minBars, ne));
+      maybeTriggerLeftBackfill(vp);
       onViewportChange(vp);
     };
 
@@ -382,10 +509,10 @@
       resetViewport(svgEl);
       const vp = getViewport(svgEl, dataKey, totalLen);
       onViewportChange(vp);
-      window.JervisApp?.toast?.("Chart zoom & pan reset");
+      window.JervisApp?.toast?.("Chart zoom, pan & Y-scale reset");
     };
 
-    svgEl.style.cursor = dragging ? "grabbing" : onViewportChange && canZoomPan() ? "grab" : "crosshair";
+    svgEl.style.cursor = dragging ? (dragMode === "yscale" ? "ns-resize" : "grabbing") : onViewportChange && canZoomPan() ? "grab" : "crosshair";
     svgEl.style.userSelect = "none";
     svgEl.addEventListener("pointermove", onPointerMove);
     svgEl.addEventListener("pointerleave", onPointerLeave);
@@ -456,47 +583,55 @@
     };
 
     const onMove = (e) => {
-      const pt = findNearest(e);
-      activePt = pt;
-      if (!pt) {
+      const hit = findNearest(e);
+      activePt = hit;
+      if (!hit) {
         ring.setAttribute("visibility", "hidden");
         hideTooltip();
         return;
       }
-      ring.setAttribute("cx", pt.x.toFixed(1));
-      ring.setAttribute("cy", pt.y.toFixed(1));
+      ring.setAttribute("cx", hit.x.toFixed(1));
+      ring.setAttribute("cy", hit.y.toFixed(1));
       ring.setAttribute("visibility", "visible");
-      const tip = getOrCreateTooltip();
-      tip.innerHTML = pt.html;
-      positionTooltip(tip, e.clientX, e.clientY);
+      if (hit.html) {
+        const tip = getOrCreateTooltip();
+        tip.innerHTML = hit.html;
+        positionTooltip(tip, e.clientX, e.clientY);
+      }
     };
+
     const onLeave = () => {
       activePt = null;
       ring.setAttribute("visibility", "hidden");
       hideTooltip();
     };
-    const onClk = () => {
-      if (activePt && typeof onClick === "function") onClick(activePt);
+
+    const onClickFn = (e) => {
+      if (typeof onClick === "function") {
+        const hit = activePt || findNearest(e);
+        if (hit) onClick(hit);
+      }
     };
 
-    svgEl.style.cursor = "crosshair";
+    svgEl.style.cursor = typeof onClick === "function" ? "pointer" : "crosshair";
     svgEl.addEventListener("pointermove", onMove);
     svgEl.addEventListener("pointerleave", onLeave);
-    if (onClick) svgEl.addEventListener("click", onClk);
+    if (typeof onClick === "function") svgEl.addEventListener("click", onClickFn);
 
     cleanupFns.set(svgEl, () => {
       svgEl.removeEventListener("pointermove", onMove);
       svgEl.removeEventListener("pointerleave", onLeave);
-      if (onClick) svgEl.removeEventListener("click", onClk);
+      svgEl.removeEventListener("click", onClickFn);
     });
   }
 
   window.JervisChartFX = {
     getViewport,
+    shiftViewport,
     resetViewport,
     attachInteractiveViewport,
     attachPointTooltip,
-    fmtTs,
     hideTooltip,
+    fmtTs,
   };
 })();

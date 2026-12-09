@@ -624,6 +624,9 @@ class SimulatedVenueAdapter(VenueAdapter):
         canonical_symbol: str,
         timeframe: str = "H1",
         count: int = 120,
+        *,
+        before_ts: float | None = None,
+        include_forming: bool = True,
     ) -> list[dict[str, float]]:
         sym = canonicalize_symbol(canonical_symbol)
         spec = self.registry.get(sym)
@@ -632,11 +635,13 @@ class SimulatedVenueAdapter(VenueAdapter):
             if q is None:
                 return []
             anchor = q.mid
-            tf_mult = {"M15": 0.45, "H1": 1.0, "H4": 2.1, "D1": 4.2}.get(timeframe.upper(), 1.0)
+            tf_u = timeframe.upper().strip()
+            tf_mult = {"M1": 0.16, "M5": 0.30, "M15": 0.45, "M30": 0.70, "H1": 1.0, "H4": 2.1, "D1": 4.2, "W1": 7.5}.get(tf_u, 1.0)
             base_pip_vol = (
                 12.0 if spec.asset_class is AssetClass.FOREX else (80.0 if sym == "XAUUSD" else 45.0)
             ) * tf_mult
-            local_rng = random.Random(hash((sym, timeframe.upper())) & 0xFFFFFFFF)
+            seed_b = int(before_ts // 3600) if before_ts else 0
+            local_rng = random.Random(hash((sym, tf_u, seed_b)) & 0xFFFFFFFF)
             closes: list[float] = [anchor]
             for _ in range(max(20, count) - 1):
                 prev = closes[-1]
@@ -647,12 +652,17 @@ class SimulatedVenueAdapter(VenueAdapter):
             hist = self._price_history.get(sym, [])
             if len(hist) >= 3:
                 closes[-1] = anchor
+            tf_sec = {"M1": 60.0, "M5": 300.0, "M15": 900.0, "M30": 1800.0, "H1": 3600.0, "H4": 14400.0, "D1": 86400.0, "W1": 604800.0}.get(tf_u, 3600.0)
+            now_ep = datetime.now(UTC).timestamp()
+            end_ep = float(before_ts - tf_sec) if (before_ts is not None and before_ts > 1e8) else now_ep
+            n_tot = len(closes)
             bars: list[dict[str, float]] = []
             prev_c = closes[0]
             for idx, c in enumerate(closes):
                 wick = abs(local_rng.gauss(0.35, 0.2)) * base_pip_vol * spec.pip_size
                 hi = max(prev_c, c) + wick
                 lo = max(spec.pip_size, min(prev_c, c) - wick)
+                bar_ts = end_ep - (n_tot - 1 - idx) * tf_sec
                 bars.append(
                     {
                         "open": round(prev_c, spec.digits),
@@ -660,7 +670,7 @@ class SimulatedVenueAdapter(VenueAdapter):
                         "low": round(lo, spec.digits),
                         "close": round(c, spec.digits),
                         "volume": float(round(100.0 + local_rng.random() * 400.0, 1)),
-                        "ts": float(idx),
+                        "ts": round(bar_ts, 1),
                     }
                 )
                 prev_c = c

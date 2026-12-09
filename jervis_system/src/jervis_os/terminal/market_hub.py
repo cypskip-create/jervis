@@ -47,6 +47,7 @@ _YAHOO_SYMBOL_MAP: dict[str, str] = {
     "EURGBP": "EURGBP=X",
     "EURJPY": "EURJPY=X",
     "GBPJPY": "GBPJPY=X",
+    "AUDJPY": "AUDJPY=X",
     "USDKES": "KES=X",
     "NAS100": "^NDX",
     "SPX500": "^GSPC",
@@ -54,6 +55,7 @@ _YAHOO_SYMBOL_MAP: dict[str, str] = {
     "UK100": "^FTSE",
     "DAX40": "^GDAXI",
     "DXY": "DX-Y.NYB",
+    "VIX": "^VIX",
     "XAUUSD": "GC=F",
     "XAGUSD": "SI=F",
     "WTI": "CL=F",
@@ -139,6 +141,7 @@ _FOREX_SEED: tuple[tuple[str, str, float, float, int], ...] = (
     ("EURGBP", "Euro / British Pound", 0.8551, 0.8553, 5),
     ("EURJPY", "Euro / Japanese Yen", 164.19, 164.38, 3),
     ("GBPJPY", "British Pound / Japanese Yen", 192.01, 192.20, 3),
+    ("AUDJPY", "Australian Dollar / Japanese Yen", 99.15, 98.85, 3),
     ("USDKES", "US Dollar / Kenyan Shilling", 130.12, 130.08, 2),
     ("EURKES", "Euro / Kenyan Shilling", 141.12, 140.72, 2),
     ("GBPKES", "British Pound / Kenyan Shilling", 165.02, 164.54, 2),
@@ -151,6 +154,7 @@ _MACRO_INDICES_COMMODITIES_SEED: tuple[tuple[str, str, MarketSegment, str, float
     ("UK100", "FTSE 100 Index", MarketSegment.INDICES, "Europe", 8_312.40, 8_289.00, 2),
     ("DAX40", "DAX 40 Index", MarketSegment.INDICES, "Europe", 19_985.0, 19_860.0, 2),
     ("DXY", "US Dollar Index", MarketSegment.INDICES, "FX Benchmark", 106.15, 106.42, 2),
+    ("VIX", "CBOE Volatility Index (VIX)", MarketSegment.INDICES, "Volatility", 15.80, 16.20, 2),
     ("XAUUSD", "Spot Gold (oz)", MarketSegment.COMMODITIES, "Precious Metals", 2_645.50, 2_628.40, 2),
     ("XAGUSD", "Spot Silver (oz)", MarketSegment.COMMODITIES, "Precious Metals", 31.18, 30.82, 3),
     ("WTI", "WTI Crude Oil", MarketSegment.COMMODITIES, "Energy", 69.85, 70.40, 2),
@@ -307,6 +311,98 @@ def compute_chart_studies(bars: list[dict[str, float]], *, digits: int = 2) -> d
                 al = (al * 13.0 + losses[i - 1]) / 14.0
             rsi14[i] = round(100.0 if al <= 1e-12 else 100.0 - (100.0 / (1.0 + ag / al)), 1)
 
+    # Rolling Session/Anchored VWAP + +/- 1.5 sigma bands (Quantower / Institutional)
+    vwap: list[float] = []
+    vwap_up: list[float] = []
+    vwap_lo: list[float] = []
+    cum_pv = 0.0
+    cum_v = 0.0
+    cum_p2v = 0.0
+    last_day = -1
+    for i in range(n):
+        tp_i = (highs[i] + lows[i] + closes[i]) / 3.0
+        vol_i = max(1.0, float(bars[i].get("volume", 1.0) or 1.0))
+        ts_i = float(bars[i].get("ts", 0.0) or 0.0)
+        day_k = int(ts_i // 86400) if ts_i > 1e8 else (i // 24)
+        if day_k != last_day and n >= 30:
+            cum_pv = 0.0
+            cum_v = 0.0
+            cum_p2v = 0.0
+            last_day = day_k
+        cum_pv += tp_i * vol_i
+        cum_v += vol_i
+        cum_p2v += (tp_i * tp_i) * vol_i
+        vw = cum_pv / max(cum_v, 1e-9)
+        var_vw = max(0.0, (cum_p2v / max(cum_v, 1e-9)) - (vw * vw))
+        sd_vw = var_vw**0.5
+        vwap.append(round(vw, digits))
+        vwap_up.append(round(vw + 1.5 * sd_vw, digits))
+        vwap_lo.append(round(vw - 1.5 * sd_vw, digits))
+
+    # LuxAlgo-inspired Oscillator Matrix (HyperWave normalized momentum + Signal + Money Flow)
+    lux_raw: list[float] = []
+    for i in range(n):
+        w0 = max(0, i - 13)
+        hi_w = max(highs[w0 : i + 1])
+        lo_w = min(lows[w0 : i + 1])
+        stoch = 50.0 if (hi_w - lo_w) <= 1e-12 else ((closes[i] - lo_w) / (hi_w - lo_w)) * 100.0
+        lux_raw.append(0.55 * rsi14[i] + 0.45 * stoch)
+    lux_hw = [round(x, 1) for x in _ema(lux_raw, 5)]
+    lux_sig = [round(x, 1) for x in _ema(lux_hw, 8)]
+    lux_flow: list[float] = []
+    for i in range(n):
+        rng_i = max(1e-9, highs[i] - lows[i])
+        clv_i = ((closes[i] - lows[i]) - (highs[i] - closes[i])) / rng_i  # [-1, +1]
+        lux_flow.append(round(50.0 + clv_i * 40.0, 1))
+    lux_flow = [round(x, 1) for x in _ema(lux_flow, 9)]
+
+    # LuxAlgo-inspired Smart Money Concepts (Strictly Causal BOS/CHoCH, Order Blocks & FVGs)
+    smc_breaks: list[dict[str, Any]] = []
+    smc_obs: list[dict[str, Any]] = []
+    smc_fvgs: list[dict[str, Any]] = []
+    if n >= 20:
+        piv = 4
+        last_sh: tuple[int, float] | None = None
+        last_sl: tuple[int, float] | None = None
+        trend_dir = 0
+        for i in range(piv * 2, n):
+            c_idx = i - piv
+            ch = highs[c_idx]
+            cl = lows[c_idx]
+            if all(highs[j] <= ch for j in range(c_idx - piv, c_idx + piv + 1)):
+                last_sh = (c_idx, ch)
+            if all(lows[j] >= cl for j in range(c_idx - piv, c_idx + piv + 1)):
+                last_sl = (c_idx, cl)
+            if last_sh is not None and closes[i] > last_sh[1] and closes[i - 1] <= last_sh[1]:
+                kind = "CHoCH" if trend_dir == -1 else "BOS"
+                trend_dir = 1
+                smc_breaks.append({"kind": kind, "dir": "BULL", "from_idx": last_sh[0], "to_idx": i, "price": round(last_sh[1], digits)})
+                # Last bearish candle before impulse = Bullish Order Block
+                for k in range(i - 1, max(last_sh[0] - 1, i - 10), -1):
+                    if float(bars[k]["close"]) < float(bars[k]["open"]):
+                        smc_obs.append({"dir": "BULL", "idx": k, "high": round(highs[k], digits), "low": round(lows[k], digits)})
+                        break
+                last_sh = None
+            elif last_sl is not None and closes[i] < last_sl[1] and closes[i - 1] >= last_sl[1]:
+                kind = "CHoCH" if trend_dir == 1 else "BOS"
+                trend_dir = -1
+                smc_breaks.append({"kind": kind, "dir": "BEAR", "from_idx": last_sl[0], "to_idx": i, "price": round(last_sl[1], digits)})
+                for k in range(i - 1, max(last_sl[0] - 1, i - 10), -1):
+                    if float(bars[k]["close"]) > float(bars[k]["open"]):
+                        smc_obs.append({"dir": "BEAR", "idx": k, "high": round(highs[k], digits), "low": round(lows[k], digits)})
+                        break
+                last_sl = None
+        # Fair Value Gaps (unmitigated recent FVGs)
+        for i in range(max(2, n - 80), n):
+            if lows[i] > highs[i - 2]:
+                gap_lo, gap_hi = highs[i - 2], lows[i]
+                if not any(lows[m] <= gap_lo for m in range(i + 1, n)):
+                    smc_fvgs.append({"dir": "BULL", "idx": i - 1, "high": round(gap_hi, digits), "low": round(gap_lo, digits)})
+            elif highs[i] < lows[i - 2]:
+                gap_lo, gap_hi = highs[i], lows[i - 2]
+                if not any(highs[m] >= gap_hi for m in range(i + 1, n)):
+                    smc_fvgs.append({"dir": "BEAR", "idx": i - 1, "high": round(gap_hi, digits), "low": round(gap_lo, digits)})
+
     split = max(1, n // 2)
     pwh = round(max(highs[:split]), digits)
     pwl = round(min(lows[:split]), digits)
@@ -316,6 +412,9 @@ def compute_chart_studies(bars: list[dict[str, float]], *, digits: int = 2) -> d
         "ema20": ema20,
         "ema50": ema50,
         "ema200": ema200,
+        "vwap": vwap,
+        "vwap_upper": vwap_up,
+        "vwap_lower": vwap_lo,
         "donchian_high": donch_hi,
         "donchian_low": donch_lo,
         "bb_upper": bb_up,
@@ -325,6 +424,12 @@ def compute_chart_studies(bars: list[dict[str, float]], *, digits: int = 2) -> d
         "macd_signal": macd_sig,
         "macd_hist": macd_hist,
         "ret_pct_hist": ret_hist,
+        "lux_hyperwave": lux_hw,
+        "lux_signal": lux_sig,
+        "lux_flow": lux_flow,
+        "smc_breaks": smc_breaks[-12:],
+        "smc_obs": smc_obs[-6:],
+        "smc_fvgs": smc_fvgs[-8:],
         "levels": {
             "weekly_open": weekly_open,
             "pwh": pwh,
@@ -352,6 +457,7 @@ class MarketDataHub:
         self._lock = threading.RLock()
         self._rng = random.Random(seed)
         self._quotes: dict[str, MarketQuote] = {}
+        self._live_bid_ask: dict[str, tuple[float, float]] = {}
         self._bar_cache: dict[tuple[str, str], tuple[float, list[dict[str, float]]]] = {}
         self._last_refresh_mono: dict[str, float] = {}
         self._last_venue_sync_mono: float = 0.0
@@ -479,11 +585,11 @@ class MarketDataHub:
             )
 
     def sync_from_primary_venue(self, *, force: bool = False) -> None:
-        """Overlay live quotes from connected MT5 / Simulated venue (1s throttle for real-time speed)."""
+        """Overlay live quotes (bid/ask/mid) from connected MT5 / Simulated venue (0.5s throttle)."""
         if self.primary_venue is None:
             return
         now_m = time.monotonic()
-        if not force and (now_m - self._last_venue_sync_mono) < 1.0:
+        if not force and (now_m - self._last_venue_sync_mono) < 0.5:
             return
         self._last_venue_sync_mono = now_m
         with self._lock:
@@ -492,16 +598,17 @@ class MarketDataHub:
                 for sym, q in self._quotes.items()
                 if q.market in (MarketSegment.FOREX, MarketSegment.COMMODITIES, MarketSegment.INDICES)
             ]
-        updates: dict[str, float] = {}
+        updates: dict[str, tuple[float, float, float]] = {}
         for sym in target_syms:
             bid, ask = self.primary_venue.get_quote(sym)
             if bid > 0 and ask > 0:
-                updates[sym] = (bid + ask) * 0.5
+                updates[sym] = (bid, ask, (bid + ask) * 0.5)
         if not updates:
             return
         now_iso = utc_now_iso()
         with self._lock:
-            for sym, mid in updates.items():
+            for sym, (bid, ask, mid) in updates.items():
+                self._live_bid_ask[sym] = (bid, ask)
                 q = self._quotes.get(sym)
                 if q is not None:
                     q.price = mid
@@ -522,7 +629,7 @@ class MarketDataHub:
         now_mono = time.monotonic()
 
         def _fetch_crypto() -> str:
-            if not force and (now_mono - self._last_refresh_mono.get("crypto", 0.0)) < min(8.0, self.cache_ttl_seconds):
+            if not force and (now_mono - self._last_refresh_mono.get("crypto", 0.0)) < min(2.5, self.cache_ttl_seconds):
                 return "cached"
             try:
                 with self._lock:
@@ -687,10 +794,10 @@ class MarketDataHub:
             if not force and (now_mono - self._last_refresh_mono.get("yahoo_core", 0.0)) < min(25.0, self.cache_ttl_seconds):
                 return "cached"
             yahoo_targets = (
-                "NAS100", "SPX500", "US30", "UK100", "DAX40", "DXY",
+                "NAS100", "SPX500", "US30", "UK100", "DAX40", "DXY", "VIX",
                 "XAUUSD", "XAGUSD", "WTI", "BRENT", "NATGAS",
                 "US3M", "US5Y", "US10Y", "US30Y",
-                "EURUSD", "GBPUSD", "USDJPY", "USDCAD", "AUDUSD",
+                "EURUSD", "GBPUSD", "USDJPY", "USDCAD", "AUDUSD", "AUDJPY", "USDCHF",
                 "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AVGO", "AMD", "QQQ", "SPY",
             )
             with ThreadPoolExecutor(max_workers=12) as pool:
@@ -832,12 +939,54 @@ class MarketDataHub:
         return status
 
     def get_live_tick_snapshot(self) -> dict[str, dict[str, Any]]:
-        """Lightweight quote snapshot for sub-second SSE live price ticks in the terminal UI."""
+        """Lightweight quote snapshot (with live bid/ask/spread) for 1s SSE streaming in the terminal UI."""
         self.sync_from_primary_venue()
+        # Fast non-blocking Binance crypto tick refresh if stale > 3s
+        now_m = time.monotonic()
+        if self.allow_network and (now_m - self._last_refresh_mono.get("crypto", 0.0)) >= 3.0:
+            try:
+                with self._lock:
+                    crypto_syms = [q.symbol for q in self._quotes.values() if q.market is MarketSegment.CRYPTO]
+                sym_param = "[" + ",".join(f'"{s}"' for s in crypto_syms) + "]"
+                resp = self._http.get(
+                    "https://api.binance.com/api/v3/ticker/bookTicker",
+                    params={"symbols": sym_param},
+                    timeout=1.5,
+                )
+                if resp.status_code == 200:
+                    rows = resp.json()
+                    now_iso = utc_now_iso()
+                    with self._lock:
+                        for row in rows:
+                            s = str(row.get("symbol", "")).upper()
+                            b = float(row.get("bidPrice") or 0.0)
+                            a = float(row.get("askPrice") or 0.0)
+                            if s in self._quotes and b > 0 and a > 0:
+                                mid = (b + a) * 0.5
+                                self._live_bid_ask[s] = (b, a)
+                                q = self._quotes[s]
+                                q.price = mid
+                                q.change = mid - q.prev_close
+                                q.change_pct = (q.change / q.prev_close) * 100.0 if q.prev_close else 0.0
+                                q.source = "binance_book"
+                                q.updated_at = now_iso
+                        self._last_refresh_mono["crypto"] = now_m
+            except Exception:
+                pass
         with self._lock:
-            return {
-                sym: {
+            out: dict[str, dict[str, Any]] = {}
+            for sym, q in self._quotes.items():
+                ba = self._live_bid_ask.get(sym)
+                if ba is not None:
+                    bid, ask = ba
+                else:
+                    half_sp = q.price * (0.00012 if q.market is MarketSegment.FOREX else 0.00025)
+                    bid, ask = max(0.0, q.price - half_sp), q.price + half_sp
+                out[sym] = {
                     "price": round(q.price, q.digits),
+                    "bid": round(bid, q.digits),
+                    "ask": round(ask, q.digits),
+                    "spread": round(max(0.0, ask - bid), q.digits),
                     "change": round(q.change, q.digits),
                     "change_pct": round(q.change_pct, 2),
                     "digits": q.digits,
@@ -845,19 +994,30 @@ class MarketDataHub:
                     "source": q.source,
                     "updated_at": q.updated_at,
                 }
-                for sym, q in self._quotes.items()
-            }
+            return out
 
     def _fetch_binance_bars(
-        self, sym: str, count: int, *, timeframe: str = "H1"
+        self, sym: str, count: int, *, timeframe: str = "H1", before_ts: float | None = None
     ) -> list[dict[str, float]]:
-        interval_map = {"M15": "15m", "H1": "1h", "H4": "4h", "D1": "1d", "W1": "1w"}
+        interval_map = {
+            "M1": "1m",
+            "M5": "5m",
+            "M15": "15m",
+            "M30": "30m",
+            "H1": "1h",
+            "H4": "4h",
+            "D1": "1d",
+            "W1": "1w",
+        }
         tf = timeframe.upper().strip()
         b_int = interval_map.get(tf, "1h")
+        params: dict[str, Any] = {"symbol": sym, "interval": b_int, "limit": max(20, min(count, 500))}
+        if before_ts is not None and before_ts > 0:
+            params["endTime"] = int(before_ts * 1000) - 1
         try:
             resp = self._http.get(
                 "https://api.binance.com/api/v3/klines",
-                params={"symbol": sym, "interval": b_int, "limit": max(20, min(count, 200))},
+                params=params,
                 timeout=3.5,
             )
             if resp.status_code != 200:
@@ -865,6 +1025,9 @@ class MarketDataHub:
             raw = resp.json()
             bars: list[dict[str, float]] = []
             for row in raw:
+                ts_s = float(row[0]) / 1000.0
+                if before_ts is not None and ts_s >= before_ts:
+                    continue
                 bars.append(
                     {
                         "open": float(row[1]),
@@ -872,10 +1035,10 @@ class MarketDataHub:
                         "low": float(row[3]),
                         "close": float(row[4]),
                         "volume": float(row[5]),
-                        "ts": float(row[0]) / 1000.0,
+                        "ts": ts_s,
                     }
                 )
-            if bars:
+            if bars and before_ts is None:
                 with self._lock:
                     self._bar_cache[(sym, tf)] = (time.monotonic(), bars)
                     q = self._quotes.get(sym)
@@ -891,23 +1054,35 @@ class MarketDataHub:
             return []
 
     def _fetch_yahoo_bars(
-        self, sym: str, count: int, *, timeframe: str = "H1"
+        self, sym: str, count: int, *, timeframe: str = "H1", before_ts: float | None = None
     ) -> list[dict[str, float]]:
         y_sym = _YAHOO_SYMBOL_MAP.get(sym)
         if not y_sym:
             return []
         tf = timeframe.upper().strip()
         y_params = {
-            "M15": ("5d", "15m"),
-            "H1": ("1mo", "1h"),
-            "H4": ("1mo", "1h"),
-            "D1": ("6mo", "1d"),
-            "W1": ("2y", "1wk"),
-        }.get(tf, ("5d", "1h"))
+            "M1": ("5d", "1m", 60),
+            "M5": ("1mo", "5m", 300),
+            "M15": ("1mo", "15m", 900),
+            "M30": ("1mo", "30m", 1800),
+            "H1": ("3mo", "1h", 3600),
+            "H4": ("6mo", "1h", 14400),
+            "D1": ("2y", "1d", 86400),
+            "W1": ("10y", "1wk", 604800),
+        }.get(tf, ("1mo", "1h", 3600))
+        req_params: dict[str, Any] = {"interval": y_params[1]}
+        if before_ts is not None and before_ts > 0:
+            p2 = int(before_ts) - 1
+            lookback_sec = max(int(count) * y_params[2] * 2, 86400 * 7)
+            p1 = max(946684800, p2 - lookback_sec)
+            req_params["period1"] = p1
+            req_params["period2"] = p2
+        else:
+            req_params["range"] = y_params[0]
         try:
             resp = self._http.get(
                 f"https://query1.finance.yahoo.com/v8/finance/chart/{y_sym}",
-                params={"range": y_params[0], "interval": y_params[1]},
+                params=req_params,
                 timeout=3.5,
             )
             if resp.status_code != 200:
@@ -928,6 +1103,9 @@ class MarketDataHub:
                 c = closes[i]
                 if c is None or float(c) <= 0:
                     continue
+                ts_v = float(timestamps[i])
+                if before_ts is not None and ts_v >= before_ts:
+                    continue
                 o = float(opens[i]) if i < len(opens) and opens[i] is not None else float(c)
                 h = float(highs[i]) if i < len(highs) and highs[i] is not None else max(o, float(c))
                 lo = float(lows[i]) if i < len(lows) and lows[i] is not None else min(o, float(c))
@@ -939,7 +1117,7 @@ class MarketDataHub:
                         "low": lo,
                         "close": float(c),
                         "volume": v,
-                        "ts": float(timestamps[i]),
+                        "ts": ts_v,
                     }
                 )
             if bars and tf == "H4":
@@ -961,34 +1139,33 @@ class MarketDataHub:
                 bars = agg
             if bars:
                 bars = bars[-max(20, count) :]
-                meta = result.get("meta") or {}
-                with self._lock:
-                    self._bar_cache[(sym, tf)] = (time.monotonic(), bars)
-                    q = self._quotes.get(sym)
-                    if q is not None and not q.source.startswith("venue:"):
-                        px = float(meta.get("regularMarketPrice") or bars[-1]["close"])
-                        # Prefer true 1-day previous close; chartPreviousClose on multi-week charts is 1mo+ stale!
-                        prev_raw = meta.get("regularMarketPreviousClose") or meta.get("previousClose")
-                        if prev_raw and float(prev_raw) > 0:
-                            prev = float(prev_raw)
-                        elif len(bars) >= 2:
-                            # Estimate 1-session prior close from fetched bars (last D1 bar or ~1 trading day back on H1)
-                            back_idx = -2 if tf in ("D1", "W1") else max(-len(bars), -min(len(bars), 8))
-                            prev = float(bars[back_idx]["close"])
-                        else:
-                            prev = q.prev_close
-                        if px > 0:
-                            q.price = px
-                            if prev > 0:
-                                q.prev_close = prev
-                            q.change = q.price - q.prev_close
-                            q.change_pct = (q.change / q.prev_close) * 100.0 if q.prev_close else 0.0
-                            q.high_24h = max(b["high"] for b in bars[-24:])
-                            q.low_24h = min(b["low"] for b in bars[-24:])
-                            q.source = "yahoo_chart"
-                            q.updated_at = utc_now_iso()
-                if self.warehouse is not None:
-                    self.warehouse.write_bars(sym, tf, bars)
+                if before_ts is None:
+                    meta = result.get("meta") or {}
+                    with self._lock:
+                        self._bar_cache[(sym, tf)] = (time.monotonic(), bars)
+                        q = self._quotes.get(sym)
+                        if q is not None and not q.source.startswith("venue:"):
+                            px = float(meta.get("regularMarketPrice") or bars[-1]["close"])
+                            prev_raw = meta.get("regularMarketPreviousClose") or meta.get("previousClose")
+                            if prev_raw and float(prev_raw) > 0:
+                                prev = float(prev_raw)
+                            elif len(bars) >= 2:
+                                back_idx = -2 if tf in ("D1", "W1") else max(-len(bars), -min(len(bars), 8))
+                                prev = float(bars[back_idx]["close"])
+                            else:
+                                prev = q.prev_close
+                            if px > 0:
+                                q.price = px
+                                if prev > 0:
+                                    q.prev_close = prev
+                                q.change = q.price - q.prev_close
+                                q.change_pct = (q.change / q.prev_close) * 100.0 if q.prev_close else 0.0
+                                q.high_24h = max(b["high"] for b in bars[-24:])
+                                q.low_24h = min(b["low"] for b in bars[-24:])
+                                q.source = "yahoo_chart"
+                                q.updated_at = utc_now_iso()
+                    if self.warehouse is not None:
+                        self.warehouse.write_bars(sym, tf, bars)
             return bars
         except Exception:
             return []
@@ -1038,27 +1215,41 @@ class MarketDataHub:
             return items
 
     def get_historical_bars(
-        self, symbol: str, *, count: int = 60, timeframe: str = "H1"
+        self,
+        symbol: str,
+        *,
+        count: int = 60,
+        timeframe: str = "H1",
+        before_ts: float | None = None,
     ) -> list[dict[str, float]]:
-        """Return multi-TF OHLCV bars from connected MT5, Binance, Yahoo, Parquet warehouse, or fallback."""
+        """Return multi-TF OHLCV bars (M1..W1) with infinite before_ts pagination across MT5, Binance, Yahoo & Parquet."""
         sym = symbol.upper().strip()
         tf = timeframe.upper().strip() or "H1"
-        if tf not in ("M15", "H1", "H4", "D1", "W1"):
+        if tf not in ("M1", "M5", "M15", "M30", "H1", "H4", "D1", "W1"):
             tf = "H1"
 
         now_mono = time.monotonic()
-        with self._lock:
-            cached = self._bar_cache.get((sym, tf))
-            if cached is not None and (now_mono - cached[0]) < 20.0 and len(cached[1]) >= count:
-                return cached[1][-count:]
+        if before_ts is None:
+            with self._lock:
+                cached = self._bar_cache.get((sym, tf))
+                cache_ttl = 4.0 if tf in ("M1", "M5") else (10.0 if tf in ("M15", "M30") else 18.0)
+                if cached is not None and (now_mono - cached[0]) < cache_ttl and len(cached[1]) >= count:
+                    return cached[1][-count:]
 
-        if self.primary_venue is not None and tf in ("M15", "H1", "H4", "D1"):
-            venue_bars = self.primary_venue.get_ohlcv_bars(sym, timeframe=tf, count=max(count, 80))
+        if self.primary_venue is not None:
+            venue_bars = self.primary_venue.get_ohlcv_bars(
+                sym,
+                timeframe=tf,
+                count=max(count, 120),
+                before_ts=before_ts,
+                include_forming=True,
+            )
             if venue_bars:
-                with self._lock:
-                    self._bar_cache[(sym, tf)] = (now_mono, venue_bars)
-                if self.warehouse is not None:
-                    self.warehouse.write_bars(sym, tf, venue_bars)
+                if before_ts is None:
+                    with self._lock:
+                        self._bar_cache[(sym, tf)] = (now_mono, venue_bars)
+                    if self.warehouse is not None:
+                        self.warehouse.write_bars(sym, tf, venue_bars)
                 return venue_bars[-count:]
 
         q = self.get_quote(sym)
@@ -1067,25 +1258,29 @@ class MarketDataHub:
 
         if self.allow_network:
             if q.market is MarketSegment.CRYPTO:
-                live_bars = self._fetch_binance_bars(sym, count=count, timeframe=tf)
+                live_bars = self._fetch_binance_bars(sym, count=count, timeframe=tf, before_ts=before_ts)
                 if live_bars:
                     return live_bars[-count:]
             elif sym in _YAHOO_SYMBOL_MAP:
-                live_bars = self._fetch_yahoo_bars(sym, count=count, timeframe=tf)
+                live_bars = self._fetch_yahoo_bars(sym, count=count, timeframe=tf, before_ts=before_ts)
                 if live_bars:
                     return live_bars[-count:]
 
         # Try local Parquet warehouse before deterministic fallback (reject stale scale drift > 12% vs live quote)
         if self.warehouse is not None:
-            stored = self.warehouse.read_bars(sym, tf, limit=count)
-            if len(stored) >= count:
+            stored = self.warehouse.read_bars(sym, tf, limit=max(count * 3, 400))
+            if before_ts is not None:
+                stored = [b for b in stored if float(b.get("ts", 0.0)) < before_ts]
+            if len(stored) >= min(count, 20):
                 last_c = float(stored[-1].get("close", 0.0))
-                if last_c > 0 and abs(last_c - q.price) / max(q.price, 1e-6) <= 0.12:
+                if before_ts is not None or (last_c > 0 and abs(last_c - q.price) / max(q.price, 1e-6) <= 0.12):
                     return stored[-count:]
 
-        tf_scale = {"M15": 0.55, "H1": 1.0, "H4": 1.85, "D1": 3.2, "W1": 6.5}.get(tf, 1.0)
-        tf_sec = {"M15": 900.0, "H1": 3600.0, "H4": 14400.0, "D1": 86400.0, "W1": 604800.0}.get(tf, 3600.0)
-        rng = random.Random(hash((sym, tf, max(60, count))) & 0xFFFFFFFF)
+        tf_scale = {"M1": 0.16, "M5": 0.34, "M15": 0.55, "M30": 0.75, "H1": 1.0, "H4": 1.85, "D1": 3.2, "W1": 6.5}.get(tf, 1.0)
+        tf_sec = {"M1": 60.0, "M5": 300.0, "M15": 900.0, "M30": 1800.0, "H1": 3600.0, "H4": 14400.0, "D1": 86400.0, "W1": 604800.0}.get(tf, 3600.0)
+        anchor_ts = float(before_ts - tf_sec) if (before_ts is not None and before_ts > 0) else datetime.now(UTC).timestamp()
+        seed_bucket = int(anchor_ts // max(tf_sec * max(20, count), 3600.0))
+        rng = random.Random(hash((sym, tf, max(60, count), seed_bucket)) & 0xFFFFFFFF)
         vol_frac = (
             0.022
             if q.market is MarketSegment.CRYPTO
@@ -1098,12 +1293,11 @@ class MarketDataHub:
             ret = rng.gauss(0.0, vol_frac)
             closes.append(max(0.01, prev * math.exp(-ret)))
         closes.reverse()
-        now_ts = datetime.now(UTC).timestamp()
         bars: list[dict[str, float]] = []
         prev_c = closes[0]
         for idx, c in enumerate(closes):
             wick = abs(rng.gauss(0.3, 0.2)) * vol_frac * c
-            bar_ts = now_ts - (n_bars - 1 - idx) * tf_sec
+            bar_ts = anchor_ts - (n_bars - 1 - idx) * tf_sec
             bars.append(
                 {
                     "open": round(prev_c, q.digits),
@@ -1115,7 +1309,7 @@ class MarketDataHub:
                 }
             )
             prev_c = c
-        if self.warehouse is not None:
+        if before_ts is None and self.warehouse is not None:
             self.warehouse.write_bars(sym, tf, bars)
         return bars
 

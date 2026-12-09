@@ -17,7 +17,7 @@
   const $ = (id) => document.getElementById(id);
 
   const dState = {
-    activeTab: "altd",
+    activeTab: "pro_suite",
     symbol: "BTCUSDT",
     altdPreset: "US_RETAIL",
     imapUniverse: "ALL",
@@ -98,7 +98,9 @@
 
   async function loadActiveDeskTab(tabId) {
     try {
-      if (tabId === "altd") {
+      if (tabId === "pro_suite") {
+        await window.JervisProSuite?.loadAll?.();
+      } else if (tabId === "altd") {
         await Promise.all([loadAltdChart(), loadImapTreemap(), loadMyqBoard(), loadRegionalWei(), loadFuturetest()]);
       } else if (tabId === "debate") {
         await runDebateDesk();
@@ -1900,6 +1902,16 @@
         ZBOT: "lab",
         QMIND: "qmind",
         QUANTMIND: "qmind",
+        PROSUITE: "pro_suite",
+        VOLDESK: "pro_suite",
+        VOL3D: "pro_suite",
+        OVDV: "pro_suite",
+        DRSK: "pro_suite",
+        FXIP: "pro_suite",
+        MACROG: "pro_suite",
+        TRADEVIZ: "pro_suite",
+        FEAR: "pro_suite",
+        SECTORWHEEL: "pro_suite",
       };
       let cmd = null, sym = null;
       if (v3Map[first]) {
@@ -1920,7 +1932,14 @@
       );
       stopFlowAuto();
       A().switchView("desks");
-      if (sym) {
+      if (tab === "pro_suite" && window.JervisProSuite) {
+        if (sym && cmd === "DRSK" && $("drsk-sym")) {
+          $("drsk-sym").value = sym;
+        } else if (sym && ["VOLDESK", "VOL3D", "OVDV"].includes(cmd) && $("vol-desk-sym")) {
+          $("vol-desk-sym").value = sym;
+        }
+        window.JervisProSuite.loadAll();
+      } else if (sym) {
         if (tab === "altd" && cmd === "ALTD") loadAltdChart(dState.altdPreset, sym);
         else if (tab === "altd" && cmd === "MYQ") loadMyqBoard(sym, "ALL");
         else if (tab === "debate") runDebateDesk(sym);

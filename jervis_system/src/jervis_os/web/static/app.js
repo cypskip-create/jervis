@@ -244,6 +244,12 @@
       try {
         const msg = JSON.parse(ev.data);
         const quotes = msg.quotes || {};
+        const livePositions = msg.open_positions || null;
+        if (livePositions && state.snap) {
+          state.snap.open_positions = livePositions;
+        }
+        window.JervisTerminalPro?.onLiveTick?.(quotes, livePositions);
+        window.JervisProSuite?.onLiveTick?.(quotes, livePositions);
         Object.entries(quotes).forEach(([sym, q]) => {
           const chip = document.querySelector(`#live-ticker-tape .tape-chip[data-tapesym="${sym}"]`);
           if (chip) {

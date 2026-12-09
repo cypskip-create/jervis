@@ -230,16 +230,44 @@ _NEWS_GEO_MATCH: tuple[tuple[str, float, float, tuple[str, ...]], ...] = (
 )
 
 
-def _ship_category(ship_type: int) -> tuple[str, str]:
+_OIL_TERMINALS: tuple[dict[str, Any], ...] = (
+    {"id": "ras_tanura", "name": "Ras Tanura Oil Terminal", "country": "Saudi Arabia", "kind": "CRUDE_EXPORT", "lon": 50.16, "lat": 26.64, "capacity": "6.5 mb/d", "note": "World's largest offshore crude loading complex (Aramco)."},
+    {"id": "fujairah", "name": "Fujairah Bunkering & Storage Hub", "country": "UAE", "kind": "STORAGE_HUB", "lon": 56.36, "lat": 25.17, "capacity": "70M bbl storage", "note": "Outside Strait of Hormuz; bypass pipeline outlet & top-3 global bunker hub."},
+    {"id": "jurong", "name": "Singapore / Jurong Island Refining", "country": "Singapore", "kind": "REFINERY_HUB", "lon": 103.70, "lat": 1.26, "capacity": "1.5 mb/d + 38M TEU", "note": "Asia's premier oil pricing, refining & container transshipment complex."},
+    {"id": "sabine_pass", "name": "Sabine Pass & Corpus Christi LNG", "country": "USA", "kind": "LNG_EXPORT", "lon": -93.87, "lat": 29.75, "capacity": "4.5 Bcf/d LNG", "note": "Flagship US Gulf Coast LNG & WTI export corridor."},
+    {"id": "bonny", "name": "Bonny Crude Oil Terminal", "country": "Nigeria", "kind": "CRUDE_EXPORT", "lon": 7.15, "lat": 4.43, "capacity": "1.2 mb/d", "note": "Primary West African Bonny Light sweet crude loading hub."},
+    {"id": "mombasa_kot", "name": "Mombasa Kipevu Oil Terminal (KOT II)", "country": "Kenya", "kind": "IMPORT_TERMINAL", "lon": 39.63, "lat": -4.04, "capacity": "4x 170k DWT berths", "note": "Kenya's offshore deep-water fuel & LPG terminal supplying East Africa."},
+    {"id": "lamu_port", "name": "Lamu Port (LAPSSET Deep Water)", "country": "Kenya", "kind": "CONTAINER_PORT", "lon": 40.96, "lat": -2.23, "capacity": "Deep-water transshipment", "note": "Strategic East African deep-sea container & corridor terminal."},
+    {"id": "rotterdam_ara", "name": "Rotterdam Europoort / Maasvlakte", "country": "Netherlands", "kind": "REFINERY_HUB", "lon": 4.08, "lat": 51.96, "capacity": "ARA Storage + 14M TEU", "note": "Europe's largest container port, Brent refining & gasoil storage."},
+    {"id": "yanbu", "name": "Yanbu Red Sea Export Terminal", "country": "Saudi Arabia", "kind": "CRUDE_EXPORT", "lon": 38.06, "lat": 24.08, "capacity": "5.0 mb/d East-West pipe", "note": "Key Red Sea Hormuz-bypass crude export terminal."},
+    {"id": "novorossiysk", "name": "Novorossiysk CPC Terminal", "country": "Black Sea", "kind": "CRUDE_EXPORT", "lon": 37.78, "lat": 44.72, "capacity": "1.6 mb/d", "note": "Caspian Pipeline Consortium (Kazakh/Black Sea) crude outlet."},
+)
+
+_SATELLITE_PRESETS: tuple[dict[str, Any], ...] = (
+    {"id": "global", "label": "Global", "lon": 20.0, "lat": 18.0, "zoom": 2},
+    {"id": "hormuz", "label": "Strait of Hormuz", "lon": 56.3, "lat": 26.4, "zoom": 8},
+    {"id": "suez", "label": "Suez Canal", "lon": 32.35, "lat": 30.45, "zoom": 9},
+    {"id": "red_sea", "label": "Bab el-Mandeb", "lon": 43.3, "lat": 12.7, "zoom": 8},
+    {"id": "mombasa", "label": "Mombasa KOT II (KE)", "lon": 39.65, "lat": -4.05, "zoom": 12},
+    {"id": "malacca", "label": "Singapore / Malacca", "lon": 103.75, "lat": 1.28, "zoom": 9},
+    {"id": "rotterdam", "label": "Rotterdam / North Sea", "lon": 4.18, "lat": 51.94, "zoom": 10},
+    {"id": "houston", "label": "Houston / US Gulf", "lon": -94.85, "lat": 29.65, "zoom": 9},
+    {"id": "baltic_ais", "label": "Baltic Live AIS", "lon": 23.0, "lat": 59.8, "zoom": 7},
+)
+
+
+def _ship_category(ship_type: int, draught: float = 0.0) -> tuple[str, str, str]:
     if 80 <= ship_type <= 89:
-        return "TANKER", "#f59e0b"
+        sub = "LNG/GAS TANKER" if ship_type in (84,) else ("CHEMICAL TANKER" if ship_type in (82, 83) else ("VLCC/CRUDE TANKER" if draught >= 11.5 else "OIL TANKER"))
+        return "TANKER", "#f59e0b", sub
     if 70 <= ship_type <= 79:
-        return "CARGO", "#38bdf8"
+        sub = "CONTAINER SHIP" if (ship_type in (71, 74) or draught >= 9.0) else "CARGO / BULK"
+        return "CONTAINER" if "CONTAINER" in sub else "CARGO", "#38bdf8", sub
     if 60 <= ship_type <= 69:
-        return "PASSENGER", "#a855f7"
+        return "PASSENGER", "#a855f7", "PASSENGER"
     if 30 <= ship_type <= 39:
-        return "FISHING/TUG", "#94a3b8"
-    return "VESSEL", "#2dd4bf"
+        return "FISHING/TUG", "#94a3b8", "TUG/WORK"
+    return "VESSEL", "#2dd4bf", "COMMERCIAL"
 
 
 class LiveMaritimeMapEngine:
@@ -290,21 +318,22 @@ class LiveMaritimeMapEngine:
         except Exception:
             pass
 
-    def fetch_live_ais_vessels(self, *, max_vessels: int = 42, force: bool = False) -> tuple[list[dict[str, Any]], str]:
-        """Fetch live real-time AIS commercial vessels (Tankers prioritized!) from Digitraffic Marine."""
+    def fetch_live_ais_vessels(self, *, max_vessels: int = 85, force: bool = False) -> tuple[list[dict[str, Any]], str]:
+        """Fetch live real-time AIS commercial vessels (Oil Tankers & Container Ships prioritized!) from Digitraffic Marine."""
         if not self.allow_network:
             return [], "network_disabled"
         now_mono = time.monotonic()
         with self._lock:
-            if not force and self._cached_ships and (now_mono - self._last_ais_mono) < 30.0:
+            if not force and self._cached_ships and (now_mono - self._last_ais_mono) < 20.0:
                 return list(self._cached_ships), self._ais_source
-            if not force and self._last_ais_attempt_mono > 0 and (now_mono - self._last_ais_attempt_mono) < 60.0:
+            if not force and self._last_ais_attempt_mono > 0 and (now_mono - self._last_ais_attempt_mono) < 35.0:
                 return list(self._cached_ships), self._ais_source
             self._last_ais_attempt_mono = now_mono
 
         self._refresh_vessel_metadata(now_mono)
         try:
-            from_ms = int((time.time() - 300) * 1000)
+            import math as _math
+            from_ms = int((time.time() - 360) * 1000)
             resp = self._http.get(
                 f"https://meri.digitraffic.fi/api/ais/v1/locations?from={from_ms}",
                 timeout=5.0,
@@ -313,6 +342,7 @@ class LiveMaritimeMapEngine:
                 data = resp.json()
                 feats = data.get("features") or []
                 tankers: list[dict[str, Any]] = []
+                containers: list[dict[str, Any]] = []
                 cargos: list[dict[str, Any]] = []
                 others: list[dict[str, Any]] = []
                 with self._lock:
@@ -324,43 +354,67 @@ class LiveMaritimeMapEngine:
                     lon, lat = float(coords[0]), float(coords[1])
                     props = ft.get("properties") or {}
                     sog = float(props.get("sog") or 0.0)
-                    if sog < 1.0:
-                        continue  # Focus on actively underway commercial vessels
+                    if sog < 0.8:
+                        continue  # Actively underway commercial vessels
                     mmsi = int(ft.get("mmsi") or props.get("mmsi") or 0)
                     vm = meta_map.get(mmsi, {})
                     stype = int(vm.get("ship_type", 0))
-                    cat, col = _ship_category(stype)
+                    draught = round(float(vm.get("draught", 0.0)), 1)
+                    cat, col, sub_class = _ship_category(stype, draught)
+                    cog = round(float(props.get("cog") or 0.0), 1)
                     x, y = project_lon_lat(lon, lat)
+                    # Projected 3-hour wake/track vector from live SOG & COG
+                    rad = _math.radians(cog)
+                    dist_deg = min(1.2, (sog * 3.0) / 60.0)
+                    prev_lat = max(-80.0, min(80.0, lat - dist_deg * _math.cos(rad)))
+                    cos_lat = max(0.2, _math.cos(_math.radians(lat)))
+                    prev_lon = max(-180.0, min(180.0, lon - (dist_deg * _math.sin(rad)) / cos_lat))
+                    px0, py0 = project_lon_lat(prev_lon, prev_lat)
+                    est_cargo = (
+                        f"~{int(max(60, draught * 65))}k bbl"
+                        if cat == "TANKER"
+                        else (f"~{int(max(800, draught * 420)):,} TEU" if cat == "CONTAINER" else f"Draught {draught}m")
+                    )
                     ship = {
                         "mmsi": mmsi,
                         "name": vm.get("name") or f"MMSI-{mmsi}",
                         "category": cat,
+                        "sub_class": sub_class,
+                        "est_cargo": est_cargo,
                         "color": col,
                         "ship_type_code": stype,
                         "destination": vm.get("destination") or "UNDERWAY",
-                        "draught_m": round(float(vm.get("draught", 0.0)), 1),
+                        "call_sign": vm.get("call_sign") or "",
+                        "draught_m": draught,
                         "sog_kn": round(sog, 1),
-                        "cog_deg": round(float(props.get("cog") or 0.0), 1),
+                        "cog_deg": cog,
                         "lon": round(lon, 4),
                         "lat": round(lat, 4),
+                        "prev_lon": round(prev_lon, 4),
+                        "prev_lat": round(prev_lat, 4),
                         "x": x,
                         "y": y,
+                        "px0": px0,
+                        "py0": py0,
                         "source": "digitraffic_ais_live",
                     }
                     if cat == "TANKER":
                         tankers.append(ship)
+                    elif cat == "CONTAINER":
+                        containers.append(ship)
                     elif cat == "CARGO":
                         cargos.append(ship)
                     else:
                         others.append(ship)
-                # Prioritize oil/chemical tankers first, then cargo vessels
-                tankers.sort(key=lambda s: s["sog_kn"], reverse=True)
+                # Prioritize oil/LNG tankers & container ships first
+                tankers.sort(key=lambda s: (s["draught_m"], s["sog_kn"]), reverse=True)
+                containers.sort(key=lambda s: (s["draught_m"], s["sog_kn"]), reverse=True)
                 cargos.sort(key=lambda s: s["sog_kn"], reverse=True)
-                selected = (tankers[:22] + cargos[:16] + others[:8])[:max_vessels]
+                selected = (tankers[:36] + containers[:24] + cargos[:17] + others[:8])[:max_vessels]
                 with self._lock:
                     self._cached_ships = selected
                     self._last_ais_mono = now_mono
-                    self._ais_source = f"digitraffic_ais_live ({len(feats)} active)"
+                    self._ais_source = f"digitraffic_ais_live ({len(feats)} active · {len(tankers)} tankers · {len(containers)} containers)"
                 return selected, self._ais_source
         except Exception as exc:
             with self._lock:
@@ -423,9 +477,15 @@ class LiveMaritimeMapEngine:
                     "label": cor["label"],
                     "commodity": cor["commodity"],
                     "color": cor["color"],
+                    "waypoints": [{"lon": lon, "lat": lat} for lon, lat in cor["waypoints"]],
                     "points": [{"x": px, "y": py} for px, py in pts],
                 }
             )
+
+        oil_terminals: list[dict[str, Any]] = []
+        for tm in _OIL_TERMINALS:
+            tx, ty = project_lon_lat(float(tm["lon"]), float(tm["lat"]))
+            oil_terminals.append({**tm, "x": tx, "y": ty})
 
         # Geolocate live news headlines onto map hubs
         news_pins: list[dict[str, Any]] = []
@@ -440,6 +500,8 @@ class LiveMaritimeMapEngine:
             news_pins.append(
                 {
                     "hub": hub_name,
+                    "lon": lon,
+                    "lat": lat,
                     "x": x,
                     "y": y,
                     "count": len(hits),
@@ -464,8 +526,11 @@ class LiveMaritimeMapEngine:
             "ais_source": ais_source,
             "ais_vessels": ais_vessels,
             "tanker_count": sum(1 for v in ais_vessels if v["category"] == "TANKER"),
-            "cargo_count": sum(1 for v in ais_vessels if v["category"] == "CARGO"),
+            "container_count": sum(1 for v in ais_vessels if v["category"] == "CONTAINER"),
+            "cargo_count": sum(1 for v in ais_vessels if v["category"] in ("CARGO", "CONTAINER")),
             "chokepoints": chokepoints,
+            "oil_terminals": oil_terminals,
+            "satellite_presets": list(_SATELLITE_PRESETS),
             "tanker_corridors": corridors,
             "news_pins": news_pins,
             "energy_quotes": energy_quotes,
