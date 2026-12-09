@@ -19,9 +19,9 @@
 //|   * Tier-1 News Exit Guard: ignores routine bond auctions        |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "4.31"
+#property version   "4.33"
 #property strict
-#property description "Jarvis Scalper v4.31: Tri-Session M15 VolExp Runner with Smart Trend-Intact Hold (up to 24h, flat Fri 20:00 UTC), CLV>=0.50 wick guard, Tier-1 Pre-News Exit filter & Control Bridge v3."
+#property description "Jarvis Scalper v4.32: Tri-Session M15 VolExp Runner with Smart Trend-Intact Hold (up to 24h, flat Fri 20:00 UTC), Price-Drift Freshness Guard (never skips bars blindly!), CLV>=0.50 wick guard & Control Bridge v3."
 
 #include <Trade\Trade.mqh>
 
@@ -34,7 +34,8 @@ input string InpServerFilter          = "";      // Optional broker server subst
 input int    InpScanSeconds           = 2;       // Live management & scan interval (seconds)
 input ulong  InpMagic                 = 26092904;// Unique Magic Number (preserved for Jervis dashboard continuity)
 input int    InpMaxSlippagePoints     = 30;      // Maximum order deviation in points
-input int    InpMaxBarAgeSeconds      = 120;     // Max seconds into new M15 bar allowed for fresh entry (0 = off)
+input int    InpMaxBarAgeSeconds      = 600;     // Max seconds into new M15 bar allowed for fresh entry (0 = off; paired with Price-Drift guard)
+input double InpMaxEntryChaseR        = 0.25;    // Max adverse price drift past M15 close in R (0.25R; pullbacks always allowed!)
 input bool   InpEnableControlBridge   = true;    // Read live switches from dashboard (FILE_COMMON\jervis_control.cfg)
 input int    InpTesterGmtOffsetHours  = 0;       // Strategy Tester only: broker server GMT offset (hours)
 
@@ -206,6 +207,14 @@ string          g_instance_hb_key         = "";
 string          g_instance_ts_key         = "";
 bool            g_multi_chart_warn        = false;
 string          g_news_banner             = "OK";
+
+// Exact broker quote/bar clock (immune to MT5 TimeTradeServer() 1-hour DST skew on Exness!)
+datetime BrokerNow()
+  {
+   datetime tc = TimeCurrent();
+   if(tc > 0) return tc;
+   return TimeTradeServer();
+  }
 
 string JsonEscape(const string src)
   {
@@ -468,7 +477,7 @@ void WriteHeartbeatToBridge(const bool force = false, const string override_stat
                                g_ctrl_ny_volexp_on ? "ON" : "OFF",
                                own_open);
    string json = StringFormat(
-      "{\"bot_id\":\"forex_scalper\",\"version\":\"4.31\",\"asset_class\":\"forex\","
+      "{\"bot_id\":\"forex_scalper\",\"version\":\"4.33\",\"asset_class\":\"forex\","
       "\"status\":\"%s\",\"mode\":\"%s\",\"broker_connected\":%s,\"algo_trading_enabled\":%s,"
       "\"open_positions\":%d,\"ack_config_version\":%d,\"effective_risk_pct\":%.4f,"
       "\"last_message\":\"%s\",\"timestamp\":\"%s\"}\n",
@@ -524,7 +533,7 @@ void RefreshEconomicCalendar()
    if(!InpEnableNewsGuard) { g_news_banner = "OFF"; return; }
    if(MQLInfoInteger(MQL_TESTER)) { g_news_banner = "TESTER (skipped)"; return; }
 
-   datetime now_srv = TimeTradeServer();
+   datetime now_srv = BrokerNow();
    if(g_last_news_refresh > 0 && (now_srv - g_last_news_refresh) < 60)
       return;
    g_last_news_refresh = now_srv;
@@ -580,7 +589,7 @@ int CheckNewsStatus(const string canonical, string &reason)
    GetSymbolCurrencies(canonical, ccy1, ccy2);
    if(ccy1 == "" && ccy2 == "") return 0;
 
-   datetime now_srv = TimeTradeServer();
+   datetime now_srv = BrokerNow();
    int worst = 0;
    for(int i = 0; i < ArraySize(g_news); i++)
      {
@@ -676,14 +685,14 @@ void UpdateMultiChartStatus()
 datetime CurrentUTC()
   {
    if(MQLInfoInteger(MQL_TESTER))
-      return TimeTradeServer() - InpTesterGmtOffsetHours * 3600;
+      return BrokerNow() - InpTesterGmtOffsetHours * 3600;
    return TimeGMT();
   }
 
 int ServerToGmtOffsetSeconds()
   {
    if(MQLInfoInteger(MQL_TESTER)) return InpTesterGmtOffsetHours * 3600;
-   long diff = (long)(TimeTradeServer() - TimeGMT());
+   long diff = (long)(BrokerNow() - TimeGMT());
    return (int)((long)MathRound((double)diff / 900.0) * 900);
   }
 
@@ -806,7 +815,7 @@ void UpdateSessionAnchors(const int i)
      }
 
    int srv_off = ServerToGmtOffsetSeconds();
-   datetime now_srv = TimeTradeServer();
+   datetime now_srv = BrokerNow();
 
    // 1. Asia/SGE Gold Anchor (00:00 UTC)
    if(InpV42EnableAsiaGold && g_markets[i].is_gold && !g_markets[i].asia_anchor_valid)
@@ -972,7 +981,7 @@ int OnInit()
 
    if(!g_multi_chart_warn)
       WriteHeartbeatToBridge(true);
-   PrintFormat("Jarvis Scalper v4.31 initialized on %s | Account %I64d | Magic: %I64u | %d pairs (Asia Gold + London JPY + NY + SmartHold)",
+   PrintFormat("Jarvis Scalper v4.33 initialized on %s | Account %I64d | Magic: %I64u | %d pairs (Asia Gold + London JPY + NY + SmartHold)",
                AccountInfoString(ACCOUNT_SERVER), login_id, InpMagic, ArraySize(g_markets));
    return INIT_SUCCEEDED;
   }
@@ -1030,7 +1039,7 @@ void OnTick()
 
    if(has_open && !g_multi_chart_warn)
      {
-      datetime now_srv = TimeTradeServer();
+      datetime now_srv = BrokerNow();
       if(now_srv != g_last_cycle_ts)
         {
          g_last_cycle_ts = now_srv;
@@ -1469,7 +1478,7 @@ void ManageOpenPositions()
             bool adverse   = is_buy ? (live_bar[0].close < live_bar[0].open) : (live_bar[0].close > live_bar[0].open);
             if(adverse && (bar_rng >= 4.0 * m15_atr_val || (max_spr > 0.0 && spread >= 4.5 * max_spr)))
               {
-               g_markets[idx].shock_cooldown_until = TimeTradeServer() + 1800;
+               g_markets[idx].shock_cooldown_until = BrokerNow() + 1800;
                PrintFormat("Jarvis Scalper v4 FLASH-SHOCK EXIT %s #%I64u", sym, ticket);
                if(InpAutoTrade && ClosePositionWithFallback(ticket, sym))
                   CleanupPositionGlobals(ticket);
@@ -1500,7 +1509,7 @@ void ManageOpenPositions()
 
       bool past_session = (cur_min >= target_flat_min || op_day_utc < today_utc);
       bool friday_flat  = (gmt.day_of_week == 5 && cur_min >= flat_min);
-      double hrs_open   = MathMax(0.0, (double)(TimeTradeServer() - op_tm) / 3600.0);
+      double hrs_open   = MathMax(0.0, (double)(BrokerNow() - op_tm) / 3600.0);
       int max_hold_h    = MathMax(1, InpV431MaxHoldHours);
 
       bool eod_flatten_now = false;
@@ -1645,7 +1654,7 @@ bool EvaluateM15Candidate(const int i, ScalpCandidate &out_cand)
       return false;
      }
 
-   if(g_markets[i].shock_cooldown_until > TimeTradeServer())
+   if(g_markets[i].shock_cooldown_until > BrokerNow())
      {
       if(closed_bar > 0) g_markets[i].last_m15_bar = closed_bar;
       g_markets[i].status = "post-shock cooldown";
@@ -1658,18 +1667,7 @@ bool EvaluateM15Candidate(const int i, ScalpCandidate &out_cand)
    if(closed_bar == g_markets[i].last_m15_bar)
       return false;
 
-   // Check bar age freshness on live feeds
    datetime cur_bar = iTime(sym, PERIOD_M15, 0);
-   if(!MQLInfoInteger(MQL_TESTER) && InpMaxBarAgeSeconds > 0 && cur_bar > 0)
-     {
-      long age = (long)(TimeTradeServer() - cur_bar);
-      if(age > InpMaxBarAgeSeconds)
-        {
-         g_markets[i].last_m15_bar = closed_bar;
-         g_markets[i].status = "waiting next M15 close";
-         return false;
-        }
-     }
 
    int srv_off = ServerToGmtOffsetSeconds();
    datetime closed_bar_utc = closed_bar - srv_off;
@@ -1706,14 +1704,22 @@ bool EvaluateM15Candidate(const int i, ScalpCandidate &out_cand)
 
    // Copy strictly closed HTF indicators (shift = 1, ZERO repainting!)
    double d1_atr[1], d1_fast[1], d1_slow[1], h4_ema[1], m15_atr[1];
-   if(CopyBuffer(g_markets[i].d1_atr,      0, 1, 1, d1_atr)  != 1) return false;
-   if(CopyBuffer(g_markets[i].d1_ema_fast, 0, 1, 1, d1_fast) != 1) return false;
-   if(CopyBuffer(g_markets[i].d1_ema_slow, 0, 1, 1, d1_slow) != 1) return false;
-   if(CopyBuffer(g_markets[i].h4_ema50,    0, 1, 1, h4_ema)  != 1) return false;
-   if(CopyBuffer(g_markets[i].m15_atr,     0, 1, 1, m15_atr) != 1) return false;
+   if(CopyBuffer(g_markets[i].d1_atr,      0, 1, 1, d1_atr)  != 1 ||
+      CopyBuffer(g_markets[i].d1_ema_fast, 0, 1, 1, d1_fast) != 1 ||
+      CopyBuffer(g_markets[i].d1_ema_slow, 0, 1, 1, d1_slow) != 1 ||
+      CopyBuffer(g_markets[i].h4_ema50,    0, 1, 1, h4_ema)  != 1 ||
+      CopyBuffer(g_markets[i].m15_atr,     0, 1, 1, m15_atr) != 1)
+     {
+      g_markets[i].status = "syncing HTF indicators...";
+      return false;
+     }
 
    double h4_close = iClose(sym, PERIOD_H4, 1);
-   if(d1_atr[0] <= 0.0 || m15_atr[0] <= 0.0 || h4_close <= 0.0) return false;
+   if(d1_atr[0] <= 0.0 || m15_atr[0] <= 0.0 || h4_close <= 0.0)
+     {
+      g_markets[i].status = "warming up ATR/H4 bars...";
+      return false;
+     }
 
    // Macro Alignment: D1 EMA(20) vs D1 EMA(50) AND H4 Close[1] vs H4 EMA(50)[1]
    int bias = 0;
@@ -1802,6 +1808,27 @@ bool EvaluateM15Candidate(const int i, ScalpCandidate &out_cand)
 
    if(InpV4MaxSpreadSlFrac > 0.0 && spread > InpV4MaxSpreadSlFrac * sl_dist)
      { g_markets[i].status = "blocked: spread > 25% SL (waiting settle)"; return false; }
+
+   // Smart Price-Drift + Generous Window Freshness Guard (applied ONLY when a real signal triggers!)
+   if(!MQLInfoInteger(MQL_TESTER))
+     {
+      long bar_age = (cur_bar > 0) ? (long)(BrokerNow() - cur_bar) : 0;
+      if(InpMaxBarAgeSeconds > 0 && bar_age > InpMaxBarAgeSeconds)
+        {
+         g_markets[i].last_m15_bar = closed_bar;
+         g_markets[i].status = StringFormat("%s %s expired (%dm into M15)",
+                                            sess_tag, dir == 1 ? "BUY" : "SELL", (int)(bar_age / 60));
+         return false;
+        }
+      double adverse_r = (sl_dist > 0.0) ? ((dir == 1 ? (entry - c1) : (c1 - entry)) / sl_dist) : 0.0;
+      if(InpMaxEntryChaseR > 0.0 && adverse_r > InpMaxEntryChaseR)
+        {
+         g_markets[i].last_m15_bar = closed_bar;
+         g_markets[i].status = StringFormat("%s %s chased (+%.2fR > %.2fR) — skipped",
+                                            sess_tag, dir == 1 ? "BUY" : "SELL", adverse_r, InpMaxEntryChaseR);
+         return false;
+        }
+     }
 
    g_markets[i].last_m15_bar = closed_bar;
 
@@ -2029,7 +2056,7 @@ double PositionTotalNetPnl(const ulong pos_id)
 
 double ClosedTradingPnl(const datetime since)
   {
-   if(!HistorySelect(since, TimeTradeServer() + 60)) return 0.0;
+   if(!HistorySelect(since, BrokerNow() + 60)) return 0.0;
    double result = 0.0;
    for(int i = 0; i < HistoryDealsTotal(); i++)
      {
@@ -2049,7 +2076,7 @@ bool HasTradedSymbolInSessionToday(const string sym, const int session_id)
    if(sym == "") return false;
    datetime today_utc = UtcDayFloor(CurrentUTC());
    int srv_off = ServerToGmtOffsetSeconds();
-   if(!HistorySelect(UtcStartOfDayServer() - 3600, TimeTradeServer() + 60)) return false;
+   if(!HistorySelect(UtcStartOfDayServer() - 3600, BrokerNow() + 60)) return false;
    for(int i = 0; i < HistoryDealsTotal(); i++)
      {
       ulong tk = HistoryDealGetTicket(i);
@@ -2074,7 +2101,7 @@ int CountTodayTrades()
   {
    datetime today_utc = UtcDayFloor(CurrentUTC());
    int srv_off = ServerToGmtOffsetSeconds();
-   if(!HistorySelect(UtcStartOfDayServer() - 3600, TimeTradeServer() + 60)) return 0;
+   if(!HistorySelect(UtcStartOfDayServer() - 3600, BrokerNow() + 60)) return 0;
    ulong seen[];
    ArrayResize(seen, 0);
    for(int i = 0; i < HistoryDealsTotal(); i++)
@@ -2101,7 +2128,7 @@ int CountTodayTotalLosses()
   {
    datetime today_utc = UtcDayFloor(CurrentUTC());
    int srv_off = ServerToGmtOffsetSeconds();
-   if(!HistorySelect(UtcStartOfDayServer() - 3600, TimeTradeServer() + 60)) return 0;
+   if(!HistorySelect(UtcStartOfDayServer() - 3600, BrokerNow() + 60)) return 0;
    double scratch = MathMax(0.25, AccountInfoDouble(ACCOUNT_BALANCE) * 0.0005);
    ulong cand_pos[];
    ArrayResize(cand_pos, 0);
@@ -2203,11 +2230,24 @@ void RenderDashboard()
       g_last_hud_ms = now_ms;
      }
    string sess = "";
-   ActiveEntrySession(CurrentUTC(), true, true, sess);
+   datetime now_utc = CurrentUTC();
+   string s1_lbl = "", s2_lbl = "", s3_lbl = "";
+   int s1 = ActiveEntrySession(now_utc, true, false, s1_lbl);   // Asia Gold or NY
+   int s2 = ActiveEntrySession(now_utc, false, true, s2_lbl);   // London JPY
+   int s3 = ActiveEntrySession(now_utc, false, false, s3_lbl);  // NY multi-market
+   if(s3 == 3) sess = s3_lbl;
+   else if(s2 == 2) sess = s2_lbl;
+   else if(s1 == 1) sess = s1_lbl;
+   else sess = s3_lbl;
+
+   datetime cb0 = (ArraySize(g_markets) > 0 && g_markets[0].ready) ? iTime(g_markets[0].broker_symbol, PERIOD_M15, 0) : 0;
+   int rem_sec = (cb0 > 0) ? (int)MathMax(0, 900 - (long)(BrokerNow() - cb0)) : 0;
+   string next_bar_str = StringFormat("%02dm %02ds", rem_sec / 60, rem_sec % 60);
+
    string mode_str = ((ENUM_ACCOUNT_TRADE_MODE)AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO) ? "DEMO" : "LIVE";
    int own_open = CountOwnOpenPositions();
 
-   string out = StringFormat("JARVIS SCALPER EA v4.31 (Tri-Session + SmartHold) | %s | %s | %s\n",
+   string out = StringFormat("JARVIS SCALPER EA v4.33 (Tri-Session + SmartHold) | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str,
                              !g_ctrl_master_on ? "PAUSED (DASHBOARD)" : (InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY"));
    if(g_multi_chart_warn)
@@ -2220,12 +2260,12 @@ void RenderDashboard()
                        g_ctrl_ny_volexp_on ? "ON" : "OFF",
                        InpV4EntryStartHourUTC, InpV41EntryEndHourUTC, InpV41EntryEndMinUTC,
                        InpV431SmartTrendHold ? "ON" : "OFF", InpV431MaxHoldHours);
-   out += StringFormat("Guards: D1 ER(%d)>=%.2f | CLV>=%.2f | BE=+%.1fR->+%.2fR | Risk: %.2f%% | Open: %d | Today: %d/%d | Losses: %d/%d\n",
-                       InpV41DailyErPeriod, InpV41MinDailyER, InpV43MinCloseLocation, InpV4BeTriggerR, InpV4BeLockR,
+   out += StringFormat("Guards: D1 ER(%d)>=%.2f | CLV>=%.2f | Drift<=%.2fR | Risk: %.2f%% | Open: %d | Today: %d/%d | Losses: %d/%d\n",
+                       InpV41DailyErPeriod, InpV41MinDailyER, InpV43MinCloseLocation, InpMaxEntryChaseR,
                        InpV4RiskPercent, own_open, CountTodayTrades(), InpV42MaxTradesPerDay,
                        CountTodayTotalLosses(), InpV4MaxLossesPerDay);
-   out += StringFormat("Session: %s | News: %s | Bridge: %s\n",
-                       sess, g_news_banner, g_ctrl_file_active ? "LIVE" : "default");
+   out += StringFormat("Session: %s | Next M15: %s | News: %s | Bridge: %s\n",
+                       sess, next_bar_str, g_news_banner, g_ctrl_file_active ? "LIVE" : "default");
    out += "----------------------------------------------------------------------\n";
    for(int i = 0; i < ArraySize(g_markets); i++)
      {
