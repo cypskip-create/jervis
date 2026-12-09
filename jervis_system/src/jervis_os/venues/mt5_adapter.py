@@ -1068,8 +1068,11 @@ class MT5VenueAdapter(VenueAdapter):
         canonical_symbol: str,
         timeframe: str = "H1",
         count: int = 120,
+        *,
+        before_ts: float | None = None,
+        include_forming: bool = True,
     ) -> list[dict[str, float]]:
-        """Read real M15/H1/H4/D1 closed OHLCV bars directly from MetaTrader 5."""
+        """Read real M1..MN1 OHLCV bars directly from MetaTrader 5, with optional before_ts pagination."""
         with self._lock:
             mt5 = self._ensure_connected()
             if mt5 is None:
@@ -1077,18 +1080,45 @@ class MT5VenueAdapter(VenueAdapter):
             sym = self._resolve_broker_symbol(mt5, canonical_symbol)
             if not sym:
                 return []
+            tf_key = timeframe.upper().strip()
             tf_map = {
+                "M1": getattr(mt5, "TIMEFRAME_M1", 1),
+                "M5": getattr(mt5, "TIMEFRAME_M5", 5),
                 "M15": getattr(mt5, "TIMEFRAME_M15", 15),
+                "M30": getattr(mt5, "TIMEFRAME_M30", 30),
                 "H1": getattr(mt5, "TIMEFRAME_H1", 16385),
                 "H4": getattr(mt5, "TIMEFRAME_H4", 16388),
                 "D1": getattr(mt5, "TIMEFRAME_D1", 16408),
+                "W1": getattr(mt5, "TIMEFRAME_W1", 32769),
+                "MN1": getattr(mt5, "TIMEFRAME_MN1", 49153),
             }
-            tf = tf_map.get(timeframe.upper(), getattr(mt5, "TIMEFRAME_H1", 16385))
-            rates = mt5.copy_rates_from_pos(sym, tf, 1, max(10, count))
+            tf_sec_map = {
+                "M1": 60,
+                "M5": 300,
+                "M15": 900,
+                "M30": 1800,
+                "H1": 3600,
+                "H4": 14400,
+                "D1": 86400,
+                "W1": 604800,
+                "MN1": 2592000,
+            }
+            tf = tf_map.get(tf_key, getattr(mt5, "TIMEFRAME_H1", 16385))
+            n_req = max(10, min(int(count), 2000))
+            if before_ts is not None and before_ts > 0:
+                step_sec = tf_sec_map.get(tf_key, 3600)
+                dt_end = datetime.fromtimestamp(max(1.0, float(before_ts) - step_sec), tz=UTC)
+                rates = mt5.copy_rates_from(sym, tf, dt_end, n_req)
+            else:
+                start_pos = 0 if include_forming else 1
+                rates = mt5.copy_rates_from_pos(sym, tf, start_pos, n_req)
             if rates is None or len(rates) == 0:
                 return []
             bars: list[dict[str, float]] = []
             for row in rates:
+                bar_ts = float(row["time"])
+                if before_ts is not None and bar_ts >= float(before_ts):
+                    continue
                 bars.append(
                     {
                         "open": float(row["open"]),
@@ -1096,7 +1126,7 @@ class MT5VenueAdapter(VenueAdapter):
                         "low": float(row["low"]),
                         "close": float(row["close"]),
                         "volume": float(row["tick_volume"]) if "tick_volume" in row.dtype.names else 0.0,
-                        "ts": float(row["time"]),
+                        "ts": bar_ts,
                     }
                 )
             return bars

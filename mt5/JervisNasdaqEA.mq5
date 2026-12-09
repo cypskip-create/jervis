@@ -12,7 +12,7 @@
 //|           jervis_trade_reasons.log) + USD News & D1-ATR Shock    |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "3.10"
+#property version   "3.13"
 #property strict
 #property description "Institutional NASDAQ-100 EA v3.10 with Post-IB 11:00 ET Crabel Breakout (D1-ATR SL), Connors D1 Dip-Buy (<EMA5), Post-IB H1 Donchian(20), D1-ATR Shock Guard & Live Dashboard Grade/Reason Bridge."
 
@@ -580,6 +580,24 @@ void RefreshUsdCalendar()
    g_news_banner = StringFormat("Active (%d USD High-Impact +/-24h)", stored);
   }
 
+bool IsTier1UsdShock(const string title)
+  {
+   string t = title;
+   StringToUpper(t);
+   if(StringFind(t, "AUCTION") >= 0 || StringFind(t, "T-BILL") >= 0 ||
+      StringFind(t, "BOND SALE") >= 0 || StringFind(t, "TREASURY BILL") >= 0)
+      return false;
+   return (StringFind(t, "NFP") >= 0 || StringFind(t, "NONFARM") >= 0 || StringFind(t, "NON-FARM") >= 0 ||
+           StringFind(t, "PAYROLL") >= 0 || StringFind(t, "CPI") >= 0 || StringFind(t, "CONSUMER PRICE") >= 0 ||
+           StringFind(t, "INFLATION") >= 0 || StringFind(t, "FOMC") >= 0 || StringFind(t, "INTEREST RATE") >= 0 ||
+           StringFind(t, "RATE DECISION") >= 0 || StringFind(t, "MONETARY POLICY") >= 0 ||
+           StringFind(t, "PRESS CONFERENCE") >= 0 || StringFind(t, "FED ") >= 0 || StringFind(t, "POWELL") >= 0 ||
+           StringFind(t, "GDP") >= 0 || StringFind(t, "GROSS DOMESTIC") >= 0 || StringFind(t, "PCE") >= 0 ||
+           StringFind(t, "PPI") >= 0 || StringFind(t, "PRODUCER PRICE") >= 0 || StringFind(t, "RETAIL SALES") >= 0 ||
+           StringFind(t, "UNEMPLOYMENT") >= 0 || StringFind(t, "EMPLOYMENT CHANGE") >= 0 ||
+           StringFind(t, "JOBLESS") >= 0 || StringFind(t, "ISM ") >= 0);
+  }
+
 int CheckUsdNewsStatus(string &reason)
   {
    reason = "";
@@ -589,9 +607,10 @@ int CheckUsdNewsStatus(string &reason)
    for(int i = 0; i < ArraySize(g_usd_news); i++)
      {
       double mins_until = (double)(g_usd_news[i].event_time - now_srv) / 60.0;
-      if(mins_until >= -InpNewsBlockAfterMin && mins_until <= InpNewsExitBeforeMin)
+      if(InpNewsExitBeforeMin > 0 && IsTier1UsdShock(g_usd_news[i].title) &&
+         mins_until >= -InpNewsBlockAfterMin && mins_until <= InpNewsExitBeforeMin)
         {
-         reason = StringFormat("USD HIGH NEWS (%s in %.0fm)", g_usd_news[i].title, mins_until);
+         reason = StringFormat("USD TIER-1 NEWS (%s in %.0fm)", g_usd_news[i].title, mins_until);
          return 2;
         }
       if(mins_until >= -InpNewsBlockAfterMin && mins_until <= InpNewsBlockBeforeMin)

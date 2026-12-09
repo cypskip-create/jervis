@@ -147,10 +147,11 @@ class JervisSupervisor:
                     sc_saved.notes = sc_default.notes
                     bots_migrated = True
             fx_saved = self.bots.get("forex_core")
-            if fx_saved is not None and fx_saved.session_window_utc == "07:00-17:00":
+            if fx_saved is not None and fx_saved.session_window_utc in ("07:00-17:00", "06:00-19:00"):
                 fx_default = self.config.bots.get("forex_core")
                 if fx_default is not None:
                     fx_saved.session_window_utc = fx_default.session_window_utc
+                    fx_saved.symbols["USDCAD"] = False
                     fx_saved.notes = fx_default.notes
                     bots_migrated = True
             if bots_migrated:

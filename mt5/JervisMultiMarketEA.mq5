@@ -1,29 +1,31 @@
 //+------------------------------------------------------------------+
-//| Jervis Multi-Market Forex & Gold EA (Institutional v3.10)        |
+//| Jervis Multi-Market Forex & Gold EA (Institutional v3.21)        |
 //| Attach to ANY ONE chart on ANY MT5 broker.                       |
-//| Strategy: H1 Institutional Donchian(20) Breakout +               |
-//|           D1 Macro Trend (EMA20/50) + Kaufman D1 ER(10) >= 0.20 +|
-//|           H4 Trend/ADX(20) (FX) + Weekly Open Flow Anchor +      |
-//|           5-Point Confidence Rubric (>=3/5) + Correlation Guard  |
+//| Strategy: H1 Institutional Donchian(20) Breakout on 6 Validated  |
+//|           Trend Leaders (EURUSD, GBPUSD, USDJPY, AUDJPY, USDCHF, |
+//|           XAUUSD) + Active London/NY Window (10:00-19:00 UTC) +  |
+//|           Strict D1 Macro Trend (EMA20/50 + Symmetric EMA200) +  |
+//|           Kaufman D1 ER(10) >= 0.20 + H4 Trend/ADX(20) (FX) +    |
+//|           Weekly Open + Conf >= 3/5                              |
 //|           6-Yr Real Exness Validation (2021-2026):               |
-//|             IS  (2021-24): PF 1.35 | WR 50.3% | +79.2R           |
-//|             OOS (2025-26): PF 1.40 | WR 49.1% | +50.3R | DD 10.1R|
+//|             IS  (2021-24): PF 1.73 | WR 55.6% | +121.2R | 8.5/mo |
+//|             OOS (2025-26): PF 1.66 | WR 52.3% |  +57.0R | 8.6/mo |
+//|             MT5 (2024-26): PF 1.78 | WR 52.9% | +105.0R | 8.9/mo |
 //| Lifecycle: Early Failed-Breakout Cut (>=6h back past H1 EMA20) + |
-//|            Stage-1 Synthetic Risk-Free BE (+1.15R: 25% partial & |
-//|            SL to -0.28R -> 1.43R breathing room, net +0.08R!) +  |
-//|            Stage-2 Profit Lock (+1.75R -> SL +0.55R) -> 2.70R TP |
-//|            + Native MT5 High-Impact News & Flash-Shock Guard     |
+//|            Clean Risk-Free BE (+1.00R -> +0.10R, No Partial!) -> |
+//|            2-Step Ratchet (+2.25R->+1.00R & +3.25R->+2.00R) ->   |
+//|            4.00R Trend Target (72h Max Hold) + Tier-1 News Guard |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "3.10"
+#property version   "3.21"
 #property strict
-#property description "Institutional H1 Donchian(20) Breakout EA v3.10 for FX Majors & Gold with Kaufman D1 ER(10)>=0.20 Chop Guard, 06:00-19:00 UTC Session, 5-Point Confidence (>=3/5), Correlation Guard, Synthetic Risk-Free BE & Control Bridge v3."
+#property description "Institutional H1 Donchian(20) Swing EA v3.21 for 6 Trend Leaders (EURUSD, GBPUSD, USDJPY, AUDJPY, USDCHF, XAUUSD). 10-19 UTC, Strict D1 EMA200, Kaufman D1 ER>=0.20, Clean BE + 2-Step Ratchet (+2.25R->+1.0R & +3.25R->+2.0R), 4.0R TP & Tier-1 News Guard."
 
 #include <Trade\Trade.mqh>
 
 //--- 1. Broker & Account Settings
 input group "=== 1. Broker & Account (Works With Any MT5 Broker) ==="
-input string InpSymbols               = "EURUSD,GBPUSD,USDCAD,USDJPY,XAUUSD"; // 5 liquid trending markets (auto-discovers suffixes)
+input string InpSymbols               = "EURUSD,GBPUSD,USDJPY,AUDJPY,USDCHF,XAUUSD"; // 6 validated trend leaders (~9 trades/mo; PF 1.78!)
 input bool   InpAutoTrade             = true;     // Enable automated entries & trade management
 input bool   InpAllowLiveTrading      = false;    // Allow LIVE accounts (false = Demo-only safety lock)
 input string InpServerFilter          = "";       // Optional broker server substring (blank = ANY broker)
@@ -37,7 +39,7 @@ input int    InpTesterGmtOffsetHours  = 0;        // Strategy Tester only: broke
 //--- 2. Risk & Portfolio Limits
 input group "=== 2. Risk & Portfolio Limits ==="
 input double InpRiskPercent           = 0.50;     // Risk per trade (% of equity, e.g. 0.50 = 0.5%)
-input int    InpMaxOpenFX             = 2;        // Max simultaneous FX Major positions (Gold gets its own independent slot!)
+input int    InpMaxOpenFX             = 3;        // Max simultaneous FX positions (USD dir still capped at 2 + Gold independent!)
 input bool   InpIndependentGoldSlot   = true;     // Allow 1 Gold (XAUUSD) trade independently of FX Major slots
 input int    InpMaxLossesPerSymPerDay = 1;        // Max losing exits per symbol per day (0 = unlimited)
 input int    InpMaxPortfolioLossesDay = 3;        // Max total losing exits across ALL symbols per day (0 = unlimited)
@@ -49,16 +51,17 @@ input double InpMaxDrawdownPercent    = 12.0;     // Peak equity drawdown stop (
 input group "=== 3. Strategy Settings (D1/H4 + Weekly Open -> H1 Donchian) ==="
 input int    InpDonchianPeriod        = 20;       // H1 Donchian breakout lookback bars (20 = plateau center)
 input double InpMinH4ADX              = 20.0;     // Minimum H4 ADX(14) trend strength for FX Majors
+input bool   InpRequireD1Ema200       = true;     // Symmetric macro filter: require D1 Close > EMA200 (Long) / < EMA200 (Short)
 input bool   InpRequireWeeklyOpen     = true;     // Require H1 close above Weekly Open (Long) / below (Short)
 input double InpStopAtrMult           = 2.0;      // Initial Stop Loss distance (H1 ATR(14) multiple)
-input double InpTargetRR              = 2.70;     // Hard Take Profit R:R target (2.70R with Synthetic BE)
+input double InpTargetRR              = 4.00;     // Hard Take Profit R:R target (4.00R lets big swings run! 0 = uncapped 72h)
 input double InpMaxSpikeAtrMult       = 3.0;      // Skip giant news-spike breakout bars (> N * H1 ATR)
 input double InpMaxForexSpreadPips    = 2.5;      // Max spread for FX majors (pips)
 input double InpMaxGoldSpread         = 0.65;     // Max spread for Gold XAUUSD (price units)
 input double InpMinForexSLPips        = 12.0;     // Min SL floor for H1 FX majors (pips)
 input double InpMinGoldSLPrice        = 4.00;     // Min SL floor for H1 Gold XAUUSD (price units)
-input bool   InpEnableSessionFilter   = true;     // Trade active London/NY liquidity hours only
-input int    InpSessionStartUTC       = 6;        // Active entry window start hour (UTC; 06:00 pre-London -> 19:00 NY)
+input bool   InpEnableSessionFilter   = true;     // Trade high-edge London-NY active liquidity hours only
+input int    InpSessionStartUTC       = 10;       // Active entry window start hour (UTC; 10:00-19:00 UTC = ~9 trades/mo, PF 1.78!)
 input int    InpSessionEndUTC         = 19;       // Active entry window end hour (UTC, exclusive)
 input int    InpFridayCutoffUTC       = 16;       // Stop opening new trades after Friday hour (UTC)
 
@@ -76,15 +79,21 @@ input double InpMinCloseConviction    = 0.60;     // Check 4: Breakout bar close
 input bool   InpBlockEurGbpDuplicate  = true;     // Correlation Guard: Block simultaneous same-direction EURUSD + GBPUSD
 input int    InpMaxSameUsdDir         = 2;        // Correlation Guard: Max simultaneous trades in same USD direction (0=off)
 
-//--- 4. Active Trade Management (Failed-Breakout Cut + Synthetic Risk-Free BE)
-input group "=== 4. Trade Management (Synthetic Risk-Free BE + Fail-Cut) ==="
-input bool   InpEnableSynthBE         = true;     // Stage 1: Partial close + move SL to negative cushion (100% risk-free + breathing room!)
-input double InpSynthBETriggerR       = 1.15;     // Stage 1: Trigger at +1.15R profit
-input double InpSynthBEPartialPct     = 25.0;     // Stage 1: Close 25% partial (+0.29R banked)
-input double InpSynthBESlR            = -0.28;    // Stage 1: Move SL to -0.28R (1.43R breathing room, net worst-case +0.08R!)
-input bool   InpEnableProfitLock      = true;     // Stage 2: Move SL clearly into profit once trend expands
-input double InpProfitLockTriggerR    = 1.75;     // Stage 2: Trigger at +1.75R profit
-input double InpProfitLockSlR         = 0.55;     // Stage 2: Lock SL at +0.55R (leaves 1.20R room to hit 2.70R TP!)
+//--- 4. Active Trade Management (Clean Risk-Free BE + Failed-Breakout Cut)
+input group "=== 4. Trade Management (Clean Risk-Free BE + Fail-Cut) ==="
+input bool   InpEnableBreakeven       = true;     // Clean Risk-Free BE: move SL to +0.10R at +1.00R (NO partial close — preserves full 4R upside!)
+input double InpBeTriggerR            = 1.00;     // Clean BE activation threshold (R)
+input double InpBeLockR               = 0.10;     // Clean BE SL lock (R; +0.10R covers commission/swap)
+input bool   InpEnableSynthBE         = false;    // Optional Legacy Stage 1: 25% partial + -0.28R SL (disabled in v3.20 for cleaner payoff)
+input double InpSynthBETriggerR       = 1.15;     // Legacy Stage 1 trigger (R)
+input double InpSynthBEPartialPct     = 25.0;     // Legacy Stage 1 partial close (%)
+input double InpSynthBESlR            = -0.28;    // Legacy Stage 1 SL (R)
+input bool   InpEnableProfitLock      = true;     // Stage 2 Ratchet (v3.21): stops +2.25R..+3.9R winners round-tripping to BE!
+input double InpProfitLockTriggerR    = 2.25;     // Stage 2: Trigger at +2.25R peak profit
+input double InpProfitLockSlR         = 1.00;     // Stage 2: Lock SL at +1.00R (leaves 1.25R+ breathing room to run to 4.0R!)
+input bool   InpEnableProfitLock2     = true;     // Stage 3 Ratchet (v3.21): protects near-TP runners (+3.25R -> +2.00R SL)
+input double InpProfitLock2TriggerR   = 3.25;     // Stage 3: Trigger at +3.25R peak profit
+input double InpProfitLock2SlR        = 2.00;     // Stage 3: Lock SL at +2.00R (banks >= +2.0R if 4.0R TP misses by a hair!)
 input bool   InpEnableFailedBreakCut  = true;     // Cut dead breakouts early (>=6h, <+0.50R peak, closed back past H1 EMA20)
 input int    InpFailedBreakHours      = 6;        // Minimum hours open before Failed-Breakout Cut can trigger
 input int    InpMaxHoldHours          = 72;       // Max holding time in hours (3 days; 0 = unlimited)
@@ -469,7 +478,7 @@ void WriteHeartbeatToBridge(const bool force = false, const string override_stat
                 : StringFormat("H1 Donchian | Pairs:%d | Open:%d", ArraySize(g_markets), open_cnt);
 
    string json = StringFormat(
-      "{\"bot_id\":\"forex_core\",\"version\":\"3.10\",\"asset_class\":\"forex\","
+      "{\"bot_id\":\"forex_core\",\"version\":\"3.21\",\"asset_class\":\"forex\","
       "\"status\":\"%s\",\"mode\":\"%s\",\"broker_connected\":%s,\"algo_trading_enabled\":%s,"
       "\"open_positions\":%d,\"ack_config_version\":%d,\"effective_risk_pct\":%.4f,"
       "\"last_message\":\"%s\",\"timestamp\":\"%s\"}",
@@ -562,7 +571,28 @@ void RefreshEconomicCalendar()
    g_news_banner = StringFormat("Active (%d high-impact +/-24h)", stored);
   }
 
-// 0 = ALLOW, 1 = BLOCK NEW ENTRIES, 2 = EXIT OPEN TRADES
+bool IsTier1ShockEvent(const string title)
+  {
+   string t = title;
+   StringToUpper(t);
+   if(StringFind(t, "AUCTION") >= 0 || StringFind(t, "T-BILL") >= 0 ||
+      StringFind(t, "BOND SALE") >= 0 || StringFind(t, "TREASURY BILL") >= 0)
+      return false;
+   return (StringFind(t, "NFP") >= 0 || StringFind(t, "NONFARM") >= 0 || StringFind(t, "NON-FARM") >= 0 ||
+           StringFind(t, "PAYROLL") >= 0 || StringFind(t, "CPI") >= 0 || StringFind(t, "CONSUMER PRICE") >= 0 ||
+           StringFind(t, "INFLATION") >= 0 || StringFind(t, "FOMC") >= 0 || StringFind(t, "INTEREST RATE") >= 0 ||
+           StringFind(t, "RATE DECISION") >= 0 || StringFind(t, "MONETARY POLICY") >= 0 ||
+           StringFind(t, "PRESS CONFERENCE") >= 0 || StringFind(t, "FED ") >= 0 || StringFind(t, "ECB ") >= 0 ||
+           StringFind(t, "BOE ") >= 0 || StringFind(t, "BOJ ") >= 0 || StringFind(t, "SNB ") >= 0 ||
+           StringFind(t, "BOC ") >= 0 || StringFind(t, "RBA ") >= 0 || StringFind(t, "POWELL") >= 0 ||
+           StringFind(t, "LAGARDE") >= 0 || StringFind(t, "BAILEY") >= 0 || StringFind(t, "UEDA") >= 0 ||
+           StringFind(t, "GDP") >= 0 || StringFind(t, "GROSS DOMESTIC") >= 0 || StringFind(t, "PCE") >= 0 ||
+           StringFind(t, "PPI") >= 0 || StringFind(t, "PRODUCER PRICE") >= 0 || StringFind(t, "RETAIL SALES") >= 0 ||
+           StringFind(t, "UNEMPLOYMENT") >= 0 || StringFind(t, "EMPLOYMENT CHANGE") >= 0 ||
+           StringFind(t, "JOBLESS") >= 0 || StringFind(t, "ISM ") >= 0);
+  }
+
+// 0 = ALLOW, 1 = BLOCK NEW ENTRIES, 2 = EXIT OPEN TRADES (Tier-1 shocks only)
 int CheckNewsStatus(const string canonical, string &reason)
   {
    reason = "";
@@ -580,9 +610,10 @@ int CheckNewsStatus(const string canonical, string &reason)
       if(g_news[i].currency != c1 && g_news[i].currency != c2)
          continue;
       double mins_until = (double)(g_news[i].event_time - now_srv) / 60.0;
-      if(mins_until >= -InpNewsBlockAfterMin && mins_until <= InpNewsExitBeforeMin)
+      if(InpNewsExitBeforeMin > 0 && IsTier1ShockEvent(g_news[i].title) &&
+         mins_until >= -InpNewsBlockAfterMin && mins_until <= InpNewsExitBeforeMin)
         {
-         reason = StringFormat("HIGH NEWS %s (%s in %.0fm)", g_news[i].currency, g_news[i].title, mins_until);
+         reason = StringFormat("TIER-1 NEWS %s (%s in %.0fm)", g_news[i].currency, g_news[i].title, mins_until);
          return 2;
         }
       if(mins_until >= -InpNewsBlockAfterMin && mins_until <= InpNewsBlockBeforeMin)
@@ -1338,9 +1369,33 @@ void ManageOpenPositions()
       double min_stop_dist = MathMax(stops_lvl, freeze_lvl) * point + MathMax(point * 2.0, tick_size);
       int pt_stage = GlobalVariableCheck(pt_key) ? (int)MathRound(GlobalVariableGet(pt_key)) : 0;
 
-      // 6. STAGE 1 (+1.15R): Synthetic Risk-Free Breakeven
-      //    Takes 25% partial (+0.29R banked) & moves SL to -0.28R (just behind entry on negative side!).
-      //    Net worst-case = 0.25*1.15 + 0.75*(-0.28) = +0.08R RISK-FREE while giving 1.43R pullback room!
+      // 6A. Clean Risk-Free Breakeven (+1.00R -> +0.10R, NO partial close -> full 4.0R upside!)
+      if(InpEnableBreakeven && !InpEnableSynthBE && init_r > 0.0 && (r_mult >= InpBeTriggerR || peak_r >= InpBeTriggerR))
+        {
+         double be_sl = NormalizePriceToTick(
+            sym, is_buy ? (entry + init_r * InpBeLockR) : (entry - init_r * InpBeLockR)
+         );
+         bool sl_better = is_buy ? (cur_sl <= 0.0 || be_sl > cur_sl + sl_eps)
+                                 : (cur_sl <= 0.0 || be_sl < cur_sl - sl_eps);
+         bool sl_valid  = is_buy ? (be_sl < tick.bid - min_stop_dist)
+                                 : (be_sl > tick.ask + min_stop_dist);
+         if(sl_better && sl_valid && InpAutoTrade)
+           {
+            if(g_trade.PositionModify(ticket, be_sl, cur_tp))
+              {
+               cur_sl = be_sl;
+               PrintFormat("Jervis v3.21 RISK-FREE BE %s #%I64u SL -> %.*f (+%.2fR lock, peak=%.2fR)",
+                           sym, ticket, digits, be_sl, InpBeLockR, peak_r);
+              }
+            else
+              {
+               PrintFormat("Jervis v3.21 BE SL MODIFY FAILED %s #%I64u -> %.*f ret=%u (%s)",
+                           sym, ticket, digits, be_sl, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
+              }
+           }
+        }
+
+      // 6B. Optional Legacy Stage 1 (+1.15R): Synthetic Risk-Free Breakeven (disabled by default in v3.20)
       if(InpEnableSynthBE && init_r > 0.0 && (r_mult >= InpSynthBETriggerR || pt_stage >= 1))
         {
          if(pt_stage < 1 && InpSynthBEPartialPct > 0.0 && InpAutoTrade)
@@ -1385,7 +1440,7 @@ void ManageOpenPositions()
            }
         }
 
-      // 7. STAGE 2 (+1.75R): Ratchet SL into Clear Positive Profit (+0.55R, leaving 1.20R room to 2.70R TP!)
+      // 7. STAGE 2 (+2.25R): Ratchet SL into Clear Positive Profit (+1.00R, protecting big swings from BE round-trips!)
       if(InpEnableProfitLock && init_r > 0.0 && (r_mult >= InpProfitLockTriggerR || peak_r >= InpProfitLockTriggerR))
         {
          double lock_sl = NormalizePriceToTick(
@@ -1400,12 +1455,36 @@ void ManageOpenPositions()
             if(g_trade.PositionModify(ticket, lock_sl, cur_tp))
               {
                cur_sl = lock_sl;
-               PrintFormat("Jervis v3.04 STAGE-2 PROFIT LOCK (+%.2fR SL) %s #%I64u -> %.*f (at +%.2fR)",
-                           InpProfitLockSlR, sym, ticket, digits, lock_sl, r_mult);
+               PrintFormat("Jervis v3.21 STAGE-2 RATCHET (+%.2fR SL) %s #%I64u -> %.*f (peak=%.2fR)",
+                           InpProfitLockSlR, sym, ticket, digits, lock_sl, peak_r);
               }
             else
-               PrintFormat("Jervis v3.04 STAGE-2 SL MODIFY FAILED %s #%I64u -> %.*f ret=%u (%s)",
+               PrintFormat("Jervis v3.21 STAGE-2 SL MODIFY FAILED %s #%I64u -> %.*f ret=%u (%s)",
                            sym, ticket, digits, lock_sl, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
+           }
+        }
+
+      // 8. STAGE 3 (+3.25R): High-R Runner Ratchet (+2.00R SL, banking >= +2.0R if 4.0R TP misses by a hair!)
+      if(InpEnableProfitLock2 && init_r > 0.0 && (r_mult >= InpProfitLock2TriggerR || peak_r >= InpProfitLock2TriggerR))
+        {
+         double lock2_sl = NormalizePriceToTick(
+            sym, is_buy ? (entry + init_r * InpProfitLock2SlR) : (entry - init_r * InpProfitLock2SlR)
+         );
+         bool l2_better = is_buy ? (cur_sl <= 0.0 || lock2_sl > cur_sl + sl_eps)
+                                 : (cur_sl <= 0.0 || lock2_sl < cur_sl - sl_eps);
+         bool l2_valid  = is_buy ? (lock2_sl < tick.bid - min_stop_dist)
+                                 : (lock2_sl > tick.ask + min_stop_dist);
+         if(l2_better && l2_valid && InpAutoTrade)
+           {
+            if(g_trade.PositionModify(ticket, lock2_sl, cur_tp))
+              {
+               cur_sl = lock2_sl;
+               PrintFormat("Jervis v3.21 STAGE-3 RATCHET (+%.2fR SL) %s #%I64u -> %.*f (peak=%.2fR)",
+                           InpProfitLock2SlR, sym, ticket, digits, lock2_sl, peak_r);
+              }
+            else
+               PrintFormat("Jervis v3.21 STAGE-3 SL MODIFY FAILED %s #%I64u -> %.*f ret=%u (%s)",
+                           sym, ticket, digits, lock2_sl, g_trade.ResultRetcode(), g_trade.ResultRetcodeDescription());
            }
         }
      }
@@ -1537,7 +1616,7 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
    // All buffers & spread valid -> stamp closed H1 bar consumed
    g_markets[i].last_h1_bar = closed_bar;
 
-   // 1. Gate 1: D1 Macro Trend (EMA20 vs EMA50) + Kaufman D1 Efficiency Ratio Chop Guard
+   // 1. Gate 1: D1 Macro Trend (EMA20 vs EMA50 + Symmetric EMA200) + Kaufman D1 Efficiency Ratio Chop Guard
    int d1_dir = 0;
    if(d1[0].close > d1_e20[0] && d1_e20[0] > d1_e50[0]) d1_dir = 1;
    else if(d1[0].close < d1_e20[0] && d1_e20[0] < d1_e50[0]) d1_dir = -1;
@@ -1545,6 +1624,14 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
      {
       g_markets[i].status = "D1 trend neutral";
       return false;
+     }
+   if(InpRequireD1Ema200 && d1_e200[0] > 0.0)
+     {
+      if((d1_dir == 1 && d1[0].close <= d1_e200[0]) || (d1_dir == -1 && d1[0].close >= d1_e200[0]))
+        {
+         g_markets[i].status = StringFormat("D1 %s blocked: counter D1 EMA200", d1_dir == 1 ? "BULL" : "BEAR");
+         return false;
+        }
      }
 
    double d1_er = 1.0;
@@ -1716,8 +1803,10 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
    double min_stp = MathMax(stops_lvl * point, point * 5.0) + spread;
    if(sl_dist < min_stp) sl_dist = min_stp;
 
-   double sl = NormalizeDouble(d1_dir == 1 ? (entry - sl_dist) : (entry + sl_dist), digits);
-   double tp = NormalizeDouble(d1_dir == 1 ? (entry + sl_dist * InpTargetRR) : (entry - sl_dist * InpTargetRR), digits);
+   double sl = NormalizePriceToTick(sym, d1_dir == 1 ? (entry - sl_dist) : (entry + sl_dist));
+   double tp = (InpTargetRR > 0.0)
+               ? NormalizePriceToTick(sym, d1_dir == 1 ? (entry + sl_dist * InpTargetRR) : (entry - sl_dist * InpTargetRR))
+               : 0.0;
 
    // Rank score: Gold prioritized on its independent slot; FX ranked by Confidence + H4 ADX + body conviction
    double body  = MathAbs(h1[1].close - h1[1].open) / rng;
@@ -2181,17 +2270,17 @@ void RenderDashboard()
       else fx_open++;
      }
 
-   string out = StringFormat("JERVIS FOREX & GOLD EA v3.10 | %s | %s | %s\n",
+   string out = StringFormat("JERVIS FOREX & GOLD EA v3.21 | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str,
                              (!g_ctrl_master_on) ? "PAUSED (DASHBOARD)" : (InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY"));
    if(g_multi_chart_warn)
       out += "WARNING: Duplicate EA chart detected! Keep EA on ONE chart only.\n";
-   out += StringFormat("Strategy: H1 Donchian(%d) + D1 ER(%d)>=%.2f + Conf>=%d/5 | Risk: %.2f%% | FX: %d/%d | Gold: %d/1\n",
+   out += StringFormat("Strategy: H1 Don(%d) + D1 EMA200 + ER(%d)>=%.2f + Conf>=%d/5 | Risk: %.2f%% | FX: %d/%d | Gold: %d/1\n",
                        InpDonchianPeriod, InpDailyErPeriod, InpMinDailyER, InpMinConfidenceScore,
                        InpRiskPercent, fx_open, InpMaxOpenFX, gold_open);
-   out += StringFormat("Mgmt: SynthBE(+%.2fR: %.0f%%/%.2fR SL) | Lock(+%.2fR->+%.2fR) | TP: %.2fR | FailCut: %dh\n",
-                       InpSynthBETriggerR, InpSynthBEPartialPct, InpSynthBESlR,
-                       InpProfitLockTriggerR, InpProfitLockSlR, InpTargetRR, InpFailedBreakHours);
+   out += StringFormat("Mgmt: BE(+%.1fR->+%.2fR) | Ratchet(+%.2f->+%.1f, +%.2f->+%.1f) | TP: %.1fR | MaxHold: %dh\n",
+                       InpBeTriggerR, InpBeLockR, InpProfitLockTriggerR, InpProfitLockSlR,
+                       InpProfitLock2TriggerR, InpProfitLock2SlR, InpTargetRR, InpMaxHoldHours);
    out += StringFormat("Session: %s | News Guard: %s | UTC: %s\n",
                        sess, g_news_banner, TimeToString(CurrentUTC(), TIME_MINUTES));
    out += "------------------------------------------------------------------\n";

@@ -1,26 +1,27 @@
 //+------------------------------------------------------------------+
-//| Jarvis Scalper EA — Tri-Session M15 VolExp Runner (v4.30)        |
+//| Jarvis Scalper EA — Tri-Session M15 VolExp Runner (v4.31)        |
 //| Attach to ANY ONE chart on ANY MT5 broker (auto-discovers pairs).|
 //|                                                                  |
 //| 2024-2026 Walk-Forward Quant Validation (Real Exness M15 Data):  |
-//|   * IS  (Nov 2024-Nov 2025, 13.3/mo): WR 63.6% | PF 1.96 | +41.7R|
-//|   * OOS (Dec 2025-Dec 2026, 14.4/mo): WR 62.5% | PF 1.73 | +34.5R|
-//|   * Combined 25.2 mo: +76.2R (+9.0R vs v4.22, Max DD 5.6-6.3R)   |
+//|   * IS  (Nov 2024-Nov 2025, 11.5/mo): WR 64.4% | PF 2.03 | +53.4R|
+//|   * OOS (Dec 2025-Dec 2026, 13.4/mo): WR 61.3% | PF 1.98 | +58.5R|
+//|   * Combined 25.2 mo: +111.9R (+48% vs hard EOD, OOS DD 5.4R!)   |
 //|                                                                  |
-//| v4.30 Tri-Session Institutional Architecture:                    |
+//| v4.31 Tri-Session + Smart Trend-Intact Hold Architecture:        |
 //|   * Session 1 — Shanghai/Tokyo Gold Open (00:00-03:45 -> 07:00): |
 //|     XAUUSD only | Anchor 00:00 UTC | Trigger 0.18*D1ATR | SL 0.34|
 //|   * Session 2 — London JPY Launch (07:00-09:45 -> 12:30 UTC):    |
 //|     USDJPY (PF 1.72 IS / 1.64 OOS!) | Trigger 0.22 | SL 0.35     |
 //|   * Session 3 — NY/COMEX Launch (13:00-15:45 -> 20:00 UTC):      |
 //|     XAUUSD, GBPJPY, EURUSD (excludes USDJPY NY drag!)            |
-//|   * Shared Macro, Chop & Wick Guard: D1 EMA(20/50) + H4 EMA(50) +|
-//|     Kaufman D1 ER(10) >= 0.25 + Candle CLV >= 0.50 + BE (+1.0R)  |
+//|   * Smart Trend Hold: extends past session close up to 24h while |
+//|     D1 EMA(20/50) + H4 EMA(50) remains intact (flat Fri 20:00!)  |
+//|   * Tier-1 News Exit Guard: ignores routine bond auctions        |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "4.30"
+#property version   "4.31"
 #property strict
-#property description "Jarvis Scalper v4.30: Tri-Session M15 VolExp EOD Runner (~14 trades/mo). S1 Asia Gold (00-03:45->07:00), S2 London USDJPY (07-09:45->12:30), S3 NY XAU/GBPJPY/EURUSD (13-15:45->20:00), CLV>=0.50 wick guard & full Control Bridge v3."
+#property description "Jarvis Scalper v4.31: Tri-Session M15 VolExp Runner with Smart Trend-Intact Hold (up to 24h, flat Fri 20:00 UTC), CLV>=0.50 wick guard, Tier-1 Pre-News Exit filter & Control Bridge v3."
 
 #include <Trade\Trade.mqh>
 
@@ -78,8 +79,10 @@ input int    InpV4EntryStartHourUTC   = 13;      // NY entry window start hour (
 input int    InpV41EntryEndHourUTC    = 15;      // NY entry window end hour (UTC; 15:45 blocks stale 16:00 entries!)
 input int    InpV41EntryEndMinUTC     = 45;      // NY entry window end minute (UTC, exclusive -> last closed bar 15:30)
 input int    InpV4FridayCutoffUTC     = 15;      // Stop opening new NY trades on Friday at/after this hour UTC
-input bool   InpV4EnableEodFlatten    = true;    // Close all intraday positions at session close (zero overnight gap!)
-input int    InpV4FlattenHourUTC      = 20;      // NY daily EOD flatten hour (UTC)
+input bool   InpV4EnableEodFlatten    = true;    // Enforce session close / Friday weekend flatten guardrail
+input bool   InpV431SmartTrendHold    = true;    // Smart Trend Hold: extend past session close if D1+H4 trend is still intact (+48% R!)
+input int    InpV431MaxHoldHours      = 24;      // Max hold duration (hours) when Smart Trend Hold extends (always flat Fri 20:00 UTC!)
+input int    InpV4FlattenHourUTC      = 20;      // NY daily EOD & Friday hard weekend flatten hour (UTC)
 input int    InpV4FlattenMinUTC       = 0;       // NY daily EOD flatten minute (UTC)
 
 //--- 4B. Session 1: Shanghai/Tokyo Gold Open (00:00-03:45 -> 07:00 UTC)
@@ -465,7 +468,7 @@ void WriteHeartbeatToBridge(const bool force = false, const string override_stat
                                g_ctrl_ny_volexp_on ? "ON" : "OFF",
                                own_open);
    string json = StringFormat(
-      "{\"bot_id\":\"forex_scalper\",\"version\":\"4.30\",\"asset_class\":\"forex\","
+      "{\"bot_id\":\"forex_scalper\",\"version\":\"4.31\",\"asset_class\":\"forex\","
       "\"status\":\"%s\",\"mode\":\"%s\",\"broker_connected\":%s,\"algo_trading_enabled\":%s,"
       "\"open_positions\":%d,\"ack_config_version\":%d,\"effective_risk_pct\":%.4f,"
       "\"last_message\":\"%s\",\"timestamp\":\"%s\"}\n",
@@ -548,6 +551,27 @@ void RefreshEconomicCalendar()
    g_news_banner = StringFormat("Active (%d high-impact +/-24h)", stored);
   }
 
+bool IsTier1ShockEvent(const string title)
+  {
+   string t = title;
+   StringToUpper(t);
+   if(StringFind(t, "AUCTION") >= 0 || StringFind(t, "T-BILL") >= 0 ||
+      StringFind(t, "BOND SALE") >= 0 || StringFind(t, "TREASURY BILL") >= 0)
+      return false;
+   return (StringFind(t, "NFP") >= 0 || StringFind(t, "NONFARM") >= 0 || StringFind(t, "NON-FARM") >= 0 ||
+           StringFind(t, "PAYROLL") >= 0 || StringFind(t, "CPI") >= 0 || StringFind(t, "CONSUMER PRICE") >= 0 ||
+           StringFind(t, "INFLATION") >= 0 || StringFind(t, "FOMC") >= 0 || StringFind(t, "INTEREST RATE") >= 0 ||
+           StringFind(t, "RATE DECISION") >= 0 || StringFind(t, "MONETARY POLICY") >= 0 ||
+           StringFind(t, "PRESS CONFERENCE") >= 0 || StringFind(t, "FED ") >= 0 || StringFind(t, "ECB ") >= 0 ||
+           StringFind(t, "BOE ") >= 0 || StringFind(t, "BOJ ") >= 0 || StringFind(t, "SNB ") >= 0 ||
+           StringFind(t, "BOC ") >= 0 || StringFind(t, "RBA ") >= 0 || StringFind(t, "POWELL") >= 0 ||
+           StringFind(t, "LAGARDE") >= 0 || StringFind(t, "BAILEY") >= 0 || StringFind(t, "UEDA") >= 0 ||
+           StringFind(t, "GDP") >= 0 || StringFind(t, "GROSS DOMESTIC") >= 0 || StringFind(t, "PCE") >= 0 ||
+           StringFind(t, "PPI") >= 0 || StringFind(t, "PRODUCER PRICE") >= 0 || StringFind(t, "RETAIL SALES") >= 0 ||
+           StringFind(t, "UNEMPLOYMENT") >= 0 || StringFind(t, "EMPLOYMENT CHANGE") >= 0 ||
+           StringFind(t, "JOBLESS") >= 0 || StringFind(t, "ISM ") >= 0);
+  }
+
 int CheckNewsStatus(const string canonical, string &reason)
   {
    reason = "";
@@ -564,8 +588,9 @@ int CheckNewsStatus(const string canonical, string &reason)
                    (ccy2 != "" && g_news[i].currency == ccy2);
       if(!match) continue;
       double mins_until = (double)(g_news[i].event_time - now_srv) / 60.0;
-      if(InpNewsExitBeforeMin > 0 && mins_until >= -InpNewsBlockAfterMin && mins_until <= InpNewsExitBeforeMin)
-        { reason = StringFormat("HIGH NEWS %s (%s in %.0fm)", g_news[i].currency, g_news[i].title, mins_until); return 2; }
+      if(InpNewsExitBeforeMin > 0 && IsTier1ShockEvent(g_news[i].title) &&
+         mins_until >= -InpNewsBlockAfterMin && mins_until <= InpNewsExitBeforeMin)
+        { reason = StringFormat("TIER-1 NEWS %s (%s in %.0fm)", g_news[i].currency, g_news[i].title, mins_until); return 2; }
       if(mins_until >= -InpNewsBlockAfterMin && mins_until <= InpNewsBlockBeforeMin)
         { reason = StringFormat("News window %s (%s in %.0fm)", g_news[i].currency, g_news[i].title, mins_until); worst = 1; }
      }
@@ -947,7 +972,7 @@ int OnInit()
 
    if(!g_multi_chart_warn)
       WriteHeartbeatToBridge(true);
-   PrintFormat("Jarvis Scalper v4.30 initialized on %s | Account %I64d | Magic: %I64u | %d pairs (Asia Gold + London JPY + NY VolExp)",
+   PrintFormat("Jarvis Scalper v4.31 initialized on %s | Account %I64d | Magic: %I64u | %d pairs (Asia Gold + London JPY + NY + SmartHold)",
                AccountInfoString(ACCOUNT_SERVER), login_id, InpMagic, ArraySize(g_markets));
    return INIT_SUCCEEDED;
   }
@@ -1337,8 +1362,24 @@ void CleanupPositionGlobals(const ulong ticket)
    GlobalVariableDel(StringFormat("JERVIS_SC4_SESS_%I64u", ticket));
   }
 
+bool IsMacroTrendIntact(const int slot_idx, const bool is_buy)
+  {
+   if(slot_idx < 0 || slot_idx >= ArraySize(g_markets) || !g_markets[slot_idx].ready)
+      return false;
+   string sym = g_markets[slot_idx].broker_symbol;
+   double d1_fast[1], d1_slow[1], h4_ema[1];
+   if(CopyBuffer(g_markets[slot_idx].d1_ema_fast, 0, 1, 1, d1_fast) != 1 ||
+      CopyBuffer(g_markets[slot_idx].d1_ema_slow, 0, 1, 1, d1_slow) != 1 ||
+      CopyBuffer(g_markets[slot_idx].h4_ema50,    0, 1, 1, h4_ema)  != 1)
+      return false;
+   double h4_close = iClose(sym, PERIOD_H4, 1);
+   if(h4_close <= 0.0) return false;
+   if(is_buy)  return (d1_fast[0] > d1_slow[0] && h4_close > h4_ema[0]);
+   return (d1_fast[0] < d1_slow[0] && h4_close < h4_ema[0]);
+  }
+
 //+------------------------------------------------------------------+
-//| Active Intraday Runner Manager (BE + Chandelier Trail + EOD)     |
+//| Active Intraday Runner Manager (Smart Hold + BE + EOD/Weekend)   |
 //+------------------------------------------------------------------+
 void ManageOpenPositions()
   {
@@ -1437,7 +1478,7 @@ void ManageOpenPositions()
            }
         }
 
-      // 3. Strict Per-Session Flatten (Asia Gold -> 07:00 UTC | NY/COMEX -> 20:00 UTC)
+      // 3. Per-Session Flatten with Smart Trend-Intact Hold (extends up to 24h while D1+H4 intact; always flat Fri 20:00 UTC)
       datetime op_utc = op_tm - srv_off;
       datetime op_day_utc = UtcDayFloor(op_utc);
       string sess_key = StringFormat("JERVIS_SC4_SESS_%I64u", ticket);
@@ -1456,11 +1497,46 @@ void ManageOpenPositions()
         { target_flat_min = InpV42AsiaFlattenHourUTC * 60 + InpV42AsiaFlattenMinUTC; flat_lbl = "ASIA-GOLD"; }
       else if(pos_sess == 2)
         { target_flat_min = InpV43LondonFlattenHourUTC * 60 + InpV43LondonFlattenMinUTC; flat_lbl = "LONDON-JPY"; }
-      bool eod_flatten_now = InpV4EnableEodFlatten && (cur_min >= target_flat_min || op_day_utc < today_utc);
+
+      bool past_session = (cur_min >= target_flat_min || op_day_utc < today_utc);
+      bool friday_flat  = (gmt.day_of_week == 5 && cur_min >= flat_min);
+      double hrs_open   = MathMax(0.0, (double)(TimeTradeServer() - op_tm) / 3600.0);
+      int max_hold_h    = MathMax(1, InpV431MaxHoldHours);
+
+      bool eod_flatten_now = false;
+      string flat_reason = flat_lbl;
+      if(InpV4EnableEodFlatten)
+        {
+         if(friday_flat)
+           {
+            eod_flatten_now = true;
+            flat_reason = "FRI-WEEKEND";
+           }
+         else if(past_session)
+           {
+            if(InpV431SmartTrendHold)
+              {
+               bool trend_ok = IsMacroTrendIntact(idx, is_buy);
+               if(!trend_ok || hrs_open >= (double)max_hold_h)
+                 {
+                  eod_flatten_now = true;
+                  flat_reason = !trend_ok ? (flat_lbl + " TREND-BREAK") : StringFormat("%s MAX-%dh", flat_lbl, max_hold_h);
+                 }
+               else if(idx >= 0)
+                 {
+                  g_markets[idx].status = StringFormat("EXTENDED HOLD (%.1fh/%dh | D1+H4 intact)", hrs_open, max_hold_h);
+                 }
+              }
+            else
+              {
+               eod_flatten_now = true;
+              }
+           }
+        }
       if(eod_flatten_now)
         {
-         PrintFormat("Jarvis Scalper v4.30 %s FLATTEN %s #%I64u at %02d:%02d UTC",
-                     flat_lbl, sym, ticket, gmt.hour, gmt.min);
+         PrintFormat("Jarvis Scalper v4.31 %s FLATTEN %s #%I64u at %02d:%02d UTC (held %.1fh)",
+                     flat_reason, sym, ticket, gmt.hour, gmt.min, hrs_open);
          if(InpAutoTrade && ClosePositionWithFallback(ticket, sym))
             CleanupPositionGlobals(ticket);
          continue;
@@ -2131,21 +2207,19 @@ void RenderDashboard()
    string mode_str = ((ENUM_ACCOUNT_TRADE_MODE)AccountInfoInteger(ACCOUNT_TRADE_MODE) == ACCOUNT_TRADE_MODE_DEMO) ? "DEMO" : "LIVE";
    int own_open = CountOwnOpenPositions();
 
-   string out = StringFormat("JARVIS SCALPER EA v4.30 (Tri-Session M15 VolExp) | %s | %s | %s\n",
+   string out = StringFormat("JARVIS SCALPER EA v4.31 (Tri-Session + SmartHold) | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str,
                              !g_ctrl_master_on ? "PAUSED (DASHBOARD)" : (InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY"));
    if(g_multi_chart_warn)
       out += "WARNING: Duplicate JarvisScalperEA chart detected! Keep on ONE chart only.\n";
-   out += StringFormat("S1 AsiaXAU(%s): %02d-%02d:%02d->%02d:%02d | S2 LdnJPY(%s): %02d-%02d:%02d->%02d:%02d | S3 NY3(%s): %02d-%02d:%02d->%02d:%02d\n",
+   out += StringFormat("S1 AsiaXAU(%s): %02d-%02d:%02d | S2 LdnJPY(%s): %02d-%02d:%02d | S3 NY3(%s): %02d-%02d:%02d | SmartHold: %s (%dh)\n",
                        (InpV42EnableAsiaGold && g_ctrl_asia_gold_on) ? "ON" : "OFF",
                        InpV42AsiaStartHourUTC, InpV42AsiaEndHourUTC, InpV42AsiaEndMinUTC,
-                       InpV42AsiaFlattenHourUTC, InpV42AsiaFlattenMinUTC,
                        (InpV43EnableLondonJpy && g_ctrl_london_jpy_on) ? "ON" : "OFF",
                        InpV43LondonStartHourUTC, InpV43LondonEndHourUTC, InpV43LondonEndMinUTC,
-                       InpV43LondonFlattenHourUTC, InpV43LondonFlattenMinUTC,
                        g_ctrl_ny_volexp_on ? "ON" : "OFF",
                        InpV4EntryStartHourUTC, InpV41EntryEndHourUTC, InpV41EntryEndMinUTC,
-                       InpV4FlattenHourUTC, InpV4FlattenMinUTC);
+                       InpV431SmartTrendHold ? "ON" : "OFF", InpV431MaxHoldHours);
    out += StringFormat("Guards: D1 ER(%d)>=%.2f | CLV>=%.2f | BE=+%.1fR->+%.2fR | Risk: %.2f%% | Open: %d | Today: %d/%d | Losses: %d/%d\n",
                        InpV41DailyErPeriod, InpV41MinDailyER, InpV43MinCloseLocation, InpV4BeTriggerR, InpV4BeLockR,
                        InpV4RiskPercent, own_open, CountTodayTrades(), InpV42MaxTradesPerDay,

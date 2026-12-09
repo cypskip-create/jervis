@@ -87,8 +87,11 @@ class VenueAdapter(ABC):
         canonical_symbol: str,
         timeframe: str = "H1",
         count: int = 120,
+        *,
+        before_ts: float | None = None,
+        include_forming: bool = True,
     ) -> list[dict[str, float]]:
-        """Return closed OHLCV bars [{open, high, low, close, volume, ts}] for regime & DI analysis."""
+        """Return OHLCV bars [{open, high, low, close, volume, ts}], optionally paginated before_ts."""
         return []
 
     def shutdown(self) -> None:

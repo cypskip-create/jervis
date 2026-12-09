@@ -378,10 +378,55 @@ class NewsCalendarHub:
                 continue
 
             impact = ev.impact.upper()
+            title_u = ev.title.upper()
+            is_bond_auction = any(
+                skip in title_u for skip in ("AUCTION", "T-BILL", "BOND SALE", "TREASURY BILL")
+            )
+            is_tier1_shock = (not is_bond_auction) and (
+                ev.source == "custom"
+                or any(
+                    kw in title_u
+                    for kw in (
+                        "NFP",
+                        "NONFARM",
+                        "NON-FARM",
+                        "PAYROLL",
+                        "CPI",
+                        "CONSUMER PRICE",
+                        "INFLATION",
+                        "FOMC",
+                        "INTEREST RATE",
+                        "RATE DECISION",
+                        "MONETARY POLICY",
+                        "PRESS CONFERENCE",
+                        "FED ",
+                        "ECB ",
+                        "BOE ",
+                        "BOJ ",
+                        "SNB ",
+                        "BOC ",
+                        "RBA ",
+                        "POWELL",
+                        "LAGARDE",
+                        "BAILEY",
+                        "UEDA",
+                        "GDP",
+                        "GROSS DOMESTIC",
+                        "PCE",
+                        "PPI",
+                        "PRODUCER PRICE",
+                        "RETAIL SALES",
+                        "UNEMPLOYMENT",
+                        "EMPLOYMENT CHANGE",
+                        "JOBLESS",
+                        "ISM ",
+                    )
+                )
+            )
             blocks_entries = impact == "HIGH" or (
                 self.config.block_medium_impact and impact == "MEDIUM"
             )
-            triggers_exit = impact == "HIGH"
+            triggers_exit = impact == "HIGH" and is_tier1_shock
 
             in_blackout = (
                 self.config.enabled
