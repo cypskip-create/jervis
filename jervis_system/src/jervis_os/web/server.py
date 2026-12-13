@@ -31,6 +31,7 @@ from .analytics import (
     compute_observatory_analytics,
     export_trades_csv,
 )
+from .routes.quant_upgrades import build_quant_upgrades_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -1342,6 +1343,48 @@ def create_app(
             ),
         }
 
+    @app.get("/api/terminal/quant/math-suite")
+    def api_terminal_quant_math_suite(
+        timeframe: str = Query(default="H1"),
+    ) -> dict[str, Any]:
+        """Unified 10-Level Quant Math Suite: Causal HMM, Ledoit-Wolf PCA/VaR, ADF Cointegration & Bot Edge Stats."""
+        states = supervisor.regime_detector.get_symbol_states()
+        hmm_rows = [
+            {
+                "symbol": st.canonical_symbol,
+                "regime": st.regime.value,
+                "hmm_state": st.hmm_state,
+                "calm_prob_pct": round(st.hmm_calm_prob * 100.0, 1),
+                "stress_prob_pct": round(st.hmm_stress_prob * 100.0, 1),
+                "expected_duration_bars": round(st.hmm_expected_duration_bars, 1),
+                "efficiency_ratio": round(st.efficiency_ratio, 3),
+                "adx": round(st.adx, 1),
+            }
+            for st in sorted(states.values(), key=lambda s: s.hmm_stress_prob, reverse=True)
+        ]
+        nav = max(1_000.0, float(supervisor._last_account.equity or 10_000.0))
+        corr_pack = supervisor.port_engine.compute_correlation_matrix(bars_count=60, portfolio_value=nav)
+        coint_pack = supervisor.bquant.compute_cointegration_scanner(timeframe=timeframe)
+        live_spreads_bps: dict[str, float] = {}
+        for sym, st in states.items():
+            q_s = supervisor.market_hub.get_quote(sym)
+            if q_s is not None and q_s.price > 0 and st.spread_pips > 0:
+                spec = supervisor.registry.get(sym)
+                live_spreads_bps[sym] = round(((st.spread_pips * spec.pip_size) / q_s.price) * 1e4, 2)
+        closed_trades = supervisor.store.list_closed_trades(limit=500)
+        fleet_edge = supervisor.terminal.qflib.build_fleet_edge_significance(
+            closed_trades, live_spreads_bps=live_spreads_bps
+        )
+        return {
+            "ok": True,
+            "hmm_regimes": hmm_rows,
+            "portfolio_pca_var": corr_pack.get("quant_risk", {}),
+            "cointegration": coint_pack,
+            "bot_edge_significance": fleet_edge.get("bots", []),
+            "execution_shortfall": fleet_edge.get("execution_shortfall", {}),
+            "live_spreads_bps": fleet_edge.get("live_spreads_bps", {}),
+        }
+
     @app.get("/api/terminal/bquant/presets")
     def api_terminal_bquant_presets() -> dict[str, Any]:
         return {"ok": True, "presets": supervisor.bquant.list_bql_presets()}
@@ -2068,5 +2111,7 @@ def create_app(
             max_arxiv=body.max_arxiv,
         )
         return {"ok": True, **stats, "kb": supervisor.terminal.quant_mind.query_knowledge()}
+
+    app.include_router(build_quant_upgrades_router(supervisor))
 
     return app

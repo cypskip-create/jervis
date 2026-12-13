@@ -17,6 +17,7 @@ from typing import Any
 
 from ..domain.instruments import InstrumentRegistry, canonicalize_symbol
 from ..domain.models import BotControlConfig, utc_now_iso
+from ..lab.quant_math import fit_causal_hmm_regime
 
 
 class MarketRegime(StrEnum):
@@ -106,6 +107,10 @@ class SymbolRegimeState:
     reason: str
     dissimilarity_index: float = 0.0
     di_status: str = "IN_DISTRIBUTION"  # "IN_DISTRIBUTION" | "CAUTION_OOD" | "EXTREME_OOD"
+    hmm_state: str = "UNKNOWN"
+    hmm_calm_prob: float = 0.5
+    hmm_stress_prob: float = 0.5
+    hmm_expected_duration_bars: float = 0.0
     updated_at: str = field(default_factory=utc_now_iso)
 
     def to_dict(self) -> dict[str, Any]:
@@ -119,6 +124,10 @@ class SymbolRegimeState:
             "bar_count": self.bar_count,
             "dissimilarity_index": round(self.dissimilarity_index, 3),
             "di_status": self.di_status,
+            "hmm_state": self.hmm_state,
+            "hmm_calm_prob": round(self.hmm_calm_prob, 4),
+            "hmm_stress_prob": round(self.hmm_stress_prob, 4),
+            "hmm_expected_duration_bars": round(self.hmm_expected_duration_bars, 1),
             "reason": self.reason,
             "updated_at": self.updated_at,
         }
@@ -289,6 +298,7 @@ class MarketRegimeDetector:
         self._bars: dict[str, deque[PriceBar]] = {}
         self._states: dict[str, SymbolRegimeState] = {}
         self._feature_bank: dict[str, deque[tuple[float, float, float, float]]] = {}
+        self._hmm_cache: dict[str, tuple[int, float, dict[str, Any]]] = {}
 
     def ingest_ohlcv_bars(
         self,
@@ -554,6 +564,26 @@ class MarketRegimeDetector:
         elif di_status == "CAUTION_OOD":
             reason = f"{reason} | FreqAI DI={di:.2f} caution"
 
+        # Causal 2-state Gaussian HMM regime probabilities (refit every 5 bars or full buffer refresh)
+        hmm_key_close = round(closes[-1], 6) if closes else 0.0
+        cached_hmm = self._hmm_cache.get(sym)
+        if cached_hmm is not None and (
+            (cached_hmm[0] == len(closes) and cached_hmm[1] == hmm_key_close)
+            or (0 < len(closes) - cached_hmm[0] < 5)
+        ):
+            hmm = cached_hmm[2]
+        else:
+            hmm = fit_causal_hmm_regime(closes[-80:], n_iter=25)
+            self._hmm_cache[sym] = (len(closes), hmm_key_close, hmm)
+        hmm_state = str(hmm.get("state", "UNKNOWN"))
+        hmm_calm = float(hmm.get("calm_prob", 0.5))
+        hmm_stress = float(hmm.get("stress_prob", 0.5))
+        hmm_dur = (
+            float(hmm.get("expected_stress_bars", 0.0))
+            if hmm_state == "STRESS"
+            else float(hmm.get("expected_calm_bars", 0.0))
+        )
+
         return SymbolRegimeState(
             canonical_symbol=sym,
             regime=regime,
@@ -564,6 +594,10 @@ class MarketRegimeDetector:
             bar_count=len(bars),
             dissimilarity_index=di,
             di_status=di_status,
+            hmm_state=hmm_state,
+            hmm_calm_prob=hmm_calm,
+            hmm_stress_prob=hmm_stress,
+            hmm_expected_duration_bars=hmm_dur,
             reason=reason,
         )
 

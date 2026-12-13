@@ -214,8 +214,8 @@ def default_bot_fleet() -> dict[str, BotControlConfig]:
                 "GBPJPY": False,
             },
             engines={"h1_donchian": True},
-            session_window_utc="10:00-19:00",
-            notes="v3.21 H1 Donchian(20) on 6 Trend Leaders (10:00-19:00 UTC, Strict D1 EMA200, D1 ER>=0.20, 2-Step Ratchet + 4.0R TP)",
+            session_window_utc="06:00-19:00",
+            notes="v3.25 H1 Donchian(20) on 6 Trend Leaders (06:00-19:00 UTC / 09:00-22:00 EAT, Strict D1 EMA200, D1 ER>=0.20, 2-Step Ratchet + 4.0R TP)",
         ),
         "forex_scalper": BotControlConfig(
             bot_id="forex_scalper",

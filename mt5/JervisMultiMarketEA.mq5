@@ -17,9 +17,9 @@
 //|            4.00R Trend Target (72h Max Hold) + Tier-1 News Guard |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "3.24"
+#property version   "3.25"
 #property strict
-#property description "Institutional H1 Donchian(20) Swing EA v3.24 for 6 Trend Leaders (EURUSD, GBPUSD, USDJPY, AUDJPY, USDCHF, XAUUSD). Price-Drift Guard, Calendar/BrokerNow Clock Isolation, Full SL/TP Loss Tracking, OnTick BE/Ratchet & ECN Safety."
+#property description "Institutional H1 Donchian(20) Swing EA v3.25 for 6 Trend Leaders (EURUSD, GBPUSD, USDJPY, AUDJPY, USDCHF, XAUUSD). Active 06:00-19:00 UTC (09:00-22:00 EAT / Kenyan time), Price-Drift Guard, Calendar/BrokerNow Clock Isolation, Full SL/TP Loss Tracking & ECN Safety."
 
 #include <Trade\Trade.mqh>
 
@@ -62,8 +62,8 @@ input double InpMaxGoldSpread         = 0.65;     // Max spread for Gold XAUUSD 
 input double InpMinForexSLPips        = 12.0;     // Min SL floor for H1 FX majors (pips)
 input double InpMinGoldSLPrice        = 4.00;     // Min SL floor for H1 Gold XAUUSD (price units)
 input bool   InpEnableSessionFilter   = true;     // Trade high-edge London-NY active liquidity hours only
-input int    InpSessionStartUTC       = 10;       // Active entry window start hour (UTC; 10:00-19:00 UTC = ~9 trades/mo, PF 1.78!)
-input int    InpSessionEndUTC         = 19;       // Active entry window end hour (UTC, exclusive)
+input int    InpSessionStartUTC       = 6;        // Active entry window start hour UTC (06:00 UTC = 09:00 EAT / Kenyan time!)
+input int    InpSessionEndUTC         = 19;       // Active entry window end hour UTC (19:00 UTC = 22:00 EAT / Kenyan time, exclusive)
 input int    InpFridayCutoffUTC       = 16;       // Stop opening new trades after Friday hour (UTC)
 
 //--- 3B. Institutional Trade Confidence Rubric, D1 ER Chop Guard & Correlation Guard (v3.10)
@@ -550,7 +550,7 @@ void WriteHeartbeatToBridge(const bool force = false, const string override_stat
                 : StringFormat("H1 Donchian | Pairs:%d | Open:%d", ArraySize(g_markets), open_cnt);
 
    string json = StringFormat(
-      "{\"bot_id\":\"forex_core\",\"version\":\"3.24\",\"asset_class\":\"forex\","
+      "{\"bot_id\":\"forex_core\",\"version\":\"3.25\",\"asset_class\":\"forex\","
       "\"status\":\"%s\",\"mode\":\"%s\",\"broker_connected\":%s,\"algo_trading_enabled\":%s,"
       "\"open_positions\":%d,\"ack_config_version\":%d,\"effective_risk_pct\":%.4f,"
       "\"last_message\":\"%s\",\"timestamp\":\"%s\"}",
@@ -1062,12 +1062,16 @@ bool IsInActiveSession(string &reason)
       reason = StringFormat("Friday cutoff (%02d:00 UTC)", InpFridayCutoffUTC);
       return false;
      }
+   int start_eat = (InpSessionStartUTC + 3) % 24;
+   int end_eat   = (InpSessionEndUTC + 3) % 24;
+   int now_eat   = (gmt.hour + 3) % 24;
    if(gmt.hour >= InpSessionStartUTC && gmt.hour < InpSessionEndUTC)
      {
-      reason = StringFormat("London/NY (%02d:00-%02d:00 UTC)", InpSessionStartUTC, InpSessionEndUTC);
+      reason = StringFormat("London/NY (%02d:00-%02d:00 EAT | %02d-%02d UTC)", start_eat, end_eat, InpSessionStartUTC, InpSessionEndUTC);
       return true;
      }
-   reason = StringFormat("off-session (%02d:00 UTC; active %02d-%02d)", gmt.hour, InpSessionStartUTC, InpSessionEndUTC);
+   reason = StringFormat("off-session (%02d:%02d EAT; active %02d:00-%02d:00 EAT / %02d-%02d UTC)",
+                         now_eat, gmt.min, start_eat, end_eat, InpSessionStartUTC, InpSessionEndUTC);
    return false;
   }
 
@@ -2473,7 +2477,7 @@ void RenderDashboard()
    string next_h1_str = StringFormat("%02dm %02ds", rem_sec / 60, rem_sec % 60);
    double disp_risk = (g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0) ? MathMin(g_ctrl_effective_risk_pct, InpRiskPercent * 1.5) : InpRiskPercent;
 
-   string out = StringFormat("JERVIS FOREX & GOLD EA v3.24 | %s | %s | %s\n",
+   string out = StringFormat("JERVIS FOREX & GOLD EA v3.25 | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str,
                              (!g_ctrl_master_on) ? "PAUSED (DASHBOARD)" : (g_ctrl_shadow_mode ? "SHADOW MODE" : (InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY")));
    if(g_multi_chart_warn)

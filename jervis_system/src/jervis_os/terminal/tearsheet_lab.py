@@ -27,6 +27,10 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from ..domain.models import utc_now_iso
+from ..lab.quant_math import (
+    compute_execution_shortfall_metrics,
+    evaluate_bot_edge_statistics,
+)
 
 if TYPE_CHECKING:
     from .market_hub import MarketDataHub
@@ -206,6 +210,19 @@ class QfLibTearsheetEngine:
         skew = round(float(np.mean(((arr - mean_m) / max(std_m, 1e-6)) ** 3)), 2) if len(arr) > 2 else 0.0
         kurt = round(float(np.mean(((arr - mean_m) / max(std_m, 1e-6)) ** 4)) - 3.0, 2) if len(arr) > 3 else 0.0
 
+        # Statistical significance (t-stat, p-value, DSR, Kelly, Gambler's Ruin) & Implementation Shortfall
+        live_spreads = self._estimate_spread_bps(
+            {str(t.get("canonical_symbol", "") or "").upper() for t in filtered if t.get("canonical_symbol")}
+        )
+        r_mults = [
+            float(t["r_multiple"])
+            if float(t.get("r_multiple", 0.0) or 0.0) != 0.0
+            else (float(t.get("net_pnl", 0.0) or 0.0) / max(abs(float(t.get("risk_usd", 0.0) or 0.0)), 1.0))
+            for t in filtered
+        ]
+        edge_stats = evaluate_bot_edge_statistics(r_mults if len(r_mults) >= 3 else [v / max(std_m, 0.5) for v in all_m_vals])
+        exec_shortfall = compute_execution_shortfall_metrics(filtered, live_spread_bps_by_sym=live_spreads)
+
         return {
             "source": source_label,
             "kpis": {
@@ -221,12 +238,83 @@ class QfLibTearsheetEngine:
                 "skewness": skew,
                 "excess_kurtosis": kurt,
             },
+            "edge_significance": edge_stats,
+            "execution_shortfall": exec_shortfall,
             "equity_curve": equity_curve[-120:],
             "monthly_heatmap": heatmap_rows,
             "yearly_bars": yearly_bars,
             "mean_yearly_pct": mean_yearly,
             "histogram": histogram,
             "qq_plot": qq_points,
+            "updated_at": utc_now_iso(),
+        }
+
+    def _estimate_spread_bps(self, symbols: set[str] | tuple[str, ...]) -> dict[str, float]:
+        """Estimate live half/full spread in bps per symbol using quote price & typical venue pip spread."""
+        out: dict[str, float] = {}
+        for sym in symbols:
+            s = sym.upper().strip()
+            if not s:
+                continue
+            q_s = self.market_hub.get_quote(s)
+            if q_s is None or q_s.price <= 0:
+                continue
+            if "JPY" in s:
+                spread_px = 0.012
+            elif s == "XAUUSD":
+                spread_px = 0.22
+            elif s in ("NAS100", "US100", "SPX500"):
+                spread_px = max(0.8, q_s.price * 0.00012)
+            elif q_s.market.value == "CRYPTO":
+                spread_px = q_s.price * 0.00015
+            else:
+                spread_px = 0.00010
+            out[s] = round((spread_px / q_s.price) * 1e4, 2)
+        return out
+
+    def build_fleet_edge_significance(
+        self,
+        closed_trades: list[dict[str, Any]],
+        *,
+        live_spreads_bps: dict[str, float] | None = None,
+    ) -> dict[str, Any]:
+        """Compute per-bot statistical significance, Gambler's Ruin & live Implementation Shortfall."""
+        live_spreads = self._estimate_spread_bps(("EURUSD", "GBPUSD", "USDJPY", "AUDJPY", "USDCHF", "XAUUSD", "NAS100"))
+        if live_spreads_bps:
+            live_spreads.update({k.upper(): round(float(v), 2) for k, v in live_spreads_bps.items() if float(v) > 0})
+
+        groups: dict[str, list[dict[str, Any]]] = {
+            "ALL": list(closed_trades),
+            "forex_scalper": [],
+            "forex_core": [],
+            "nasdaq_core": [],
+        }
+        for t in closed_trades:
+            bid = str(t.get("bot_id", "") or "").strip() or "unknown"
+            groups.setdefault(bid, []).append(t)
+
+        risk_defaults = {"forex_scalper": 1.0, "forex_core": 0.35, "nasdaq_core": 0.75}
+        per_bot: list[dict[str, Any]] = []
+        for bid, rows in groups.items():
+            rs = [
+                float(t["r_multiple"])
+                if float(t.get("r_multiple", 0.0) or 0.0) != 0.0
+                else (float(t.get("net_pnl", 0.0) or 0.0) / max(abs(float(t.get("risk_usd", 0.0) or 0.0)), 1.0))
+                for t in rows
+            ]
+            stats = evaluate_bot_edge_statistics(
+                rs,
+                n_trials=8,
+                risk_per_trade_pct=risk_defaults.get(bid, 0.75),
+                max_dd_pct=10.0,
+            )
+            per_bot.append({"bot_id": bid, **stats})
+
+        shortfall = compute_execution_shortfall_metrics(closed_trades, live_spread_bps_by_sym=live_spreads)
+        return {
+            "bots": per_bot,
+            "execution_shortfall": shortfall,
+            "live_spreads_bps": {k: round(v, 2) for k, v in live_spreads.items()},
             "updated_at": utc_now_iso(),
         }
 

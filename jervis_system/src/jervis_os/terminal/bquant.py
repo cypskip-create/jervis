@@ -18,6 +18,7 @@ from typing import Any
 import numpy as np
 
 from ..domain.models import utc_now_iso
+from ..lab.quant_math import analyze_cointegration_pair, fit_garch11_mle
 from .market_hub import MarketDataHub
 from .models import MarketSegment
 
@@ -123,8 +124,13 @@ def estimate_garch11(
     omega = max(1e-12, long_run_var * (1.0 - alpha - beta))
     assert best_vars is not None
     next_var = omega + alpha * float(eps2[-1]) + beta * float(best_vars[-1])
+    ab = alpha + beta
+    var_5 = long_run_var + (ab**4) * (next_var - long_run_var)
+    var_20 = long_run_var + (ab**19) * (next_var - long_run_var)
     curr_vol = math.sqrt(max(float(best_vars[-1]), 1e-12) * ann) * 100.0
     next_vol = math.sqrt(max(next_var, 1e-12) * ann) * 100.0
+    vol_5 = math.sqrt(max(var_5, 1e-12) * ann) * 100.0
+    vol_20 = math.sqrt(max(var_20, 1e-12) * ann) * 100.0
     lr_vol = math.sqrt(long_run_var * ann) * 100.0
     ratio = next_vol / max(lr_vol, 1e-6)
     regime = "ELEVATED_VOL" if ratio >= 1.25 else ("COMPRESSED_VOL" if ratio <= 0.78 else "NORMAL")
@@ -137,10 +143,13 @@ def estimate_garch11(
         "persistence": round(alpha + beta, 3),
         "current_ann_vol_pct": round(curr_vol, 2),
         "forecast_1step_ann_vol_pct": round(next_vol, 2),
+        "forecast_5step_ann_vol_pct": round(vol_5, 2),
+        "forecast_20step_ann_vol_pct": round(vol_20, 2),
         "long_run_ann_vol_pct": round(lr_vol, 2),
         "vol_ratio_to_long_run": round(ratio, 2),
         "vol_regime": regime,
         "recommended_vol_scalar": round(vol_scalar, 2),
+        "mle_calibrated": False,
         "series_ann_vol_pct": [round(math.sqrt(max(float(v), 1e-12) * ann) * 100.0, 2) for v in best_vars[-30:]],
     }
 
@@ -217,6 +226,16 @@ class BQuantLabEngine:
             closes = [float(b["close"]) for b in bars if float(b["close"]) > 0]
             rets = [math.log(closes[i] / closes[i - 1]) for i in range(1, len(closes))]
             g = estimate_garch11(rets, timeframe=timeframe)
+            mle = fit_garch11_mle(closes, ann_factor=_ann_factor(timeframe))
+            if mle.get("calibrated"):
+                g["alpha"] = mle["alpha"]
+                g["beta"] = mle["beta"]
+                g["persistence"] = mle["persistence"]
+                g["forecast_1step_ann_vol_pct"] = mle["forecast_1_ann_pct"]
+                g["forecast_5step_ann_vol_pct"] = mle["forecast_5_ann_pct"]
+                g["forecast_20step_ann_vol_pct"] = mle["forecast_20_ann_pct"]
+                g["long_run_ann_vol_pct"] = mle["long_run_vol_ann_pct"]
+                g["mle_calibrated"] = True
             rows.append(
                 {
                     "symbol": sym,
@@ -231,6 +250,43 @@ class BQuantLabEngine:
             "timeframe": timeframe.upper(),
             "equation": "sigma_t^2 = omega + alpha * eps_{t-1}^2 + beta * sigma_{t-1}^2",
             "assets": rows,
+            "generated_at": utc_now_iso(),
+        }
+
+    # ------------------------------------------------------------------ ADF Cointegration & Half-Life Scanner
+    def compute_cointegration_scanner(
+        self,
+        pairs: Sequence[tuple[str, str]] | None = None,
+        *,
+        timeframe: str = "H1",
+        count: int = 160,
+    ) -> dict[str, Any]:
+        """Scan FX/Gold/Crypto/Index pairs for OLS hedge ratio, ADF stationarity & OU half-life."""
+        target_pairs = list(
+            pairs
+            or (
+                ("EURUSD", "GBPUSD"),
+                ("USDJPY", "AUDJPY"),
+                ("EURUSD", "USDCHF"),
+                ("XAUUSD", "EURUSD"),
+                ("BTCUSDT", "ETHUSDT"),
+                ("NAS100", "XAUUSD"),
+            )
+        )
+        results: list[dict[str, Any]] = []
+        for sym_a, sym_b in target_pairs:
+            bars_a = self.market_hub.get_historical_bars(sym_a, count=count, timeframe=timeframe)
+            bars_b = self.market_hub.get_historical_bars(sym_b, count=count, timeframe=timeframe)
+            closes_a = [float(b["close"]) for b in bars_a if float(b.get("close", 0.0)) > 0]
+            closes_b = [float(b["close"]) for b in bars_b if float(b.get("close", 0.0)) > 0]
+            row = analyze_cointegration_pair(sym_a, closes_a, sym_b, closes_b)
+            if row.get("available"):
+                results.append(row)
+        results.sort(key=lambda r: float(r.get("adf_stat", 0.0)))
+        return {
+            "timeframe": timeframe.upper(),
+            "pairs": results,
+            "cointegrated_count": sum(1 for r in results if r.get("cointegrated_5pct")),
             "generated_at": utc_now_iso(),
         }
 

@@ -181,6 +181,15 @@ def parse_polymarket_gamma_payload(raw_items: list[dict[str, Any]]) -> list[dict
         desc = str(m.get("description") or "").strip()[:320]
         end_dt = str(m.get("endDate") or "")[:10]
 
+        raw_tokens = m.get("clobTokenIds")
+        clob_tokens: list[str] = []
+        try:
+            parsed_t = json.loads(raw_tokens) if isinstance(raw_tokens, str) else raw_tokens
+            if isinstance(parsed_t, list):
+                clob_tokens = [str(t) for t in parsed_t if str(t).strip()]
+        except Exception:
+            pass
+
         rec = {
             "id": str(m.get("id") or slug or q[:24]),
             "question": q,
@@ -194,6 +203,7 @@ def parse_polymarket_gamma_payload(raw_items: list[dict[str, Any]]) -> list[dict
             "end_date": end_dt,
             "url": url,
             "description": desc,
+            "clob_token_ids": clob_tokens,
             "source": "polymarket_live",
         }
         if any(k in low for k in _FINANCE_KEYWORDS):

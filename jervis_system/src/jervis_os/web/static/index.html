@@ -543,6 +543,7 @@
                   <button type="button" class="seg-btn" data-layout="quad">2×2 Quad</button>
                   <button type="button" class="seg-btn" data-layout="mtf6">3×2 MTF</button>
                   <button type="button" class="seg-btn" data-layout="comp">COMP Overlay</button>
+                  <button type="button" class="seg-btn" id="btn-toggle-vela" title="Toggle Apache-2.0 Vela WebGL2 Chart Studio">Vela Pro</button>
                 </div>
                 <div class="seg-group" id="pro-style-group" role="group" aria-label="Chart style">
                   <button type="button" class="seg-btn active" data-cstyle="candles">Candles</button>
@@ -671,6 +672,28 @@
 
             <!-- Live MT5 Open Position Strip (shown automatically when active trade exists on this symbol) -->
             <div id="pro-live-pos-bar" class="pro-live-pos-bar hidden"></div>
+
+            <!-- Jervis Quant OS Pro Toolkit Strip (Zeiierman Fib-Delta, Renko, ATM Opt, Teach, COT/VIX, POLY, Skeptic, Morning Sheet) -->
+            <div class="cmd-chips" id="quant-os-tools-bar" style="margin:2px 0 8px">
+              <button type="button" class="cmd-chip" data-quant-tool="fib_delta">Fib-Delta Profile</button>
+              <button type="button" class="cmd-chip" data-quant-tool="renko">Renko Bricks</button>
+              <button type="button" class="cmd-chip" data-quant-tool="atm_opt">ATM Optimizer</button>
+              <button type="button" class="cmd-chip" data-quant-tool="teach">Teach Mode</button>
+              <button type="button" class="cmd-chip" data-quant-tool="inst_feeds">COT · VIX · Funding</button>
+              <button type="button" class="cmd-chip" data-quant-tool="poly_quant">POLY Quant</button>
+              <button type="button" class="cmd-chip" data-quant-tool="skeptic_exam">Skeptic Exam</button>
+              <button type="button" class="cmd-chip" data-quant-tool="morning_sheet">Morning Sheet</button>
+            </div>
+            <div id="quant-os-tool-output" class="dream-box hidden" style="margin-bottom:8px;max-height:240px;overflow:auto"></div>
+
+            <!-- Toggleable Vela Pro (WebGL2) Chart Pane (Apache-2.0 Vela™) -->
+            <div id="pro-vela-pane" class="hidden" style="margin-bottom:10px">
+              <div class="ts-chart-hud mono" style="display:flex;justify-content:space-between;align-items:center">
+                <span id="vela-status-badge">Vela™ WebGL2 Ready</span>
+                <a href="https://vela.dev" target="_blank" rel="noopener noreferrer" class="muted" style="font-size:11px;text-decoration:none">Powered by Vela™ (Apache-2.0)</a>
+              </div>
+              <div id="pro-vela-host" style="width:100%;height:460px;background:#0b0f17;border:1px solid rgba(148,163,184,0.18);border-radius:6px;overflow:hidden"></div>
+            </div>
 
             <!-- Single Focus Chart Pane -->
             <div id="pro-single-pane">
@@ -1101,6 +1124,45 @@
                   <tbody id="quant-opt-body"></tbody>
                 </table>
               </div>
+            </div>
+          </section>
+
+          <!-- Quant Math Suite (qtmath 10-Level Engine: Causal HMM · Ledoit-Wolf PCA/VaR · Cointegration · Bot Edge Stats) -->
+          <section class="card contain-region" style="margin-bottom:12px">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Institutional Quant Math Suite — Causal HMM · Ledoit-Wolf PCA/ES · Cointegration · Bot Significance</h2>
+                <span class="card-sub">Live 2-State Gaussian HMM · Shrinkage Covariance &amp; Vol Drag · ADF Half-Life · Sharpe t-stat, DSR &amp; Gambler's Ruin</span>
+              </div>
+              <button type="button" id="btn-refresh-qmath" class="btn-secondary">Refresh Quant Suite</button>
+            </div>
+            <div id="quant-pca-strip" class="sheet-kpi-strip" style="margin-bottom:10px"></div>
+            <div class="grid-2" style="gap:10px;margin-bottom:10px">
+              <div>
+                <div class="sub-head">Causal 2-State Gaussian HMM Regime Probabilities</div>
+                <div class="table-wrap" style="max-height:210px;overflow-y:auto">
+                  <table class="data-table compact-tbl">
+                    <thead><tr><th>Symbol</th><th>HMM State</th><th class="num">Calm %</th><th class="num">Stress %</th><th class="num">Exp Bars</th><th>Regime</th></tr></thead>
+                    <tbody id="quant-hmm-body"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div>
+                <div class="sub-head">ADF Cointegration &amp; Mean-Reversion Half-Life Scanner</div>
+                <div class="table-wrap" style="max-height:210px;overflow-y:auto">
+                  <table class="data-table compact-tbl">
+                    <thead><tr><th>Pair</th><th class="num">Hedge β</th><th class="num">ADF Stat</th><th class="num">Half-Life</th><th class="num">Z-Score</th><th>Status</th></tr></thead>
+                    <tbody id="quant-coint-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+            <div class="sub-head">Live Bot Edge Significance (Sharpe t-Stat · p-Value · DSR · Quarter-Kelly · Gambler's Ruin · Implementation Shortfall)</div>
+            <div class="table-wrap">
+              <table class="data-table compact-tbl">
+                <thead><tr><th>Bot</th><th class="num">Trades</th><th class="num">Exp (R)</th><th class="num">t-Stat</th><th class="num">p-Val</th><th class="num">Need (95%)</th><th class="num">DSR %</th><th class="num">¼ Kelly</th><th class="num">Ruin %</th><th>Verdict</th></tr></thead>
+                <tbody id="quant-edge-body"></tbody>
+              </table>
             </div>
           </section>
 
@@ -2429,11 +2491,13 @@
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
-  <script src="/static/tv_chart_engine.js?v=3.5"></script>
-  <script src="/static/app.js?v=3.5"></script>
-  <script src="/static/terminal_pro.js?v=3.5"></script>
-  <script src="/static/workbench.js?v=3.5"></script>
-  <script src="/static/desks_pro.js?v=3.5"></script>
-  <script src="/static/desk_suite_pro.js?v=3.5"></script>
+  <script src="/static/tv_chart_engine.js?v=3.6"></script>
+  <script src="/static/app.js?v=3.6"></script>
+  <script src="/static/terminal_pro.js?v=3.6"></script>
+  <script src="/static/workbench.js?v=3.6"></script>
+  <script src="/static/desks_pro.js?v=3.6"></script>
+  <script src="/static/desk_suite_pro.js?v=3.6"></script>
+  <script src="/static/vendor/vela/vela.global.min.js?v=0.11.2"></script>
+  <script src="/static/vela_chart_bridge.js?v=3.7"></script>
 </body>
 </html>

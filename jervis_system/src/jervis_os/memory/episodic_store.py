@@ -260,7 +260,16 @@ class EpisodicMemoryStore:
         if not lessons:
             lines.append("- _(Awaiting first Nightly Dreaming consolidation cycle.)_")
         else:
+            seen_keys: set[tuple[str, str, str]] = set()
             for ep in lessons:
+                dedup_key = (
+                    str(ep["bot_id"]).strip().lower(),
+                    str(ep["regime"]).strip().upper(),
+                    str(ep["lesson"]).strip()[:80].lower(),
+                )
+                if dedup_key in seen_keys:
+                    continue
+                seen_keys.add(dedup_key)
                 lines.append(
                     f"- **[{ep['bot_id']} · {ep['regime']}]** {ep['lesson']} _(imp={ep['importance']})_"
                 )

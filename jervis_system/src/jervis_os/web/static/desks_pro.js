@@ -1464,11 +1464,12 @@
     };
     const data = await A().api("/api/terminal/v3/mm-sim", { method: "POST", body: JSON.stringify(payload) });
     dState.lastMm = data;
-    const js = data.jane_street_mm, pmm = data.simple_pmm_benchmark;
+    const js = data.jane_street_mm, pmm = data.simple_pmm_benchmark, asq = data.avellaneda_stoikov || {};
     if ($("mm-kpi-strip")) {
       $("mm-kpi-strip").innerHTML = `
         <div class="desk-kpi"><span class="muted">Jane Street MM Net P&amp;L</span><strong class="mono ${js.net_pnl_usd >= 0 ? "pos" : "neg"}">${js.net_pnl_usd >= 0 ? "+" : ""}$${js.net_pnl_usd}</strong></div>
         <div class="desk-kpi"><span class="muted">vs simple_pmm Net P&amp;L</span><strong class="mono ${pmm.net_pnl_usd >= 0 ? "pos" : "neg"}">${pmm.net_pnl_usd >= 0 ? "+" : ""}$${pmm.net_pnl_usd}</strong></div>
+        <div class="desk-kpi"><span class="muted">Avellaneda-Stoikov Res / Spread</span><strong class="mono">${asq.reservation_price ?? "—"} · ${asq.optimal_spread_bps ?? "—"} bps</strong></div>
         <div class="desk-kpi"><span class="muted">Fills / Fees / P&amp;L/Fill</span><strong class="mono">${js.fills_count} / $${js.fees_paid_usd} / $${js.pnl_per_fill}</strong></div>
         <div class="desk-kpi"><span class="muted">Guards (Vol Widens / Cap Halts)</span><strong class="mono">${js.vol_widens} / ${js.inv_halts} · MaxDD $${js.max_drawdown_usd}</strong></div>`;
     }

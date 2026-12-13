@@ -2296,9 +2296,9 @@
         $("quant-garch-body").innerHTML = (garch.assets || [])
           .map(
             (a) => `<tr class="clickable-row" data-sym="${A().esc(a.symbol)}">
-              <td><strong>${A().esc(a.symbol)}</strong></td>
+              <td><strong>${A().esc(a.symbol)}</strong>${a.mle_calibrated ? ` <span class="pill" style="font-size:9px;padding:1px 4px">MLE</span>` : ""}</td>
               <td class="num mono">${a.current_ann_vol_pct}%</td>
-              <td class="num mono"><strong>${a.forecast_1step_ann_vol_pct}%</strong></td>
+              <td class="num mono" title="5-step: ${a.forecast_5step_ann_vol_pct ?? "—"}% · 20-step: ${a.forecast_20step_ann_vol_pct ?? "—"}%"><strong>${a.forecast_1step_ann_vol_pct}%</strong></td>
               <td class="num mono muted">${a.long_run_ann_vol_pct}%</td>
               <td class="num mono muted">${a.persistence}</td>
               <td class="num mono pos">${a.recommended_vol_scalar}x</td>
@@ -2341,9 +2341,82 @@
 
       if (!pro.bqlLast) await runBqlQuery($("bql-query-input")?.value || "");
       if (!pro.btLast) await runQuantBacktest();
-      await Promise.all([runMlForecast(), runPortfolioOpt(), runOvmePrice(), runYasPrice(), refreshExperimentLedger(), loadEdgarFundamentals()]);
+      await Promise.all([loadQuantMathSuite(), runMlForecast(), runPortfolioOpt(), runOvmePrice(), runYasPrice(), refreshExperimentLedger(), loadEdgarFundamentals()]);
     } catch (err) {
       A().toast(`Quant Lab error: ${err.message}`);
+    }
+  }
+
+  async function loadQuantMathSuite() {
+    try {
+      const res = await A().api("/api/terminal/quant/math-suite?timeframe=H1");
+      const pca = res.portfolio_pca_var || {};
+      const sf = res.execution_shortfall || {};
+      if ($("quant-pca-strip")) {
+        $("quant-pca-strip").innerHTML = `
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Ledoit-Wolf Shrinkage δ</div><div class="sheet-kpi-v">${pca.available ? pca.shrinkage_delta : "—"}</div><div class="muted mono" style="font-size:10px">Cond # ${pca.condition_number_raw ?? "—"} → ${pca.condition_number_shrunk ?? "—"}</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">PC1 Dominance</div><div class="sheet-kpi-v ${Number(pca.pc1_dominance_pct || 0) >= 65 ? "warn" : "pos"}">${pca.available ? pca.pc1_dominance_pct + "%" : "—"}</div><div class="muted mono" style="font-size:10px">Top eigenfactor share</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">95% / 99% ES (CVaR)</div><div class="sheet-kpi-v">${pca.available ? `$${pca.es_95_usd} / $${pca.es_99_usd}` : "—"}</div><div class="muted mono" style="font-size:10px">VaR95 $${pca.var_95_usd ?? "—"} · Vol Drag ${pca.vol_drag_growth_ann_pct ?? "—"}%</div></div>
+          <div class="sheet-kpi"><div class="sheet-kpi-k">Execution Shortfall</div><div class="sheet-kpi-v">${sf.available ? `${sf.avg_cost_bps} bps` : "0 trades"}</div><div class="muted mono" style="font-size:10px">Comm $${sf.total_commission_usd ?? 0} · Leakage ${sf.edge_leakage_pct_of_gross ?? 0}%</div></div>
+        `;
+      }
+      if ($("quant-hmm-body")) {
+        const rows = res.hmm_regimes || [];
+        $("quant-hmm-body").innerHTML = rows.length
+          ? rows
+              .map(
+                (r) => `<tr>
+                  <td><strong>${A().esc(r.symbol)}</strong></td>
+                  <td><span class="pill ${r.hmm_state === "STRESS" ? "red" : r.hmm_state === "CALM" ? "green" : "amber"}">${A().esc(r.hmm_state)}</span></td>
+                  <td class="num mono pos">${r.calm_prob_pct}%</td>
+                  <td class="num mono ${r.stress_prob_pct >= 55 ? "neg" : "muted"}">${r.stress_prob_pct}%</td>
+                  <td class="num mono muted">${r.expected_duration_bars}b</td>
+                  <td class="mono muted" style="font-size:10px">${A().esc(r.regime)}</td>
+                </tr>`
+              )
+              .join("")
+          : `<tr><td colspan="6" class="muted" style="text-align:center;padding:8px">Warming up HMM bars…</td></tr>`;
+      }
+      if ($("quant-coint-body")) {
+        const pairs = res.cointegration?.pairs || [];
+        $("quant-coint-body").innerHTML = pairs.length
+          ? pairs
+              .map(
+                (p) => `<tr>
+                  <td class="mono"><strong>${A().esc(p.pair)}</strong></td>
+                  <td class="num mono">${p.hedge_beta}</td>
+                  <td class="num mono ${p.cointegrated_5pct ? "pos" : "muted"}">${p.adf_stat}</td>
+                  <td class="num mono">${p.half_life_bars != null ? p.half_life_bars + "b" : "∞"}</td>
+                  <td class="num mono ${Math.abs(Number(p.spread_zscore || 0)) >= 2 ? "warn" : ""}">${p.spread_zscore >= 0 ? "+" : ""}${p.spread_zscore}σ</td>
+                  <td><span class="pill ${p.regime === "COINTEGRATED_MR" ? "green" : p.regime === "WEAK_MR" ? "amber" : ""}">${A().esc(p.regime)}</span></td>
+                </tr>`
+              )
+              .join("")
+          : `<tr><td colspan="6" class="muted" style="text-align:center;padding:8px">Need ≥30 aligned bars per pair</td></tr>`;
+      }
+      if ($("quant-edge-body")) {
+        const bots = res.bot_edge_significance || [];
+        $("quant-edge-body").innerHTML = bots.length
+          ? bots
+              .map(
+                (b) => `<tr>
+                  <td class="mono"><strong>${A().esc(b.bot_id)}</strong></td>
+                  <td class="num mono">${b.n_trades}</td>
+                  <td class="num mono ${Number(b.expectancy_r || 0) >= 0 ? "pos" : "neg"}">${b.available ? `${b.expectancy_r >= 0 ? "+" : ""}${b.expectancy_r}R` : "—"}</td>
+                  <td class="num mono ${Number(b.t_stat || 0) >= 2 ? "pos" : ""}">${b.available ? b.t_stat : "—"}</td>
+                  <td class="num mono muted">${b.available ? b.p_value : "—"}</td>
+                  <td class="num mono muted">${b.available ? b.trades_for_95pct_sig : "—"}</td>
+                  <td class="num mono">${b.available ? b.deflated_sharpe_prob + "%" : "—"}</td>
+                  <td class="num mono pos">${b.available ? b.quarter_kelly_pct + "%" : "—"}</td>
+                  <td class="num mono ${Number(b.ruin_prob_pct || 0) >= 15 ? "neg" : "pos"}">${b.available ? b.ruin_prob_pct + "%" : "—"}</td>
+                  <td><span class="pill ${b.verdict === "STATISTICALLY_SIGNIFICANT" ? "green" : b.verdict === "PROMISING_COLLECTING" ? "amber" : ""}">${A().esc(b.verdict)}</span></td>
+                </tr>`
+              )
+              .join("")
+          : `<tr><td colspan="10" class="muted" style="text-align:center;padding:8px">Collecting live closed trades…</td></tr>`;
+      }
+    } catch (err) {
+      A().toast(`Quant Math Suite error: ${err.message}`);
     }
   }
 
@@ -3340,6 +3413,9 @@
       e.preventDefault();
       A().withButtonFeedback(document.querySelector('#quant-yas-form button[type="submit"]'), "Pricing…", () => runYasPrice(), "Yield & spread priced");
     });
+    $("btn-refresh-qmath")?.addEventListener("click", () =>
+      A().withButtonFeedback($("btn-refresh-qmath"), "Computing…", () => loadQuantMathSuite(), "Quant Math Suite refreshed")
+    );
     $("btn-refresh-ledger")?.addEventListener("click", () =>
       A().withButtonFeedback($("btn-refresh-ledger"), "Refreshing…", () => refreshExperimentLedger(), "Refreshed Quant Experiment Ledger")
     );

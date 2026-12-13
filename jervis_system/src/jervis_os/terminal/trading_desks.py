@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..domain.models import utc_now_iso
+from ..lab.quant_math import compute_avellaneda_stoikov_quotes
 from ..storage.sqlite_safe import connect_sqlite
 
 if TYPE_CHECKING:
@@ -1216,6 +1217,16 @@ class JaneStreetMarketMakerEngine:
                 row_vals.append({"moneyness": m, "strike": round((q.price if q else 100.0) * m, 2), "iv_pct": iv})
             surface_grid.append({"tenor": tenor, "points": row_vals})
 
+        spot_px = float(q.price) if q is not None else 0.0
+        as_quotes = compute_avellaneda_stoikov_quotes(
+            mid=spot_px,
+            inventory=float(js_mm.get("final_inventory", 0.0)),
+            sigma_ann=atm_iv / 100.0,
+            gamma=0.10,
+            time_left_days=1.0,
+            kappa=1500.0,
+        )
+
         return {
             "symbol": sym,
             "spot": round(q.price, q.digits) if q is not None else 0.0,
@@ -1226,6 +1237,7 @@ class JaneStreetMarketMakerEngine:
                 "fee_bps": fee_bps,
                 "staleness_pause_sec": 3.0,
             },
+            "avellaneda_stoikov": as_quotes,
             "jane_street_mm": js_mm,
             "simple_pmm_benchmark": {
                 "fills_count": simple_pmm["fills_count"],

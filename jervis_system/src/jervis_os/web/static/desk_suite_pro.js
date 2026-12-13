@@ -366,14 +366,18 @@
         line("hv20", "#00d26a") + line("iv90", "#38bdf8") + line("iv30", "#facc15");
     }
 
-    // 30D ATM Greeks Panel
+    // 30D ATM Greeks + Gamma P&L & 1D Breakeven Move Panel
     const gBox = $("bbg-vol-greeks-box");
     const gk = vd.atm_30d_call || {};
+    const gm = vd.gamma_metrics || {};
     if (gBox) {
+      const gpnl = Number(gm.gamma_pnl_1d_per_100 ?? 0);
       gBox.innerHTML = `
         <div class="item-card"><div class="item-head"><span>ATM Call (30D)</span><strong class="pos">${gk.price}</strong></div></div>
         <div class="item-card"><div class="item-head"><span>IV30 / HV20</span><strong>${vd.iv30}% / ${vd.hv20}%</strong></div></div>
         <div class="item-card"><div class="item-head"><span>IV / HV Ratio</span><strong class="${vd.iv_hv_ratio >= 1.15 ? "neg" : "pos"}">${vd.iv_hv_ratio}x</strong></div></div>
+        <div class="item-card"><div class="item-head"><span>1D Breakeven Move</span><strong class="mono">±${gm.breakeven_1d_px ?? "—"} (±${gm.breakeven_1d_pct ?? "—"}%)</strong></div></div>
+        <div class="item-card"><div class="item-head"><span>1D Gamma P&amp;L (RV vs IV)</span><strong class="mono ${gpnl >= 0 ? "pos" : "neg"}">${gpnl >= 0 ? "+" : ""}${gpnl}</strong></div></div>
         <div class="item-card"><div class="item-head"><span>Delta (Δ)</span><strong>${gk.delta}</strong></div></div>
         <div class="item-card"><div class="item-head"><span>Gamma (Γ)</span><strong>${gk.gamma}</strong></div></div>
         <div class="item-card"><div class="item-head"><span>Theta (Θ / day)</span><strong class="neg">${gk.theta}</strong></div></div>

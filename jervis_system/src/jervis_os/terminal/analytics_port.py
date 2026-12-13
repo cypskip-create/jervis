@@ -20,7 +20,10 @@ import threading
 from collections.abc import Sequence
 from typing import Any
 
+import numpy as np
+
 from ..domain.models import AccountState, Position, utc_now_iso
+from ..lab.quant_math import analyze_shrinkage_pca_var
 from .market_hub import MarketDataHub
 from .models import MarketSegment, PortfolioHolding
 
@@ -107,8 +110,9 @@ class PortfolioAnalyticsEngine:
         symbols: Sequence[str] | None = None,
         *,
         bars_count: int = 60,
+        portfolio_value: float = 10000.0,
     ) -> dict[str, Any]:
-        """Bloomberg CORR equivalent: cross-asset Pearson return correlation matrix."""
+        """Cross-asset Pearson correlation + Ledoit-Wolf shrinkage covariance, PCA factors & VaR/ES."""
         syms = [
             s.upper().strip()
             for s in (
@@ -132,10 +136,26 @@ class PortfolioAnalyticsEngine:
                     high_corr_pairs.append({"pair": f"{s1}/{s2}", "correlation": corr})
 
         high_corr_pairs.sort(key=lambda x: abs(float(x["correlation"])), reverse=True)
+
+        # Ledoit-Wolf shrinkage covariance + PCA factor decomposition + Parametric VaR/ES
+        valid_syms = [s for s in syms if len(returns_by_sym[s]) >= 12]
+        quant_risk: dict[str, Any] = {"available": False}
+        if len(valid_syms) >= 2:
+            min_len = min(len(returns_by_sym[s]) for s in valid_syms)
+            ret_mat = np.column_stack([np.asarray(returns_by_sym[s][-min_len:], dtype=float) for s in valid_syms])
+            quant_risk = analyze_shrinkage_pca_var(
+                valid_syms,
+                ret_mat,
+                portfolio_value=max(100.0, float(portfolio_value)),
+                periods_per_year=252.0,
+            )
+            quant_risk["symbols"] = valid_syms
+
         return {
             "symbols": syms,
             "matrix": matrix,
             "high_correlation_alerts": high_corr_pairs[:8],
+            "quant_risk": quant_risk,
             "updated_at": utc_now_iso(),
         }
 
@@ -253,6 +273,10 @@ class PortfolioAnalyticsEngine:
         var_95_usd = 1.6449 * effective_std
         var_99_usd = 2.3263 * effective_std
         cvar_95_usd = 2.0627 * effective_std
+        cvar_99_usd = 2.6652 * effective_std
+
+        # Ledoit-Wolf shrinkage + PCA factor risk & volatility drag snapshot
+        corr_quant = self.compute_correlation_matrix(bars_count=60, portfolio_value=safe_nav).get("quant_risk", {})
 
         # Historical VaR from closed bot trades if >= 10 trades exist
         hist_var_95_usd = var_95_usd
@@ -341,8 +365,15 @@ class PortfolioAnalyticsEngine:
                 "var_95_1d_pct": round((var_95_usd / safe_nav) * 100.0, 2),
                 "var_99_1d_usd": round(var_99_usd, 2),
                 "cvar_95_1d_usd": round(cvar_95_usd, 2),
+                "es_99_1d_usd": round(cvar_99_usd, 2),
                 "hist_var_95_usd": round(hist_var_95_usd, 2),
                 "active_open_risk_usd": round(active_pos_risk_usd, 2),
+                "shrinkage_delta": corr_quant.get("shrinkage_delta"),
+                "condition_number_raw": corr_quant.get("condition_number_raw"),
+                "condition_number_shrunk": corr_quant.get("condition_number_shrunk"),
+                "pc1_dominance_pct": corr_quant.get("pc1_dominance_pct"),
+                "vol_drag_growth_ann_pct": corr_quant.get("vol_drag_growth_ann_pct"),
+                "pca_factors": corr_quant.get("pca_factors", []),
             },
             "market_allocation": market_allocation,
             "sector_allocation": sector_allocation,

@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from ..domain.models import utc_now_iso
+from ..lab.quant_math import compute_vol_desk_gamma_metrics
 from .models import MarketSegment
 
 if TYPE_CHECKING:
@@ -254,6 +255,15 @@ class BloombergProEngine:
             rate=rf,
             opt_type="call",
         )
+        gamma_metrics = compute_vol_desk_gamma_metrics(
+            spot=q.price,
+            strike=q.price,
+            rate=rf,
+            iv=iv30 / 100.0,
+            rv=hv20 / 100.0,
+            tenor_years=30.0 / 365.0,
+            dt_days=1.0,
+        )
 
         return {
             "symbol": sym,
@@ -279,6 +289,7 @@ class BloombergProEngine:
             "history": hist_iv30,
             "scanner": scanner,
             "atm_30d_call": atm_greeks,
+            "gamma_metrics": gamma_metrics,
             "risk_free_pct": round(rf * 100.0, 2),
             "updated_at": utc_now_iso(),
         }
