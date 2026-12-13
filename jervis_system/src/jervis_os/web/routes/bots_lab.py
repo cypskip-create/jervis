@@ -1,0 +1,255 @@
+"""Modular FastAPI Router for Jervis Isolated Bots Lab (/api/bots-lab/*)."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from ...bots.manager import BotLabManager
+
+if TYPE_CHECKING:
+    from ...engine.supervisor import JervisSupervisor
+
+
+class TrackWalletPayload(BaseModel):
+    wallet: str = Field(..., min_length=6, max_length=80)
+
+
+class PolymarketConfigPatch(BaseModel):
+    auto_discover_top_n: int | None = Field(default=None, ge=1, le=20)
+    max_stake_per_trade_usd: float | None = Field(default=None, ge=5.0, le=2000.0)
+    max_open_positions: int | None = Field(default=None, ge=1, le=25)
+    take_profit_pct: float | None = Field(default=None, ge=5.0, le=300.0)
+    stop_loss_pct: float | None = Field(default=None, ge=5.0, le=90.0)
+    max_spread_cents: float | None = Field(default=None, ge=0.5, le=20.0)
+    max_slippage_vs_whale_cents: float | None = Field(default=None, ge=0.2, le=15.0)
+    execution_mode: str | None = Field(default=None, pattern="^(PASSIVE_MAKER|FOK_TAKER_CAPPED)$")
+
+
+class MemecoinConfigPatch(BaseModel):
+    min_liquidity_usd: float | None = Field(default=None, ge=5_000.0, le=1_000_000.0)
+    stake_per_trade_usd: float | None = Field(default=None, ge=5.0, le=2000.0)
+    max_open_positions: int | None = Field(default=None, ge=1, le=15)
+    tp1_pct: float | None = Field(default=None, ge=15.0, le=500.0)
+    tp2_pct: float | None = Field(default=None, ge=30.0, le=1000.0)
+    trailing_stop_from_peak_pct: float | None = Field(default=None, ge=5.0, le=60.0)
+    hard_stop_loss_pct: float | None = Field(default=None, ge=5.0, le=60.0)
+    liquidity_pull_exit_pct: float | None = Field(default=None, ge=10.0, le=80.0)
+    max_jupiter_price_impact_pct: float | None = Field(default=None, ge=0.2, le=15.0)
+    min_composite_score: float | None = Field(default=None, ge=40.0, le=95.0)
+
+
+class CryptoMajorsConfigPatch(BaseModel):
+    min_funding_arb_ann_pct: float | None = Field(default=None, ge=3.0, le=120.0)
+    min_oi_surge_pct: float | None = Field(default=None, ge=0.3, le=15.0)
+    target_vol_ann: float | None = Field(default=None, ge=0.10, le=1.0)
+    max_gross_leverage: float | None = Field(default=None, ge=0.25, le=2.0)
+    max_open_positions: int | None = Field(default=None, ge=1, le=12)
+    stop_loss_pct: float | None = Field(default=None, ge=1.0, le=20.0)
+    trailing_tp_pct: float | None = Field(default=None, ge=0.5, le=15.0)
+
+
+def _poly_cfg_dict(manager: BotLabManager) -> dict[str, Any]:
+    cfg = manager.polymarket_bot.config
+    return {
+        "auto_discover_top_n": cfg.auto_discover_top_n,
+        "max_stake_per_trade_usd": cfg.max_stake_per_trade_usd,
+        "max_open_positions": cfg.max_open_positions,
+        "take_profit_pct": cfg.take_profit_pct,
+        "stop_loss_pct": cfg.stop_loss_pct,
+        "max_spread_cents": cfg.max_spread_cents,
+        "max_slippage_vs_whale_cents": cfg.max_slippage_vs_whale_cents,
+        "execution_mode": cfg.execution_mode,
+        "follow_wallets": list(cfg.follow_wallets),
+    }
+
+
+def _meme_cfg_dict(manager: BotLabManager) -> dict[str, Any]:
+    cfg = manager.memecoin_bot.config
+    return {
+        "min_liquidity_usd": cfg.min_liquidity_usd,
+        "stake_per_trade_usd": cfg.stake_per_trade_usd,
+        "max_open_positions": cfg.max_open_positions,
+        "tp1_pct": cfg.tp1_pct,
+        "tp2_pct": cfg.tp2_pct,
+        "trailing_stop_from_peak_pct": cfg.trailing_stop_from_peak_pct,
+        "hard_stop_loss_pct": cfg.hard_stop_loss_pct,
+        "liquidity_pull_exit_pct": cfg.liquidity_pull_exit_pct,
+        "max_jupiter_price_impact_pct": cfg.max_jupiter_price_impact_pct,
+        "min_composite_score": cfg.min_composite_score,
+    }
+
+
+def _majors_cfg_dict(manager: BotLabManager) -> dict[str, Any]:
+    cfg = manager.crypto_majors_bot.config
+    return {
+        "majors": list(cfg.majors),
+        "min_funding_arb_ann_pct": cfg.min_funding_arb_ann_pct,
+        "min_oi_surge_pct": cfg.min_oi_surge_pct,
+        "target_vol_ann": cfg.target_vol_ann,
+        "max_gross_leverage": cfg.max_gross_leverage,
+        "max_open_positions": cfg.max_open_positions,
+        "stop_loss_pct": cfg.stop_loss_pct,
+        "trailing_tp_pct": cfg.trailing_tp_pct,
+    }
+
+
+def build_bots_lab_router(supervisor: JervisSupervisor) -> APIRouter:
+    """Mount all Isolated Paper Bot endpoints (Polymarket, Memecoin, Crypto Majors, Quant Bots)."""
+    router = APIRouter(prefix="/api/bots-lab", tags=["bots-lab"])
+    manager = BotLabManager(supervisor=supervisor)
+
+    @router.get("/status")
+    def api_bots_lab_status() -> dict[str, Any]:
+        return {
+            "ok": True,
+            **manager.list_status(),
+            "polymarket_config": _poly_cfg_dict(manager),
+            "memecoin_config": _meme_cfg_dict(manager),
+            "crypto_majors_config": _majors_cfg_dict(manager),
+        }
+
+    @router.get("/deployment-blueprint")
+    def api_deployment_blueprint() -> dict[str, Any]:
+        return {"ok": True, **manager.get_deployment_blueprint()}
+
+    @router.post("/start-all")
+    def api_bots_lab_start_all() -> dict[str, Any]:
+        started = [manager.start_bot(bid) for bid in manager.bots]
+        return {"ok": True, "started": started, **manager.list_status()}
+
+    @router.post("/stop-all")
+    def api_bots_lab_stop_all() -> dict[str, Any]:
+        manager.stop_all()
+        return {"ok": True, **manager.list_status()}
+
+    @router.patch("/polymarket/config")
+    def api_poly_patch_config(body: PolymarketConfigPatch) -> dict[str, Any]:
+        cfg = manager.polymarket_bot.config
+        for field_name, val in body.model_dump(exclude_none=True).items():
+            setattr(cfg, field_name, val)
+        return {"ok": True, "polymarket_config": _poly_cfg_dict(manager)}
+
+    @router.patch("/memecoin/config")
+    def api_memecoin_patch_config(body: MemecoinConfigPatch) -> dict[str, Any]:
+        cfg = manager.memecoin_bot.config
+        for field_name, val in body.model_dump(exclude_none=True).items():
+            setattr(cfg, field_name, val)
+        return {"ok": True, "memecoin_config": _meme_cfg_dict(manager)}
+
+    @router.patch("/crypto-majors/config")
+    def api_crypto_majors_patch_config(body: CryptoMajorsConfigPatch) -> dict[str, Any]:
+        cfg = manager.crypto_majors_bot.config
+        for field_name, val in body.model_dump(exclude_none=True).items():
+            setattr(cfg, field_name, val)
+        return {"ok": True, "crypto_majors_config": _majors_cfg_dict(manager)}
+
+    @router.get("/bot/{bot_id}")
+    def api_bot_detail(bot_id: str) -> dict[str, Any]:
+        try:
+            return {"ok": True, "bot": manager.get_bot(bot_id).get_status()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/bot/{bot_id}/start")
+    def api_bot_start(bot_id: str) -> dict[str, Any]:
+        try:
+            res = manager.start_bot(bot_id)
+            return {"ok": True, **res}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/bot/{bot_id}/stop")
+    def api_bot_stop(bot_id: str) -> dict[str, Any]:
+        try:
+            res = manager.stop_bot(bot_id)
+            return {"ok": True, **res}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/bot/{bot_id}/run-once")
+    def api_bot_run_once(bot_id: str) -> dict[str, Any]:
+        try:
+            cycle = manager.run_once(bot_id)
+            return {"ok": True, "cycle": cycle, "bot": manager.get_bot(bot_id).get_status()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    # --- Crypto Majors Pro Bot Specific Endpoints ---
+
+    @router.get("/crypto-majors/scan")
+    def api_crypto_majors_scan() -> dict[str, Any]:
+        scan = manager.crypto_majors_bot.scan_three_engines()
+        return {"ok": True, **scan}
+
+    # --- Polymarket Pro Bot Specific Endpoints ---
+
+    @router.get("/polymarket/leaderboard")
+    def api_poly_leaderboard(
+        time_period: str = Query(default="month"),
+        limit: int = Query(default=15, ge=5, le=50),
+    ) -> dict[str, Any]:
+        traders = manager.polymarket_bot.fetch_top_traders(time_period=time_period, limit=limit)
+        return {
+            "ok": True,
+            "count": len(traders),
+            "copy_eligible_count": sum(1 for t in traders if t.get("copy_eligible")),
+            "filtered_mm_or_arb_count": sum(1 for t in traders if not t.get("copy_eligible")),
+            "followed_wallets": list(manager.polymarket_bot.config.follow_wallets),
+            "traders": traders,
+        }
+
+    @router.get("/polymarket/classify/{wallet}")
+    def api_poly_classify_wallet(wallet: str) -> dict[str, Any]:
+        return {"ok": True, **manager.polymarket_bot.audit_wallet(wallet)}
+
+    @router.post("/polymarket/follow-wallet")
+    def api_poly_follow_wallet(body: TrackWalletPayload) -> dict[str, Any]:
+        wallets = manager.polymarket_bot.add_tracked_wallet(body.wallet)
+        return {"ok": True, "followed_wallets": wallets}
+
+    # --- Memecoin Pro Bot Specific Endpoints ---
+
+    @router.get("/memecoin/scan")
+    def api_memecoin_scan(limit: int = Query(default=10, ge=2, le=20)) -> dict[str, Any]:
+        raw = manager.memecoin_bot.discover_candidates(limit=limit)
+        scored = [manager.memecoin_bot.score_candidate(c) for c in raw]
+        scored.sort(key=lambda x: (x["passed_all_gates"], x["composite_score"]), reverse=True)
+        return {
+            "ok": True,
+            "count": len(scored),
+            "passed_count": sum(1 for x in scored if x["passed_all_gates"]),
+            "blocked_rug_count": sum(1 for x in scored if not x["security"].get("safe", False)),
+            "candidates": scored,
+        }
+
+    @router.get("/memecoin/pump-stream")
+    def api_memecoin_pump_stream(
+        max_seconds: float = Query(default=3.0, ge=1.0, le=7.0),
+        max_events: int = Query(default=6, ge=1, le=12),
+    ) -> dict[str, Any]:
+        events = manager.memecoin_bot.capture_pumpportal_events(max_seconds=max_seconds, max_events=max_events)
+        return {
+            "ok": True,
+            "count": len(events),
+            "clean_count": sum(1 for e in events if e["early_verdict"] == "CLEAN_WATCH"),
+            "blocked_count": sum(1 for e in events if e["early_verdict"] != "CLEAN_WATCH"),
+            "events": events,
+        }
+
+    @router.get("/memecoin/audit/{chain}/{address}")
+    def api_memecoin_audit(chain: str, address: str) -> dict[str, Any]:
+        ch = chain.lower()
+        sec = manager.memecoin_bot.check_contract_security(ch, address)
+        jup = manager.memecoin_bot.quote_jupiter_impact(address) if ch == "solana" else None
+        return {
+            "ok": True,
+            "chain": ch,
+            "address": address,
+            "security": sec,
+            "jupiter_quote": jup,
+        }
+
+    return router

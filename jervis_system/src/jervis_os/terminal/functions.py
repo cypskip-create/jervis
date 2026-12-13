@@ -574,6 +574,31 @@ class TerminalFunctionsEngine:
             "ZBOT": "ZBOT",
             "QMIND": "QMIND",
             "QUANTMIND": "QMIND",
+            # Quant OS & Isolated Bots Lab Commands
+            "BOTSLAB": "BOTSLAB",
+            "LAB": "BOTSLAB",
+            "PMBOT": "PMBOT",
+            "POLYBOT": "PMBOT",
+            "WHALES": "PMBOT",
+            "MEME": "MEME",
+            "MEMEBOT": "MEME",
+            "PUMP": "PUMP",
+            "PUMPSTREAM": "PUMP",
+            "MAJORS": "MAJORS",
+            "CRYPTOBOT": "MAJORS",
+            "FUNDARB": "MAJORS",
+            "DEPLOY": "DEPLOY",
+            "BLUEPRINT": "DEPLOY",
+            "COT": "COT",
+            "VIXC": "VIXC",
+            "VRP": "VIXC",
+            "FUND": "FUND",
+            "FUNDING": "FUND",
+            "13F": "13F",
+            "WALL": "WALL",
+            "MORN": "MORN",
+            "MORNING": "MORN",
+            "VELA": "VELA",
         }
 
         if len(tokens) == 1:
@@ -1149,6 +1174,45 @@ class TerminalFunctionsEngine:
         elif fn == "QMIND":
             payload = self.quant_mind.query_knowledge()
             title = "QuantMind Financial Knowledge Graph & Wall St Playbook Vault (QMIND)"
+        elif fn in {"BOTSLAB", "PMBOT", "MEME", "PUMP", "MAJORS", "DEPLOY", "COT", "VIXC", "FUND", "13F", "WALL", "MORN", "VELA"}:
+            from ..bots.manager import BotLabManager
+            from ..risk.wall import DeterministicWall
+            from .institutional_feeds import InstitutionalDataHub
+
+            inst = InstitutionalDataHub(allow_network=self.market_hub.allow_network)
+            if fn == "COT":
+                payload = inst.get_cftc_cot(force=False)
+                title = "CFTC Commitments of Traders — Leveraged Funds (COT)"
+            elif fn == "VIXC":
+                payload = inst.get_vix_term_structure(force=False)
+                title = "Cboe VIX Term Structure & Variance Risk Premium (VIXC)"
+            elif fn == "FUND":
+                payload = inst.get_crypto_funding_oi(force=False)
+                title = "Cross-Exchange Crypto Perp Funding & Open Interest (FUND)"
+            elif fn == "13F":
+                payload = inst.get_sec_13f_and_insiders(force=False)
+                title = "SEC EDGAR 13F Hedge Fund & Insider Tracker (13F)"
+            elif fn == "WALL":
+                payload = DeterministicWall(self.supervisor.config.data_dir / "wall").get_status()
+                title = "Deterministic Risk Wall & 5-Rung Ladder (WALL)"
+            elif fn == "DEPLOY":
+                payload = BotLabManager(supervisor=self.supervisor).get_deployment_blueprint()
+                title = "Multi-Venue Bot Deployment Blueprint (MT5 · Hyperliquid · Polygon · Solana)"
+            elif fn == "MAJORS":
+                payload = BotLabManager(supervisor=self.supervisor).crypto_majors_bot.scan_three_engines()
+                title = "Crypto Majors Pro Bot — 3-Engine Scan (Funding Arb · OI Cascade · TSMOM)"
+            elif fn == "PUMP":
+                events = BotLabManager(supervisor=self.supervisor).memecoin_bot.capture_pumpportal_events(
+                    max_seconds=2.5, max_events=6
+                )
+                payload = {"count": len(events), "events": events}
+                title = "Pump.fun Real-Time Launch & Migration Stream (PUMP)"
+            elif fn == "VELA":
+                payload = {"view": "charts", "vela_pro": True}
+                title = "Vela™ Pro WebGL2 Chart Studio (VELA)"
+            else:
+                payload = {"view": "fleet" if fn in {"BOTSLAB", "PMBOT", "MEME"} else "observatory", "action": fn}
+                title = f"Jervis Terminal — {fn}"
         else:
             payload = {"episodes": self.supervisor.search_memory("", limit=25)}
             title = "Episodic Market Memory"

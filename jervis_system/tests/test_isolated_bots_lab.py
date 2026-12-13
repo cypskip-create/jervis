@@ -1,0 +1,296 @@
+"""Unit & FastAPI Integration Tests for Jervis Research-Grade Isolated Bots Lab.
+
+Verifies:
+  - Polymarket Pro Bot: behavioral wallet forensics (DIRECTIONAL_ALPHA vs MARKET_MAKER / ARB_HEDGER / WASH_TRADER),
+    slippage-vs-whale guard, PASSIVE_MAKER execution, dedup, settlement & KILL block
+  - Memecoin Pro Bot: PumpPortal stream + bonding-curve math + dev snipe detection, IPFS/origin narrative AI,
+    copycat flood filter, GoPlus + creator burner + Jupiter quote checks, and asymmetric 1x Spot exit ladder
+    (TP1 +80% house-money, TP2 +250%, -22% moonbag trail, -25% SL, >=25% liquidity-pull exit)
+  - Crypto Majors Pro Bot (Separate from Memecoins): Hyperliquid vs Binance Funding Arb, 5m OI Cascade & Vol-TSMOM
+  - Graduation Readiness Scorecard & Multi-Venue Deployment Blueprint (MT5 / Hyperliquid / Polygon / Solana)
+  - Full /api/bots-lab/* FastAPI integration, Terminal <FUNC> <GO> commands & zero interference with live MT5 EAs
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from jervis_os.bots.base import BotLabStore, compute_graduation_scorecard
+from jervis_os.bots.manager import BotLabManager
+from jervis_os.bots.memecoin_autobot import (
+    MemecoinAutoBot,
+    analyze_token_narrative,
+    compute_bonding_curve_metrics,
+)
+from jervis_os.bots.polymarket_autobot import PolymarketAutoBot, classify_wallet_behavior
+from jervis_os.config import SystemConfig
+from jervis_os.domain.models import BridgeIsolationMode, VenueMode
+from jervis_os.engine.supervisor import JervisSupervisor
+from jervis_os.risk.wall import DeterministicWall
+from jervis_os.terminal.polymarket_desk import PolymarketQuantDesk
+from jervis_os.terminal.prediction_markets import PredictionMarketsFeed
+from jervis_os.web.server import create_app
+
+
+def test_polymarket_wallet_forensics_classifier() -> None:
+    # 1. Clean directional conviction trader -> COPY
+    alpha = classify_wallet_behavior(
+        pnl_usd=180_000.0,
+        volume_usd=1_200_000.0,
+        activities=[{"type": "TRADE"}, {"type": "TRADE"}, {"type": "REDEEM"}, {"type": "REDEEM"}],
+        trades=[{"side": "BUY", "condition_id": "c1"}, {"side": "BUY", "condition_id": "c2"}],
+    )
+    assert alpha["archetype"] == "DIRECTIONAL_ALPHA" and alpha["copy_eligible"] is True
+
+    # 2. High SPLIT/MERGE/REWARD market maker -> REJECT
+    mm = classify_wallet_behavior(
+        pnl_usd=95_000.0,
+        volume_usd=2_000_000.0,
+        activities=[{"type": "SPLIT"}, {"type": "MERGE"}, {"type": "REWARD"}, {"type": "TRADE"}],
+        trades=[{"side": "BUY", "condition_id": "c1"}, {"side": "SELL", "condition_id": "c1"}],
+    )
+    assert mm["archetype"] == "MARKET_MAKER" and mm["copy_eligible"] is False
+
+    # 3. Razor-thin <2% ROI hedger/arb -> REJECT
+    arb = classify_wallet_behavior(
+        pnl_usd=40_000.0,
+        volume_usd=8_000_000.0,
+        activities=[{"type": "TRADE"}, {"type": "TRADE"}],
+        trades=[{"side": "BUY", "condition_id": "c1"}],
+    )
+    assert arb["archetype"] == "ARB_HEDGER" and arb["copy_eligible"] is False
+
+    # 4. Negative PnL -> WASH_TRADER REJECT
+    wash = classify_wallet_behavior(pnl_usd=-500.0, volume_usd=50_000.0, activities=[], trades=[])
+    assert wash["archetype"] == "WASH_TRADER" and wash["copy_eligible"] is False
+
+
+def test_polymarket_autobot_copy_dedup_and_wall_kill(tmp_path: Path) -> None:
+    store = BotLabStore(tmp_path / "lab.db")
+    wall = DeterministicWall(tmp_path / "wall")
+    poly_desk = PolymarketQuantDesk(tmp_path / "poly.db", allow_network=False)
+    feed = PredictionMarketsFeed(allow_network=False)
+    bot = PolymarketAutoBot(store=store, wall=wall, poly_desk=poly_desk, markets_feed=feed, allow_network=False)
+
+    # Leaderboard baseline includes 1 DIRECTIONAL_ALPHA and 1 MARKET_MAKER -> only alpha copied
+    c1 = bot.run_once()
+    assert c1["label"] == "PAPER"
+    assert c1["opened_count"] == 1
+    assert c1["filtered_out_mm_or_arb"] >= 1
+    open_pos = store.list_positions(bot.bot_id)
+    assert len(open_pos) == 1
+
+    # Running a 2nd cycle must NOT duplicate the already-copied fills
+    c2 = bot.run_once()
+    assert c2["opened_count"] == 0
+
+    # Simulate settlement win on first open position
+    pos = open_pos[0]
+    pos.current_price = 0.99
+    store.upsert_position(pos)
+    closed = bot._manage_open_positions(set())
+    assert len(closed) >= 1
+    assert closed[0]["exit_reason"] == "SETTLED_WIN"
+    assert closed[0]["realized_pnl_usd"] > 0.0
+
+    # On-demand wallet forensics works cleanly
+    wa = bot.audit_wallet("0x0259b2054f046fe0ee8f3e075fdb85fc3ba9769e")
+    assert wa["archetype"] == "DIRECTIONAL_ALPHA" and wa["copy_eligible"] is True
+
+    # KILL file halts bot cycle immediately
+    wall.trigger_kill_file("test halt")
+    c3 = bot.run_once()
+    assert c3["skipped"] is True and c3["reason"] == "KILL_FILE_ACTIVE"
+
+
+def test_memecoin_bonding_curve_narrative_and_asymmetric_ladder(tmp_path: Path) -> None:
+    # 1. Bonding curve math catches dev heavy initial buy
+    clean_curve = compute_bonding_curve_metrics(
+        {
+            "txType": "create",
+            "initialBuy": 20_000_000.0,  # 2%
+            "solAmount": 0.6,
+            "vSolInBondingCurve": 47.0,
+            "vTokensInBondingCurve": 800_000_000.0,
+            "marketCapSol": 58.75,
+        }
+    )
+    assert clean_curve["dev_initial_buy_pct"] == 2.0
+    assert clean_curve["bonding_progress_pct"] == 20.0
+    assert clean_curve["curve_flags"] == []
+
+    snipe_curve = compute_bonding_curve_metrics(
+        {
+            "txType": "create",
+            "initialBuy": 167_000_000.0,  # 16.7% dev snipe
+            "solAmount": 5.5,
+            "vSolInBondingCurve": 35.5,
+            "vTokensInBondingCurve": 833_000_000.0,
+        }
+    )
+    assert snipe_curve["dev_initial_buy_pct"] == 16.7
+    assert any("DEV_HEAVY_INITIAL_BUY" in f for f in snipe_curve["curve_flags"])
+
+    # 2. Narrative AI classifies AI Agent vs copycat spam
+    narr_ai = analyze_token_narrative(name="Autonomous Grok Agent", symbol="GROKAI", has_x_social=True, boost_amount=20)
+    assert narr_ai["narrative_category"] == "AI_AGENT"
+    assert narr_ai["is_copycat_flood"] is False
+
+    narr_flood = analyze_token_narrative(name="Random Coin", symbol="PEPE", duplicate_ticker_count=4)
+    assert narr_flood["is_copycat_flood"] is True
+    assert any("COPYCAT_TICKER_FLOOD" in f for f in narr_flood["narrative_flags"])
+
+    # 3. Full Memecoin Pro Bot cycle (offline baseline): captures pump stream, blocks rug trap, enters clean 1x Spot
+    store = BotLabStore(tmp_path / "lab.db")
+    wall = DeterministicWall(tmp_path / "wall")
+    bot = MemecoinAutoBot(store=store, wall=wall, allow_network=False)
+
+    c1 = bot.run_once()
+    assert c1["pump_stream_captured"] == 2
+    assert c1["pump_clean_count"] == 1
+    assert c1["blocked_rug_count"] == 1
+    assert c1["passed_security_count"] == 1
+    assert c1["opened_count"] == 1
+
+    positions = store.list_positions(bot.bot_id)
+    assert len(positions) == 1
+    pos = positions[0]
+    assert pos.metadata["leverage"] == "1x_SPOT_NO_LIQUIDATION"
+    assert pos.metadata["narrative"] == "AI_AGENT"
+    entry_px = pos.entry_price
+    orig_qty = pos.quantity
+
+    # 4. Asymmetric Exit Ladder: +90% rally -> TP1 (+80%) sells 50% (house money!)
+    pos.current_price = entry_px * 1.90
+    store.upsert_position(pos)
+    exits1 = bot._manage_open_positions()
+    assert len(exits1) == 1 and "TP1_HOUSE_MONEY" in exits1[0]["exit_reason"]
+    pos_after_tp1 = store.list_positions(bot.bot_id)[0]
+    assert pos_after_tp1.tp1_hit is True
+    assert abs(pos_after_tp1.remaining_qty - orig_qty * 0.50) < orig_qty * 0.02
+
+    # 5. +280% rally -> TP2 (+250%) sells 50% of remaining (leaving 25% moonbag)
+    pos_after_tp1.current_price = entry_px * 3.80
+    store.upsert_position(pos_after_tp1)
+    exits2 = bot._manage_open_positions()
+    assert len(exits2) == 1 and "TP2_LOCK_3.5X" in exits2[0]["exit_reason"]
+
+    # 6. -25% pullback from peak -> triggers -22% Moonbag Trailing Stop
+    pos_moon = store.list_positions(bot.bot_id)[0]
+    pos_moon.peak_price = entry_px * 6.00
+    pos_moon.current_price = entry_px * 4.50  # -25% from peak
+    store.upsert_position(pos_moon)
+    exits3 = bot._manage_open_positions()
+    assert len(exits3) == 1 and "MOONBAG_TRAIL_STOP" in exits3[0]["exit_reason"]
+    assert len(store.list_positions(bot.bot_id)) == 0
+
+    # 7. Emergency Liquidity-Pull Exit catches >= 25% pool drain
+    pos_liq = pos
+    pos_liq.position_id = "meme_liq_test"
+    pos_liq.remaining_qty = orig_qty
+    pos_liq.entry_liquidity_usd = 100_000.0
+    pos_liq.current_price = entry_px
+    store.upsert_position(pos_liq)
+    bot._fetch_live_pair_state = lambda c, a: (entry_px * 0.95, 70_000.0)  # 30% liquidity drop!
+    exits_liq = bot._manage_open_positions()
+    assert len(exits_liq) == 1 and "EMERGENCY_LIQ_PULL" in exits_liq[0]["exit_reason"]
+    assert len(store.list_positions(bot.bot_id)) == 0
+
+
+def test_graduation_scorecard_manager_all_7_bots_and_blueprint(tmp_path: Path) -> None:
+    small_trades = [{"realized_pnl_usd": 20.0} for _ in range(5)]
+    assert compute_graduation_scorecard(small_trades, initial_capital=1000.0)["ready_for_mainboard"] is False
+    good_trades = [{"realized_pnl_usd": 18.0 if i % 3 != 0 else -8.0} for i in range(32)]
+    grad = compute_graduation_scorecard(good_trades, initial_capital=1000.0)
+    assert grad["ready_for_mainboard"] is True and grad["status"] == "READY_FOR_MAINBOARD"
+
+    cfg = SystemConfig(
+        data_dir=tmp_path / "mgr_data",
+        venue_mode=VenueMode.SANDBOX,
+        bridge_mode=BridgeIsolationMode.ISOLATED_SANDBOX,
+    )
+    sup = JervisSupervisor(cfg)
+    sup.market_hub.allow_network = False
+    mgr = BotLabManager(supervisor=sup, allow_network=False)
+    assert len(mgr.bots) == 7
+    assert "crypto_majors_autobot" in mgr.bots
+    for bid in mgr.bots:
+        res = mgr.run_once(bid)
+        assert res["label"] == "PAPER"
+
+    status = mgr.list_status()
+    assert status["live_mt5_bots_untouched"] is True
+    assert status["count"] == 7
+
+    bp = mgr.get_deployment_blueprint()
+    assert bp["paper_default_enforced"] is True
+    assert len(bp["rails"]) == 4
+    rail_ids = {r["rail_id"] for r in bp["rails"]}
+    assert rail_ids == {"mt5_forex_metals", "crypto_majors_hl_binance", "polymarket_polygon_clob", "memecoin_solana_jito"}
+
+
+def test_fastapi_bots_lab_endpoints_and_terminal_commands(tmp_path: Path) -> None:
+    cfg = SystemConfig(
+        data_dir=tmp_path / "api_lab_data",
+        venue_mode=VenueMode.SANDBOX,
+        bridge_mode=BridgeIsolationMode.ISOLATED_SANDBOX,
+    )
+    sup = JervisSupervisor(cfg)
+    sup.market_hub.allow_network = False
+    app = create_app(sup, start_background_loop=False)
+    with TestClient(app) as client:
+        st = client.get("/api/bots-lab/status").json()
+        assert st["ok"] is True and st["count"] == 7 and st["live_mt5_bots_untouched"] is True
+        assert "crypto_majors_config" in st
+        assert st["polymarket_config"]["execution_mode"] == "PASSIVE_MAKER"
+
+        # Crypto Majors Pro 3-Engine Scan + Config Patch
+        cm_scan = client.get("/api/bots-lab/crypto-majors/scan").json()
+        assert cm_scan["ok"] is True and len(cm_scan["funding_arb_opportunities"]) >= 4
+        cm_cfg = client.patch("/api/bots-lab/crypto-majors/config", json={"min_funding_arb_ann_pct": 18.0}).json()
+        assert cm_cfg["ok"] is True and cm_cfg["crypto_majors_config"]["min_funding_arb_ann_pct"] == 18.0
+
+        # Polymarket Pro Leaderboard + On-Demand Wallet Classification + Config Patch
+        lb = client.get("/api/bots-lab/polymarket/leaderboard").json()
+        assert lb["ok"] is True and lb["copy_eligible_count"] >= 1 and lb["filtered_mm_or_arb_count"] >= 1
+        cls_w = client.get("/api/bots-lab/polymarket/classify/0x0259b2054f046fe0ee8f3e075fdb85fc3ba9769e").json()
+        assert cls_w["ok"] is True and cls_w["archetype"] == "DIRECTIONAL_ALPHA"
+        fw = client.post("/api/bots-lab/polymarket/follow-wallet", json={"wallet": "0xabc123456789"}).json()
+        assert fw["ok"] is True and "0xabc123456789" in fw["followed_wallets"]
+
+        # Memecoin Pro Scan + Live/Baseline Pump Stream + Audit
+        ms = client.get("/api/bots-lab/memecoin/scan").json()
+        assert ms["ok"] is True and ms["blocked_rug_count"] >= 1
+        ps = client.get("/api/bots-lab/memecoin/pump-stream").json()
+        assert ps["ok"] is True and ps["count"] >= 2 and ps["clean_count"] >= 1
+        au = client.get("/api/bots-lab/memecoin/audit/solana/SimSafeMeme1111111111111111111111111111pump").json()
+        assert au["ok"] is True and au["security"]["safe"] is True and au["jupiter_quote"]["passed"] is True
+
+        # Deployment Blueprint
+        bp = client.get("/api/bots-lab/deployment-blueprint").json()
+        assert bp["ok"] is True and len(bp["rails"]) == 4
+
+        # Run-once across all 3 flagship bots
+        for bid in ("polymarket_autobot", "memecoin_autobot", "crypto_majors_autobot", "crypto_tsmom_28d_bot"):
+            r = client.post(f"/api/bots-lab/bot/{bid}/run-once").json()
+            assert r["ok"] is True and r["cycle"]["label"] == "PAPER"
+
+        # Terminal config & bulk controls
+        pm_cfg = client.patch(
+            "/api/bots-lab/polymarket/config",
+            json={"max_stake_per_trade_usd": 75.0, "execution_mode": "FOK_TAKER_CAPPED", "max_slippage_vs_whale_cents": 2.0},
+        ).json()
+        assert pm_cfg["ok"] is True and pm_cfg["polymarket_config"]["execution_mode"] == "FOK_TAKER_CAPPED"
+        mm_cfg = client.patch("/api/bots-lab/memecoin/config", json={"min_liquidity_usd": 25000.0, "tp1_pct": 85.0}).json()
+        assert mm_cfg["ok"] is True and mm_cfg["memecoin_config"]["tp1_pct"] == 85.0
+        assert client.post("/api/bots-lab/start-all").json()["ok"] is True
+        assert client.post("/api/bots-lab/stop-all").json()["ok"] is True
+
+        # Verify Jervis Terminal Command Bar (<FUNC> <GO>) routes ALL new commands natively
+        for cmd in ("BOTSLAB", "MAJORS", "CRYPTOBOT", "PMBOT", "MEME", "PUMP", "DEPLOY", "COT", "VIXC", "FUND", "13F", "WALL", "VELA"):
+            r_cmd = client.post("/api/terminal/command", json={"command": cmd}).json()
+            assert r_cmd["ok"] is True, f"Command {cmd} failed: {r_cmd}"
+
+        assert client.get("/static/bots_lab_ui.js").status_code == 200

@@ -278,6 +278,18 @@
               <button type="button" class="cmd-chip" data-cmd="PORT">PORTFOLIO</button>
               <button type="button" class="cmd-chip" data-cmd="CORR">CORRELATION</button>
               <button type="button" class="cmd-chip" data-cmd="TOP">NEWS</button>
+              <button type="button" class="cmd-chip" data-cmd="BOTSLAB">BOTS LAB</button>
+              <button type="button" class="cmd-chip" data-cmd="MAJORS">CRYPTO MAJORS</button>
+              <button type="button" class="cmd-chip" data-cmd="PMBOT">POLY WHALES</button>
+              <button type="button" class="cmd-chip" data-cmd="MEME">MEMECOIN SCAN</button>
+              <button type="button" class="cmd-chip" data-cmd="PUMP">PUMP.FUN LIVE</button>
+              <button type="button" class="cmd-chip" data-cmd="DEPLOY">DEPLOY BLUEPRINT</button>
+              <button type="button" class="cmd-chip" data-cmd="COT">CFTC COT</button>
+              <button type="button" class="cmd-chip" data-cmd="VIXC">VIX CURVE</button>
+              <button type="button" class="cmd-chip" data-cmd="FUND">FUNDING</button>
+              <button type="button" class="cmd-chip" data-cmd="WALL">RISK WALL</button>
+              <button type="button" class="cmd-chip" data-cmd="MORN">MORNING SHEET</button>
+              <button type="button" class="cmd-chip" data-cmd="VELA">VELA PRO</button>
             </div>
             <div id="terminal-cmd-output" class="hidden" style="margin-top:10px"></div>
           </section>
@@ -2207,6 +2219,81 @@
             <div id="fleet-cards-grid" class="grid-3" style="border-top:1px solid var(--border)"></div>
           </section>
 
+          <!-- Isolated Bots Lab: New Paper-First Autonomous Bots (100% Isolated from Live MT5 EAs) -->
+          <section class="card" id="isolated-bots-lab-card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Isolated Bots Lab (Paper-First · Separate from Live MT5 EAs)</h2>
+                <span class="card-sub mono" id="bots-lab-meta">Loading isolated bots...</span>
+              </div>
+              <div class="head-actions">
+                <button type="button" id="btn-start-all-lab" class="btn-primary">Start All Overnight</button>
+                <button type="button" id="btn-stop-all-lab" class="btn-secondary">Stop All</button>
+                <button type="button" id="btn-scan-crypto-majors" class="btn-secondary">Crypto Majors Scan</button>
+                <button type="button" id="btn-scan-poly-whales" class="btn-secondary">Polymarket Whales</button>
+                <button type="button" id="btn-scan-memecoins" class="btn-secondary">Scan Memecoins</button>
+                <button type="button" id="btn-scan-pump-stream" class="btn-secondary">Pump.fun Stream</button>
+                <button type="button" id="btn-deploy-blueprint" class="btn-secondary">Deploy Blueprint</button>
+                <button type="button" id="btn-lab-morning" class="btn-secondary">Morning Sheet</button>
+                <button type="button" id="btn-refresh-bots-lab" class="btn-secondary">Refresh</button>
+              </div>
+            </div>
+
+            <!-- Deterministic Risk Wall Control Strip -->
+            <div class="filter-bar" style="padding:8px 10px;border-top:1px solid var(--border);margin:0;gap:8px;flex-wrap:wrap">
+              <span class="subtle-pill mono" id="wall-status-pill">WALL: CHECKING…</span>
+              <button type="button" id="btn-wall-kill" class="btn-secondary" style="color:#f87171;border-color:rgba(248,113,113,0.4)">Drop KILL File</button>
+              <button type="button" id="btn-wall-restart" class="btn-secondary">Clear KILL (RESTART)</button>
+              <span style="margin-left:auto;display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap">
+                <input type="text" id="poly-follow-wallet-input" class="ctrl-input mono" style="width:190px" placeholder="Polymarket 0x… wallet" />
+                <button type="button" id="btn-poly-classify-wallet" class="btn-secondary">Classify</button>
+                <button type="button" id="btn-poly-follow-wallet" class="btn-secondary">Follow Wallet</button>
+              </span>
+            </div>
+
+            <!-- Memecoin Live 12-Point Contract Auditor + Quick Bot Settings -->
+            <div class="filter-bar" style="padding:8px 10px;border-top:1px solid var(--border);margin:0;gap:8px;flex-wrap:wrap">
+              <select id="meme-audit-chain" class="ctrl-select mono" style="width:98px">
+                <option value="solana">Solana</option>
+                <option value="base">Base</option>
+                <option value="ethereum">Ethereum</option>
+                <option value="bsc">BSC</option>
+              </select>
+              <input type="text" id="meme-audit-addr" class="ctrl-input mono" style="flex:1;min-width:220px" placeholder="Paste any memecoin contract / mint address for 12-Pt Anti-Rug Audit…" />
+              <button type="button" id="btn-meme-audit" class="btn-secondary">Audit Contract</button>
+              <button type="button" id="btn-toggle-lab-cfg" class="btn-secondary">Bot Settings ⚙</button>
+            </div>
+
+            <!-- Collapsible Live Settings Panel for Polymarket & Memecoin Bots -->
+            <div id="bots-lab-settings-panel" class="grid-2 hidden" style="padding:10px;border-top:1px solid var(--border);gap:10px">
+              <div class="card" style="padding:10px;margin:0;border:1px solid var(--border)">
+                <strong class="mono" style="font-size:12px">Polymarket Pro Bot Settings (PAPER)</strong>
+                <div class="settings-grid" style="margin-top:8px">
+                  <label class="mono">Max Stake ($)<input type="number" id="cfg-pm-stake" class="ctrl-input" step="5" value="50" /></label>
+                  <label class="mono">Top-N Whales<input type="number" id="cfg-pm-topn" class="ctrl-input" step="1" value="5" /></label>
+                  <label class="mono">Take Profit (%)<input type="number" id="cfg-pm-tp" class="ctrl-input" step="5" value="35" /></label>
+                  <label class="mono">Stop Loss (%)<input type="number" id="cfg-pm-sl" class="ctrl-input" step="5" value="30" /></label>
+                  <label class="mono">Max Slippage (¢)<input type="number" id="cfg-pm-slip" class="ctrl-input" step="0.5" value="2.5" /></label>
+                  <label class="mono">Exec Mode<select id="cfg-pm-exec" class="ctrl-select"><option value="PASSIVE_MAKER">PASSIVE_MAKER (0% fee)</option><option value="FOK_TAKER_CAPPED">FOK_TAKER_CAPPED</option></select></label>
+                </div>
+                <button type="button" id="btn-save-pm-cfg" class="btn-primary" style="margin-top:8px;padding:4px 10px">Save Polymarket Settings</button>
+              </div>
+              <div class="card" style="padding:10px;margin:0;border:1px solid var(--border)">
+                <strong class="mono" style="font-size:12px">Memecoin Pro Bot Settings (1× Spot PAPER · Zero Liq)</strong>
+                <div class="settings-grid" style="margin-top:8px">
+                  <label class="mono">Min Liq ($)<input type="number" id="cfg-mm-liq" class="ctrl-input" step="5000" value="15000" /></label>
+                  <label class="mono">Stake ($)<input type="number" id="cfg-mm-stake" class="ctrl-input" step="5" value="40" /></label>
+                  <label class="mono">TP1 / TP2 (%)<input type="text" id="cfg-mm-tps" class="ctrl-input" value="80,250" /></label>
+                  <label class="mono">Trail / SL / LiqPull (%)<input type="text" id="cfg-mm-stops" class="ctrl-input" value="22,25,25" /></label>
+                </div>
+                <button type="button" id="btn-save-mm-cfg" class="btn-primary" style="margin-top:8px;padding:4px 10px">Save Memecoin Settings</button>
+              </div>
+            </div>
+
+            <div id="bots-lab-grid" class="grid-3" style="gap:10px;padding:10px;border-top:1px solid var(--border)"></div>
+            <div id="bots-lab-output" class="dream-box hidden" style="margin:0 10px 10px;max-height:280px;overflow:auto"></div>
+          </section>
+
           <section class="grid-2">
             <div class="card">
               <div class="card-head">
@@ -2499,5 +2586,6 @@
   <script src="/static/desk_suite_pro.js?v=3.6"></script>
   <script src="/static/vendor/vela/vela.global.min.js?v=0.11.2"></script>
   <script src="/static/vela_chart_bridge.js?v=3.7"></script>
+  <script src="/static/bots_lab_ui.js?v=3.7"></script>
 </body>
 </html>

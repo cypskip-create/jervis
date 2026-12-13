@@ -31,6 +31,7 @@ from .analytics import (
     compute_observatory_analytics,
     export_trades_csv,
 )
+from .routes.bots_lab import build_bots_lab_router
 from .routes.quant_upgrades import build_quant_upgrades_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -2113,5 +2114,6 @@ def create_app(
         return {"ok": True, **stats, "kb": supervisor.terminal.quant_mind.query_knowledge()}
 
     app.include_router(build_quant_upgrades_router(supervisor))
+    app.include_router(build_bots_lab_router(supervisor))
 
     return app
