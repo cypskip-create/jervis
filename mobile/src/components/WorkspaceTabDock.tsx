@@ -40,7 +40,7 @@ export function WorkspaceTabDock({
                 className={`t3-dock-tab ${isActive ? 't3-dock-tab-active' : ''}`}
                 onClick={() => onSelect(t.id)}
               >
-                <Icon size={20} strokeWidth={isActive ? 2.2 : 1.8} />
+                <Icon size={17} strokeWidth={isActive ? 2.2 : 1.8} />
                 <span className="t3-dock-tab-label">{t.label}</span>
               </button>
             );
@@ -53,7 +53,7 @@ export function WorkspaceTabDock({
           aria-label="Command and Copilot"
           onClick={onCompose}
         >
-          <SquarePen size={21} strokeWidth={2} />
+          <SquarePen size={18} strokeWidth={2} />
         </button>
       </div>
     </div>

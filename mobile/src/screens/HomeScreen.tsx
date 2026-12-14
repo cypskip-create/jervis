@@ -224,7 +224,7 @@ export function HomeScreen({
               Total Equity · {account.account_mode || (account.is_demo ? 'DEMO' : 'MT5')}
             </div>
             <div className="t3-hero-value t3-mono">{fmtUsd(equity)}</div>
-            <div style={{ fontSize: 12.5, color: 'var(--color-foreground-muted)', marginTop: 4 }} className="t3-mono">
+            <div style={{ fontSize: 11.5, color: 'var(--color-foreground-muted)', marginTop: 3 }} className="t3-mono">
               Bal {fmtUsd(balance)} · Realized today {fmtSignedUsd(dailyRealized)}
             </div>
           </div>
@@ -260,23 +260,23 @@ export function HomeScreen({
           </div>
         </div>
 
-        <div className="t3-hero-stats" style={{ paddingTop: 10 }}>
+        <div className="t3-hero-stats" style={{ paddingTop: 8 }}>
           <div>
             <div className="t3-stat-k">Open Risk</div>
-            <div className="t3-stat-v t3-mono" style={{ fontSize: 13.5 }}>
+            <div className="t3-stat-v t3-mono" style={{ fontSize: 12 }}>
               {openRiskPct.toFixed(2)}%
               {openRiskUsd > 0 ? ` ($${Math.round(openRiskUsd)})` : ''}
             </div>
           </div>
           <div>
             <div className="t3-stat-k">Margin</div>
-            <div className="t3-stat-v t3-mono" style={{ fontSize: 13.5 }}>
+            <div className="t3-stat-v t3-mono" style={{ fontSize: 12 }}>
               {fmtUsd(marginUsed)}
             </div>
           </div>
           <div>
             <div className="t3-stat-k">Drawdown</div>
-            <div className="t3-stat-v t3-mono" style={{ fontSize: 13.5 }}>
+            <div className="t3-stat-v t3-mono" style={{ fontSize: 12 }}>
               {drawdownPct.toFixed(2)}%
             </div>
           </div>
@@ -313,7 +313,7 @@ export function HomeScreen({
                     <div
                       className="t3-mono"
                       style={{
-                        fontSize: 14.5,
+                        fontSize: 13,
                         fontWeight: 600,
                         color: pnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
                       }}
@@ -321,7 +321,7 @@ export function HomeScreen({
                       {fmtSignedUsd(pnl)}
                     </div>
                     {pos.confidence_grade && (
-                      <div style={{ fontSize: 11, color: 'var(--color-foreground-muted)' }}>
+                      <div style={{ fontSize: 10.5, color: 'var(--color-foreground-muted)' }}>
                         Grade {pos.confidence_grade}
                       </div>
                     )}
@@ -379,14 +379,14 @@ export function HomeScreen({
                     <div
                       className="t3-mono"
                       style={{
-                        fontSize: 13.5,
+                        fontSize: 12.5,
                         fontWeight: 600,
                         color: upnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
                       }}
                     >
                       {fmtSignedUsd(upnl)}
                     </div>
-                    <div className="t3-mono" style={{ fontSize: 11, color: 'var(--color-foreground-muted)' }}>
+                    <div className="t3-mono" style={{ fontSize: 10.5, color: 'var(--color-foreground-muted)' }}>
                       {pct >= 0 ? '+' : ''}
                       {pct.toFixed(1)}%
                     </div>

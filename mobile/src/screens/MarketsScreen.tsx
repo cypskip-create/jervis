@@ -122,13 +122,13 @@ export function MarketsScreen({
                         <Sparkline values={q.sparkline} positive={chg >= 0} width={54} height={22} />
                       )}
                       <div style={{ textAlign: 'right' }}>
-                        <div className="t3-mono" style={{ fontSize: 14.5, fontWeight: 600 }}>
+                        <div className="t3-mono" style={{ fontSize: 13, fontWeight: 600 }}>
                           {fmtQuotePrice(price, q.digits)}
                         </div>
                         <div
                           className="t3-mono"
                           style={{
-                            fontSize: 12,
+                            fontSize: 11,
                             color: chg >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
                           }}
                         >

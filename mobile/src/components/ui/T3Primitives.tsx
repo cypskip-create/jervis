@@ -73,7 +73,7 @@ export function ListRow({
       <div className="t3-row-trailing">
         {detail && <span className="t3-row-detail t3-mono">{detail}</span>}
         {trailing}
-        {chevron && <ChevronRight size={17} strokeWidth={2.2} className="t3-chevron" />}
+        {chevron && <ChevronRight size={15} strokeWidth={2.2} className="t3-chevron" />}
       </div>
     </Tag>
   );
@@ -169,6 +169,7 @@ export function Sheet({
   title,
   onClose,
   rightAction,
+  stickyTop,
   footer,
   children,
 }: {
@@ -176,6 +177,7 @@ export function Sheet({
   title: string;
   onClose: () => void;
   rightAction?: React.ReactNode;
+  stickyTop?: React.ReactNode;
   footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
@@ -201,13 +203,14 @@ export function Sheet({
         <div className="t3-sheet-handle" />
         <div className="t3-sheet-header">
           <button type="button" className="t3-icon-circle" onClick={onClose} aria-label="Close">
-            <X size={18} strokeWidth={2.2} />
+            <X size={15} strokeWidth={2.2} />
           </button>
           <div className="t3-sheet-title">{title}</div>
-          <div style={{ minWidth: 36, display: 'flex', justifyContent: 'flex-end' }}>
+          <div style={{ minWidth: 30, display: 'flex', justifyContent: 'flex-end' }}>
             {rightAction}
           </div>
         </div>
+        {stickyTop && <div className="t3-sheet-sticky-top">{stickyTop}</div>}
         <div className="t3-sheet-body">{children}</div>
         {footer}
       </div>

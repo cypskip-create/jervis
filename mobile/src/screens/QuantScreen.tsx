@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { BarChart3, Cpu, FileText, Globe, ShieldAlert } from 'lucide-react';
 import { JervisApiClient } from '../lib/api';
+import { StructuredKind, StructuredOutput } from '../components/StructuredOutput';
 import { Button, ListRow, ListSection, Sheet } from '../components/ui/T3Primitives';
 
 export function QuantScreen({
@@ -15,18 +16,21 @@ export function QuantScreen({
   onToast: (msg: string) => void;
 }) {
   const [sheetTitle, setSheetTitle] = useState('');
-  const [sheetContent, setSheetContent] = useState<string>('');
+  const [sheetKind, setSheetKind] = useState<StructuredKind>('generic');
+  const [sheetData, setSheetData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
 
-  const openModule = async (title: string, loader: () => Promise<string>) => {
+  const openModule = async (title: string, kind: StructuredKind, loader: () => Promise<any>) => {
     setSheetTitle(title);
-    setSheetContent('');
+    setSheetKind(kind);
+    setSheetData(null);
     setLoading(true);
     try {
-      const txt = await loader();
-      setSheetContent(txt);
+      const payload = await loader();
+      setSheetData(payload);
     } catch (e: any) {
-      setSheetContent(`Error: ${e.message}`);
+      setSheetKind('markdown');
+      setSheetData(`**Error:** ${e.message}`);
     } finally {
       setLoading(false);
     }
@@ -49,7 +53,7 @@ export function QuantScreen({
         footer="Non-AI hard safety gate protecting all isolated lab bots. Live MT5 EAs remain insulated."
       >
         <ListRow
-          icon={<ShieldAlert size={17} color={killed ? 'var(--color-danger-foreground)' : 'var(--color-connected)'} />}
+          icon={<ShieldAlert size={15} color={killed ? 'var(--color-danger-foreground)' : 'var(--color-connected)'} />}
           title="Wall status"
           description={killed ? 'KILL sentinel file active — all lab bots halted' : 'Armed & healthy'}
           trailing={
@@ -57,8 +61,10 @@ export function QuantScreen({
               {killed ? 'KILLED' : 'OK'}
             </span>
           }
+          chevron
+          onClick={() => openModule('Risk Wall Rules & Ladder', 'wall', () => api.getWallStatus())}
         />
-        <div style={{ padding: '12px 16px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <div style={{ padding: '10px 12px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
           <Button
             tone="danger"
             size="compact"
@@ -89,60 +95,45 @@ export function QuantScreen({
       {/* Quant Modules */}
       <ListSection title="Desks & briefings">
         <ListRow
-          icon={<Cpu size={16} />}
+          icon={<Cpu size={15} />}
           title="Crypto Majors Pro scan"
           description="Hyperliquid vs Binance funding arb + 5m OI + TSMOM"
           chevron
-          onClick={() =>
-            openModule('Crypto Majors Pro', async () => {
-              const r = await api.scanCryptoMajors();
-              return JSON.stringify(r, null, 2);
-            })
-          }
+          onClick={() => openModule('Crypto Majors Pro', 'majors', () => api.scanCryptoMajors())}
         />
         <ListRow
-          icon={<BarChart3 size={16} />}
+          icon={<BarChart3 size={15} />}
           title="Institutional macro (COT / VIX / Funding)"
           description="CFTC Leveraged Funds, Cboe VIX curve & perp funding"
           chevron
-          onClick={() =>
-            openModule('Institutional Macro', async () => {
-              const r = await api.getInstitutionalSnapshot();
-              return JSON.stringify(r, null, 2);
-            })
-          }
+          onClick={() => openModule('Institutional Macro', 'macro', () => api.getInstitutionalSnapshot())}
         />
         <ListRow
-          icon={<FileText size={16} />}
+          icon={<FileText size={15} />}
           title="Morning Sheet"
           description="Regime, exam ledger, fleet health & daily brief"
           chevron
           onClick={() =>
-            openModule('Morning Sheet', async () => {
+            openModule('Morning Sheet', 'markdown', async () => {
               const r = await api.getMorningSheet();
-              return r.markdown || JSON.stringify(r, null, 2);
+              return r.markdown || r;
             })
           }
         />
         <ListRow
-          icon={<Globe size={16} />}
+          icon={<Globe size={15} />}
           title="Deployment blueprint"
           description="MT5, Hyperliquid, Polygon CLOB & Solana VPS rails"
           chevron
-          onClick={() =>
-            openModule('Deployment Rails', async () => {
-              const r = await api.getDeploymentBlueprint();
-              return JSON.stringify(r, null, 2);
-            })
-          }
+          onClick={() => openModule('Deployment Rails', 'deploy', () => api.getDeploymentBlueprint())}
         />
       </ListSection>
 
       <Sheet open={!!sheetTitle} onClose={() => setSheetTitle('')} title={sheetTitle}>
         {loading ? (
-          <div style={{ fontSize: 14, color: 'var(--color-foreground-muted)' }}>Loading live data…</div>
+          <div style={{ fontSize: 12.5, color: 'var(--color-foreground-muted)' }}>Loading live data…</div>
         ) : (
-          <pre className="t3-pre">{sheetContent}</pre>
+          <StructuredOutput kind={sheetKind} data={sheetData} />
         )}
       </Sheet>
     </>

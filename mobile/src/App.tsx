@@ -18,7 +18,7 @@ import { BotsScreen } from './screens/BotsScreen';
 import { HomeScreen } from './screens/HomeScreen';
 import { MarketsScreen } from './screens/MarketsScreen';
 import { QuantScreen } from './screens/QuantScreen';
-import { SettingsScreen } from './screens/SettingsScreen';
+import { SettingsScreen, TextSizePreset } from './screens/SettingsScreen';
 
 export interface MarketFeedBundle {
   markets: any;
@@ -36,6 +36,10 @@ export function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('jervis_theme_v2');
     return saved === 'light' ? 'light' : 'dark';
+  });
+  const [textSize, setTextSize] = useState<TextSizePreset>(() => {
+    const saved = localStorage.getItem('jervis_text_size_v1');
+    return saved === 'compact' || saved === 'large' ? saved : 'default';
   });
 
   const [authNeeded, setAuthNeeded] = useState(false);
@@ -71,13 +75,18 @@ export function App() {
 
   const api = useMemo(() => new JervisApiClient(() => sessionRef.current), []);
 
-  // Apply exact T3 dark/light theme & iOS status bar tint
+  // Apply exact T3 dark/light theme, text scale & iOS status bar tint
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('jervis_theme_v2', theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', theme === 'dark' ? '#0a0a0a' : '#fcfcfc');
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-text-size', textSize);
+    localStorage.setItem('jervis_text_size_v1', textSize);
+  }, [textSize]);
 
   const refreshAll = useCallback(
     async (opts?: { forceMt5Sync?: boolean }) => {
@@ -170,6 +179,11 @@ export function App() {
       if (!cancelled) {
         sessionRef.current = probed;
         setSession(probed);
+        if (probed.status === 'OFFLINE' && !probed.deviceToken) {
+          setAuthNeeded(true);
+          setAuthNotice('Enter your Jervis Connect host/tunnel address and 6-digit code to pair.');
+          return;
+        }
         await refreshAll();
       }
     })();
@@ -415,7 +429,7 @@ export function App() {
             aria-label="Sync now"
           >
             <RefreshCw
-              size={16}
+              size={14}
               strokeWidth={2.2}
               style={refreshing ? { animation: 'spin 0.9s linear infinite' } : undefined}
             />
@@ -458,6 +472,8 @@ export function App() {
             session={session}
             theme={theme}
             onThemeChange={setTheme}
+            textSize={textSize}
+            onTextSizeChange={setTextSize}
             onOpenEnvironments={() => setEnvOpen(true)}
           />
         )}

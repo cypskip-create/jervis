@@ -3,9 +3,10 @@ import ReactDOM from 'react-dom/client';
 import './styles/t3-ios.css';
 import App from './App';
 
-if ('serviceWorker' in navigator && window.location.pathname.startsWith('/mobile')) {
+if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/mobile/sw.js', { scope: '/mobile/' }).catch(() => {});
+    const base = import.meta.env.BASE_URL || '/';
+    navigator.serviceWorker.register(`${base}sw.js`, { scope: base }).catch(() => {});
   });
 }
 

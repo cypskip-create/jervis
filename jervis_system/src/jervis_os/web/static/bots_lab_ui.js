@@ -25,6 +25,90 @@
     return r.json();
   }
 
+  function humanKey(k) {
+    return String(k || '')
+      .replace(/_/g, ' ')
+      .replace(/\bpct\b/gi, '%')
+      .replace(/\busd\b/gi, 'USD')
+      .replace(/\bmt5\b/gi, 'MT5')
+      .replace(/\bhmm\b/gi, 'HMM')
+      .replace(/\bcvar\b/gi, 'CVaR')
+      .replace(/\b\w/g, (m) => m.toUpperCase());
+  }
+
+  function renderInlineMd(text) {
+    return esc(text)
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/`([^`]+)`/g, '<code style="background:rgba(255,255,255,0.06);padding:1px 4px;border-radius:4px">$1</code>');
+  }
+
+  function renderMarkdownHtml(md) {
+    const lines = String(md || '').split(/\r?\n/);
+    let out = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i].trim();
+      if (!line) { i++; continue; }
+      if (line.startsWith('|') && i + 1 < lines.length && lines[i + 1].trim().startsWith('|')) {
+        const headers = line.split('|').map((c) => c.trim()).filter(Boolean);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].trim().startsWith('|')) {
+          const cols = lines[i].trim().split('|').map((c) => c.trim()).filter(Boolean);
+          if (cols.length) rows.push(cols);
+          i++;
+        }
+        out.push(
+          `<table class="tbl-compact" style="margin:6px 0;width:100%"><thead><tr>${headers.map((h) => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${renderInlineMd(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+        );
+        continue;
+      }
+      if (/^---+$/.test(line)) out.push('<hr style="border:none;border-top:1px solid var(--border);margin:6px 0" />');
+      else if (line.startsWith('# ')) out.push(`<div style="font-size:14px;font-weight:700;margin:6px 0 3px">${renderInlineMd(line.slice(2))}</div>`);
+      else if (line.startsWith('## ')) out.push(`<div style="font-size:12.5px;font-weight:700;color:#60a5fa;margin:8px 0 3px">${renderInlineMd(line.slice(3))}</div>`);
+      else if (line.startsWith('### ')) out.push(`<div style="font-size:12px;font-weight:600;margin:6px 0 2px">${renderInlineMd(line.slice(4))}</div>`);
+      else if (/^[-*•]\s+/.test(line)) out.push(`<div style="padding-left:10px;margin:2px 0">• ${renderInlineMd(line.replace(/^[-*•]\s+/, ''))}</div>`);
+      else out.push(`<div style="margin:2px 0;opacity:.9">${renderInlineMd(line)}</div>`);
+      i++;
+    }
+    return `<div style="font-size:12px;line-height:1.45">${out.join('')}</div>`;
+  }
+
+  function renderWallHtml(w) {
+    const killed = !!w.kill_file_present;
+    const rules = w.rules || {};
+    const ruleRows = [
+      ['Max Spread Multiple', `${rules.max_spread_multiple ?? 5}× normal`],
+      ['Stale Feed Block', `${Math.round((rules.max_stale_bar_seconds ?? 900) / 60)} min`],
+      ['DD Pause vs Backtest', `${rules.max_drawdown_vs_backtest_mult ?? 1.5}×`],
+      ['Daily Loss Cap', `${rules.max_daily_loss_pct ?? 2}%`],
+      ['Daily Profit Lock', rules.daily_profit_goal_lock_pct ? `${rules.daily_profit_goal_lock_pct}%` : 'Disabled'],
+      ['HMM Stress Halt', `${Math.round((rules.max_hmm_stress_prob ?? 0.85) * 100)}%`],
+      ['Max Marginal CVaR', `${rules.max_marginal_cvar_pct ?? 3}%`],
+      ['Live MT5 EAs Insulated', w.apply_to_live_mt5_eas ? 'No (Guarded)' : 'Yes (Protected)'],
+    ].map(([k, v]) => `<tr><td>${esc(k)}</td><td><b>${esc(v)}</b></td></tr>`).join('');
+    const ladderRows = (w.ladder_definitions || [])
+      .map((s, idx) => `<tr><td><b>Rung ${esc(s.rung ?? idx + 1)}</b></td><td>${esc(humanKey(s.code || s.name || ''))}</td><td>${esc(s.description || '—')}</td></tr>`)
+      .join('');
+    return `<div class="mono">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+        <b>Deterministic Risk Wall (Non-AI Hard Gate)</b>
+        <span style="color:${killed ? '#ef4444' : '#22c55e'};font-weight:700">${killed ? 'KILLED (HALTED)' : 'ARMED · SAFE'}</span>
+      </div>
+      <table class="tbl-compact" style="margin-bottom:8px;width:100%"><thead><tr><th>Guardrail</th><th>Threshold</th></tr></thead><tbody>${ruleRows}</tbody></table>
+      ${ladderRows ? `<b>5-Rung Graduation Ladder</b><table class="tbl-compact" style="margin-top:4px;width:100%"><thead><tr><th>Rung</th><th>Stage</th><th>Rule</th></tr></thead><tbody>${ladderRows}</tbody></table>` : ''}
+    </div>`;
+  }
+
+  function renderKvTableHtml(obj, skipKeys) {
+    const skip = new Set(skipKeys || []);
+    const rows = Object.entries(obj || {})
+      .filter(([k, v]) => !skip.has(k) && v !== null && v !== undefined && typeof v !== 'object')
+      .map(([k, v]) => `<tr><td>${esc(humanKey(k))}</td><td><b>${esc(typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v))}</b></td></tr>`)
+      .join('');
+    return rows ? `<table class="tbl-compact" style="margin-top:6px;width:100%"><thead><tr><th>Metric</th><th>Value</th></tr></thead><tbody>${rows}</tbody></table>` : '';
+  }
+
   function showOut(html) {
     const out = document.getElementById('bots-lab-output');
     if (out) {
@@ -141,7 +225,18 @@
           }
           const ep = act === 'run' ? 'run-once' : act;
           const res = await api(`/api/bots-lab/bot/${encodeURIComponent(bid)}/${ep}`, { method: 'POST' });
-          showOut(`<pre class="mono" style="white-space:pre-wrap;margin:0;font-size:11px">${esc(JSON.stringify(res.cycle || res, null, 2).slice(0, 3500))}</pre>`);
+          const cyc = res.cycle || res;
+          const sigRows = cyc.signals && typeof cyc.signals === 'object'
+            ? Object.entries(cyc.signals)
+                .map(([sym, s]) => `<tr><td><b>${esc(sym)}</b></td><td>${esc(s.side || s.direction || '—')}</td><td>${esc(s.weight ?? s.score ?? '—')}</td></tr>`)
+                .join('')
+            : '';
+          showOut(
+            `<div class="mono"><b>${esc(bid)} — ${esc(act.toUpperCase())} Complete</b>` +
+              renderKvTableHtml(cyc, ['ok', 'signals', 'opened', 'closed']) +
+              (sigRows ? `<table class="tbl-compact" style="margin-top:6px;width:100%"><thead><tr><th>Symbol</th><th>Signal</th><th>Weight</th></tr></thead><tbody>${sigRows}</tbody></table>` : '') +
+              `</div>`
+          );
           refreshLab();
         } catch (err) {
           showOut(`<div class="mono" style="color:#f87171">${esc(err.message)}</div>`);
@@ -398,12 +493,12 @@
     }
     if (fn === 'WALL') {
       const w = await api('/api/quant-os/wall/status');
-      showTerminalOut(`<pre class="mono" style="white-space:pre-wrap;margin:0;font-size:11.5px">${esc(JSON.stringify(w, null, 2))}</pre>`);
+      showTerminalOut(renderWallHtml(w));
       return true;
     }
     if (fn === 'MORN' || fn === 'MORNING') {
       const m = await api('/api/quant-os/morning-sheet');
-      showTerminalOut(`<pre class="mono" style="white-space:pre-wrap;margin:0;font-size:11.5px">${esc(m.markdown)}</pre>`);
+      showTerminalOut(renderMarkdownHtml(m.markdown || ''));
       return true;
     }
     if (parts.length >= 2 && ['FIB', 'RENKO', 'ATM', 'TEACH', 'EXAM'].includes(parts[1])) {
@@ -444,7 +539,7 @@
     });
     document.getElementById('btn-lab-morning')?.addEventListener('click', async () => {
       const m = await api('/api/quant-os/morning-sheet');
-      showOut(`<pre class="mono" style="white-space:pre-wrap;margin:0;font-size:11.5px">${esc(m.markdown)}</pre>`);
+      showOut(renderMarkdownHtml(m.markdown || ''));
     });
     document.getElementById('btn-wall-kill')?.addEventListener('click', async () => {
       const res = await api('/api/quant-os/wall/kill', {
@@ -472,7 +567,12 @@
       try {
         const res = await api(`/api/bots-lab/polymarket/classify/${encodeURIComponent(w)}`);
         const color = res.copy_eligible ? '#22c55e' : '#ef4444';
-        showOut(`<div class="mono"><b>Wallet Forensics: ${esc(w)}</b> — Archetype: <b style="color:${color}">${esc(res.archetype)}</b> (Copy Eligible: ${res.copy_eligible})<pre style="margin:6px 0 0;font-size:11px">${esc(JSON.stringify(res, null, 2))}</pre></div>`);
+        showOut(
+          `<div class="mono"><b>Wallet Forensics: ${esc(w)}</b> — Archetype: <b style="color:${color}">${esc(res.archetype)}</b> · Copy Eligible: <b>${res.copy_eligible ? 'YES' : 'SKIP'}</b>` +
+            (res.reason ? `<div style="margin:4px 0;opacity:.85">${esc(res.reason)}</div>` : '') +
+            renderKvTableHtml(res.metrics || res, ['ok', 'wallet', 'archetype', 'copy_eligible', 'reason']) +
+            `</div>`
+        );
       } catch (err) {
         showOut(`<div class="mono" style="color:#f87171">${esc(err.message)}</div>`);
       }
@@ -497,8 +597,13 @@
       try {
         const res = await api(`/api/bots-lab/memecoin/audit/${encodeURIComponent(ch)}/${encodeURIComponent(addr)}`);
         const s = res.security || {};
+        const jup = res.jupiter_quote || {};
+        const flags = s.flags || s.risk_flags || [];
         showOut(
-          `<div class="mono"><b>12-Point Anti-Rug &amp; Jupiter Quote Audit (${esc(ch.toUpperCase())})</b> — Verdict: <b style="color:${s.safe ? '#22c55e' : '#ef4444'}">${s.safe ? 'SAFE' : 'DANGEROUS / BLOCKED'}</b><pre style="margin:6px 0 0;font-size:11px">${esc(JSON.stringify(res, null, 2))}</pre></div>`
+          `<div class="mono"><b>12-Point Anti-Rug &amp; Jupiter Quote Audit (${esc(ch.toUpperCase())})</b> — Verdict: <b style="color:${s.safe ? '#22c55e' : '#ef4444'}">${s.safe ? 'SAFE' : 'DANGEROUS / BLOCKED'}</b>` +
+            renderKvTableHtml({ ...s, jupiter_routable: jup.routable, jupiter_price_impact_pct: jup.price_impact_pct }, ['safe', 'flags', 'risk_flags']) +
+            (flags.length ? `<div style="margin-top:6px;color:#f87171">Flags: ${esc(flags.join(' · '))}</div>` : '') +
+            `</div>`
         );
       } catch (err) {
         showOut(`<div class="mono" style="color:#f87171">${esc(err.message)}</div>`);
@@ -521,7 +626,8 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      showOut(`<div class="mono" style="color:#22c55e">Saved Polymarket Pro Bot settings: ${esc(JSON.stringify(res.polymarket_config))}</div>`);
+      const pm = res.polymarket_config || body;
+      showOut(`<div class="mono" style="color:#22c55e">Saved Polymarket Pro Bot settings — Stake: <b>$${pm.max_stake_per_trade_usd}</b> · Top-N: <b>${pm.auto_discover_top_n}</b> · TP/SL: <b>+${pm.take_profit_pct}% / -${pm.stop_loss_pct}%</b> · Mode: <b>${esc(pm.execution_mode)}</b></div>`);
     });
     document.getElementById('btn-save-mm-cfg')?.addEventListener('click', async () => {
       const tps = String(document.getElementById('cfg-mm-tps').value || '80,250').split(',').map(Number);
@@ -540,7 +646,8 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
       });
-      showOut(`<div class="mono" style="color:#22c55e">Saved Memecoin Pro Bot settings: ${esc(JSON.stringify(res.memecoin_config))}</div>`);
+      const mm = res.memecoin_config || body;
+      showOut(`<div class="mono" style="color:#22c55e">Saved Memecoin Pro Bot settings — Min Liq: <b>$${Number(mm.min_liquidity_usd || 0).toLocaleString()}</b> · Stake: <b>$${mm.stake_per_trade_usd}</b> · TP1/TP2: <b>+${mm.tp1_pct}% / +${mm.tp2_pct}%</b> · Trail/SL/LiqPull: <b>${mm.trailing_stop_from_peak_pct}% / ${mm.hard_stop_loss_pct}% / ${mm.liquidity_pull_exit_pct}%</b></div>`);
     });
 
     const cmdForm = document.getElementById('terminal-cmd-form');

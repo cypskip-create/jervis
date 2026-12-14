@@ -1,10 +1,9 @@
 /* ============================================================================
- * T3 Code iOS Mobile Design System — Exact Token & Layout Fidelity
+ * T3 Code iOS Mobile Design System — Compact Native Typography & Layout
  * Derived directly from pingdotgg/t3code apps/mobile:
- *   - generated-uniwind-default-theme-variables.json
- *   - global.css (DM Sans + iOS typography scale)
- *   - designTokens.ts (group: 24px, toast: 26px, glass: 32px)
- *   - T3SidebarTabBarView.swift (iOS 26 floating glass tab bar + circular compose)
+ *   - DM Sans + SF Pro Text compact iOS density (13.5px base, crisp cards & rows)
+ *   - Supports Dark/Light themes & Compact/Default/Large text scale
+ *   - iOS 26 floating liquid-glass tab capsule + circular compose button
  * ============================================================================ */
 
 :root,
@@ -16,8 +15,8 @@
   --color-card: #111111;
   --color-grouped-card: #1a1b1b;
   --color-row-hover: #222324;
-  --color-composer-panel: rgba(10, 10, 10, 0.94);
-  --color-composer-surface: rgba(26, 27, 27, 0.94);
+  --color-composer-panel: rgba(10, 10, 10, 0.95);
+  --color-composer-surface: rgba(26, 27, 27, 0.95);
   --color-composer-border: rgba(42, 42, 46, 0.85);
 
   --color-foreground: #f5f5f5;
@@ -53,9 +52,9 @@
   --color-input-border: #242426;
   --color-placeholder: #727278;
 
-  --color-header: rgba(10, 10, 10, 0.84);
+  --color-header: rgba(10, 10, 10, 0.86);
   --color-header-border: rgba(255, 255, 255, 0.07);
-  --color-glass-surface: rgba(24, 24, 27, 0.8);
+  --color-glass-surface: rgba(24, 24, 27, 0.82);
   --color-glass-border: rgba(255, 255, 255, 0.11);
   --color-glass-active: rgba(255, 255, 255, 0.12);
   --color-backdrop: rgba(0, 0, 0, 0.56);
@@ -69,6 +68,17 @@
 
   --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace;
+
+  /* Exact T3 Code iOS compact typography scale */
+  --text-scale: 1;
+}
+
+[data-text-size='compact'] {
+  --text-scale: 0.92;
+}
+
+[data-text-size='large'] {
+  --text-scale: 1.09;
 }
 
 [data-theme='light'] {
@@ -79,7 +89,7 @@
   --color-card: #ffffff;
   --color-grouped-card: #f4f4f5;
   --color-row-hover: #ebebee;
-  --color-composer-panel: rgba(252, 252, 252, 0.92);
+  --color-composer-panel: rgba(252, 252, 252, 0.94);
   --color-composer-surface: rgba(244, 244, 245, 0.96);
   --color-composer-border: rgba(228, 228, 231, 0.9);
 
@@ -116,9 +126,9 @@
   --color-input-border: #d4d4d8;
   --color-placeholder: #8a8a93;
 
-  --color-header: rgba(252, 252, 252, 0.86);
+  --color-header: rgba(252, 252, 252, 0.88);
   --color-header-border: rgba(0, 0, 0, 0.07);
-  --color-glass-surface: rgba(255, 255, 255, 0.82);
+  --color-glass-surface: rgba(255, 255, 255, 0.84);
   --color-glass-border: rgba(0, 0, 0, 0.09);
   --color-glass-active: rgba(0, 0, 0, 0.07);
   --color-backdrop: rgba(0, 0, 0, 0.36);
@@ -148,8 +158,8 @@ body,
   background: var(--color-screen);
   color: var(--color-foreground);
   font-family: var(--font-sans);
-  font-size: 16px;
-  line-height: 1.4;
+  font-size: calc(13.5px * var(--text-scale));
+  line-height: 1.38;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overscroll-behavior-y: none;
@@ -177,7 +187,7 @@ button {
 
 /* ── App Shell ───────────────────────────────────────────────────────────── */
 .t3-app {
-  max-width: 520px;
+  max-width: 500px;
   margin: 0 auto;
   min-height: 100dvh;
   display: flex;
@@ -194,8 +204,8 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
+  gap: 8px;
+  padding: calc(7px + env(safe-area-inset-top, 0px)) 14px 7px;
   background: var(--color-header);
   backdrop-filter: blur(22px) saturate(160%);
   -webkit-backdrop-filter: blur(22px) saturate(160%);
@@ -205,9 +215,9 @@ button {
 .t3-brand-btn {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
-  padding: 5px 10px 5px 6px;
+  padding: 3px 8px 3px 4px;
   border-radius: 9999px;
   transition: background 140ms ease;
 }
@@ -217,9 +227,9 @@ button {
 }
 
 .t3-wordmark {
-  font-size: 20px;
+  font-size: calc(16.5px * var(--text-scale));
   font-weight: 700;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.025em;
   color: var(--color-foreground);
   line-height: 1;
 }
@@ -227,14 +237,14 @@ button {
 .t3-env-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 4px 10px 4px 7px;
+  gap: 5px;
+  padding: 3px 8px 3px 6px;
   border-radius: 9999px;
   background: var(--color-grouped-card);
-  font-size: 12.5px;
+  font-size: calc(11.5px * var(--text-scale));
   font-weight: 500;
   color: var(--color-foreground-secondary);
-  max-width: 170px;
+  max-width: 155px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -243,18 +253,19 @@ button {
 .t3-appbar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .t3-icon-circle {
-  width: 36px;
-  height: 36px;
+  width: 30px;
+  height: 30px;
   border-radius: 9999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: var(--color-grouped-card);
   color: var(--color-icon);
+  flex-shrink: 0;
   transition: opacity 120ms ease, transform 120ms ease;
 }
 
@@ -266,8 +277,8 @@ button {
 /* ── ConnectionStatusDot (Exact T3 Halo Dot) ─────────────────────────────── */
 .t3-dot-wrap {
   position: relative;
-  width: 16px;
-  height: 16px;
+  width: 13px;
+  height: 13px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -276,15 +287,15 @@ button {
 
 .t3-dot-halo {
   position: absolute;
-  width: 14px;
-  height: 14px;
+  width: 11px;
+  height: 11px;
   border-radius: 9999px;
   opacity: 0.28;
 }
 
 .t3-dot-core {
-  width: 8px;
-  height: 8px;
+  width: 6.5px;
+  height: 6.5px;
   border-radius: 9999px;
   position: relative;
   z-index: 1;
@@ -308,51 +319,52 @@ button {
 /* ── Main Content Scroll Area ────────────────────────────────────────────── */
 .t3-main {
   flex: 1;
-  padding: 16px 16px calc(108px + env(safe-area-inset-bottom, 0px));
+  padding: 12px 13px calc(92px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 14px;
 }
 
-/* ── Page Heading (iOS Large Title Feel) ─────────────────────────────────── */
+/* ── Page Heading (Compact T3 iOS Title) ─────────────────────────────────── */
 .t3-page-head {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 12px;
-  padding: 2px 4px 0;
+  gap: 10px;
+  padding: 2px 3px 0;
 }
 
 .t3-page-title {
   margin: 0;
-  font-size: 26px;
+  font-size: calc(20px * var(--text-scale));
   font-weight: 700;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.025em;
   line-height: 1.15;
 }
 
 .t3-page-sub {
-  font-size: 13px;
+  font-size: calc(11.5px * var(--text-scale));
   color: var(--color-foreground-muted);
   margin-top: 2px;
 }
 
-/* ── Grouped ListSection (MOBILE_SHAPE.group.ios = 24px) ─────────────────── */
+/* ── Grouped ListSection (Compact 18px radius) ───────────────────────────── */
 .t3-section {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .t3-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 10px;
+  padding: 0 8px;
 }
 
 .t3-section-title {
-  font-size: 13px;
+  font-size: calc(11.5px * var(--text-scale));
   font-weight: 500;
   color: var(--color-foreground-muted);
   letter-spacing: -0.005em;
@@ -360,25 +372,25 @@ button {
 
 .t3-section-card {
   background: var(--color-grouped-card);
-  border-radius: 24px;
+  border-radius: 18px;
   overflow: hidden;
 }
 
 .t3-section-footer {
-  padding: 0 12px;
-  font-size: 12.5px;
-  line-height: 1.45;
+  padding: 0 10px;
+  font-size: calc(11px * var(--text-scale));
+  line-height: 1.4;
   color: var(--color-foreground-muted);
 }
 
-/* ── ListRow (44px+ iOS grouped row + hairline divider) ──────────────────── */
+/* ── ListRow (Compact 42px iOS grouped row + hairline divider) ───────────── */
 .t3-row {
   width: 100%;
-  min-height: 52px;
-  padding: 12px 16px;
+  min-height: 42px;
+  padding: 8px 12px;
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   text-align: left;
   position: relative;
   transition: background 120ms ease;
@@ -392,16 +404,16 @@ button {
   content: '';
   position: absolute;
   top: 0;
-  left: 16px;
+  left: 12px;
   right: 0;
   height: 0.5px;
   background: var(--color-separator);
 }
 
 .t3-row-icon {
-  width: 32px;
-  height: 32px;
-  border-radius: 10px;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -415,23 +427,23 @@ button {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .t3-row-title {
-  font-size: 15px;
+  font-size: calc(13.5px * var(--text-scale));
   font-weight: 500;
   color: var(--color-foreground);
-  line-height: 1.3;
+  line-height: 1.28;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .t3-row-desc {
-  font-size: 13px;
+  font-size: calc(11.5px * var(--text-scale));
   color: var(--color-foreground-muted);
-  line-height: 1.35;
+  line-height: 1.3;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -440,12 +452,12 @@ button {
 .t3-row-trailing {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
 }
 
 .t3-row-detail {
-  font-size: 14px;
+  font-size: calc(12.5px * var(--text-scale));
   color: var(--color-foreground-muted);
   font-weight: 500;
 }
@@ -455,18 +467,19 @@ button {
   flex-shrink: 0;
 }
 
-/* ── Pill Buttons (Exact T3 Button.tsx) ──────────────────────────────────── */
+/* ── Pill Buttons (Compact T3 Button) ────────────────────────────────────── */
 .t3-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-height: 44px;
-  padding: 0 20px;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 14px;
   border-radius: 9999px;
-  font-size: 15px;
+  font-size: calc(13px * var(--text-scale));
   font-weight: 500;
   letter-spacing: -0.01em;
+  flex-shrink: 0;
   transition: opacity 120ms ease, transform 120ms ease;
 }
 
@@ -481,9 +494,9 @@ button {
 }
 
 .t3-btn-compact {
-  min-height: 36px;
-  padding: 0 14px;
-  font-size: 13.5px;
+  min-height: 30px;
+  padding: 0 11px;
+  font-size: calc(11.5px * var(--text-scale));
 }
 
 .t3-btn-full {
@@ -514,13 +527,13 @@ button {
 .t3-btn-text {
   background: transparent;
   color: var(--color-primary-text);
-  padding: 0 8px;
+  padding: 0 6px;
 }
 
-/* ── iOS Toggle Switch ───────────────────────────────────────────────────── */
+/* ── Compact iOS Toggle Switch ───────────────────────────────────────────── */
 .t3-switch {
-  width: 50px;
-  height: 30px;
+  width: 42px;
+  height: 25px;
   border-radius: 9999px;
   padding: 2px;
   background: var(--color-switch-off);
@@ -535,28 +548,29 @@ button {
 
 .t3-switch-thumb {
   display: block;
-  width: 26px;
-  height: 26px;
+  width: 21px;
+  height: 21px;
   border-radius: 9999px;
   background: #ffffff;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 1.5px 4px rgba(0, 0, 0, 0.28);
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .t3-switch-on .t3-switch-thumb {
-  transform: translateX(20px);
+  transform: translateX(17px);
 }
 
 /* ── Badges / Status Pills ───────────────────────────────────────────────── */
 .t3-pill {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 9px;
+  gap: 4px;
+  padding: 2px 7px;
   border-radius: 9999px;
-  font-size: 12px;
+  font-size: calc(10.5px * var(--text-scale));
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
+  white-space: nowrap;
 }
 
 .t3-pill-pos {
@@ -584,16 +598,17 @@ button {
   color: var(--color-foreground-muted);
 }
 
-/* ── Segmented Control (iOS Pill Segmented Control) ──────────────────────── */
+/* ── Segmented Control (Compact Pill, Never Shrinks!) ────────────────────── */
 .t3-segmented {
   display: flex;
   align-items: center;
-  gap: 3px;
-  padding: 3px;
+  gap: 2px;
+  padding: 2.5px;
   border-radius: 9999px;
   background: var(--color-grouped-card);
   overflow-x: auto;
   scrollbar-width: none;
+  flex-shrink: 0;
 }
 
 .t3-segmented::-webkit-scrollbar {
@@ -603,12 +618,13 @@ button {
 .t3-seg-item {
   flex: 1;
   min-width: max-content;
-  padding: 7px 12px;
+  padding: 5px 10px;
   border-radius: 9999px;
-  font-size: 13px;
+  font-size: calc(12px * var(--text-scale));
   font-weight: 500;
   color: var(--color-foreground-muted);
   text-align: center;
+  line-height: 1.2;
   transition: background 150ms ease, color 150ms ease;
 }
 
@@ -616,16 +632,16 @@ button {
   background: var(--color-card);
   color: var(--color-foreground);
   font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
 }
 
-/* ── Grouped Form Input Rows (Exact T3 ConnectionsNewRouteScreen) ────────── */
+/* ── Grouped Form Input Rows ─────────────────────────────────────────────── */
 .t3-input-row {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-height: 52px;
-  padding: 8px 16px;
+  gap: 10px;
+  min-height: 44px;
+  padding: 6px 13px;
   position: relative;
 }
 
@@ -633,16 +649,16 @@ button {
   content: '';
   position: absolute;
   top: 0;
-  left: 16px;
+  left: 13px;
   right: 0;
   height: 0.5px;
   background: var(--color-separator);
 }
 
 .t3-input-label {
-  width: 78px;
+  width: 70px;
   flex-shrink: 0;
-  font-size: 15px;
+  font-size: calc(13.5px * var(--text-scale));
   font-weight: 500;
   color: var(--color-foreground);
 }
@@ -653,9 +669,9 @@ button {
   background: transparent;
   border: none;
   outline: none;
-  font-size: 15.5px;
+  font-size: calc(14px * var(--text-scale));
   color: var(--color-foreground);
-  padding: 6px 0;
+  padding: 4px 0;
 }
 
 .t3-input-field::placeholder {
@@ -664,12 +680,12 @@ button {
 
 .t3-standalone-input {
   width: 100%;
-  min-height: 44px;
-  padding: 10px 14px;
-  border-radius: 14px;
+  min-height: 36px;
+  padding: 7px 11px;
+  border-radius: 12px;
   background: var(--color-input);
   border: 1px solid var(--color-input-border);
-  font-size: 15px;
+  font-size: calc(13px * var(--text-scale));
   color: var(--color-foreground);
   outline: none;
 }
@@ -678,24 +694,25 @@ button {
   border-color: var(--color-primary);
 }
 
-/* ── Metric Hero Card (Calm T3 Balance Card) ─────────────────────────────── */
+/* ── Metric Hero Card (Compact T3 Balance Card) ──────────────────────────── */
 .t3-hero-card {
   background: var(--color-grouped-card);
-  border-radius: 24px;
-  padding: 20px;
+  border-radius: 18px;
+  padding: 14px 15px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
+  flex-shrink: 0;
 }
 
 .t3-hero-label {
-  font-size: 13px;
+  font-size: calc(11.5px * var(--text-scale));
   font-weight: 500;
   color: var(--color-foreground-muted);
 }
 
 .t3-hero-value {
-  font-size: 32px;
+  font-size: calc(24px * var(--text-scale));
   font-weight: 700;
   letter-spacing: -0.03em;
   line-height: 1.1;
@@ -704,54 +721,54 @@ button {
 .t3-hero-stats {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  padding-top: 12px;
+  gap: 8px;
+  padding-top: 9px;
   border-top: 0.5px solid var(--color-separator);
 }
 
 .t3-stat-k {
-  font-size: 12px;
+  font-size: calc(10.5px * var(--text-scale));
   color: var(--color-foreground-muted);
 }
 
 .t3-stat-v {
-  font-size: 15px;
+  font-size: calc(13px * var(--text-scale));
   font-weight: 600;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
-/* ── iOS 26 Floating Liquid-Glass Tab Dock + Compose Button ──────────────── */
+/* ── iOS 26 Floating Liquid-Glass Tab Dock + Compose Button (Compact 48px) ─ */
 .t3-dock-shell {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(10px + env(safe-area-inset-bottom, 0px));
   z-index: 40;
   pointer-events: none;
   display: flex;
   justify-content: center;
-  padding: 0 16px;
+  padding: 0 14px;
 }
 
 .t3-dock-inner {
   width: 100%;
-  max-width: 488px;
+  max-width: 472px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   pointer-events: none;
 }
 
 .t3-dock-capsule {
   flex: 1;
-  height: 56px;
-  padding: 5px;
+  height: 48px;
+  padding: 4px;
   border-radius: 9999px;
   background: var(--color-glass-surface);
   border: 1px solid var(--color-glass-border);
   backdrop-filter: blur(28px) saturate(180%);
   -webkit-backdrop-filter: blur(28px) saturate(180%);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   align-items: center;
@@ -759,7 +776,7 @@ button {
 }
 
 .t3-dock-tab {
-  height: 44px;
+  height: 38px;
   border-radius: 9999px;
   display: flex;
   flex-direction: column;
@@ -780,20 +797,20 @@ button {
 }
 
 .t3-dock-tab-label {
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
   line-height: 1;
 }
 
 .t3-compose-fab {
-  width: 56px;
-  height: 56px;
+  width: 48px;
+  height: 48px;
   border-radius: 9999px;
   background: var(--color-glass-surface);
   border: 1px solid var(--color-glass-border);
   backdrop-filter: blur(28px) saturate(180%);
   -webkit-backdrop-filter: blur(28px) saturate(180%);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
   color: var(--color-foreground);
   display: inline-flex;
   align-items: center;
@@ -823,24 +840,24 @@ button {
 
 .t3-sheet {
   width: 100%;
-  max-width: 520px;
+  max-width: 500px;
   max-height: 92dvh;
   background: var(--color-sheet-solid);
-  border-top-left-radius: 28px;
-  border-top-right-radius: 28px;
+  border-top-left-radius: 22px;
+  border-top-right-radius: 22px;
   border-top: 0.5px solid var(--color-border-subtle);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: t3SlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: t3SlideUp 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .t3-sheet-handle {
-  width: 36px;
-  height: 4px;
+  width: 34px;
+  height: 3.5px;
   border-radius: 9999px;
   background: var(--color-chevron);
-  margin: 10px auto 4px;
+  margin: 8px auto 3px;
   flex-shrink: 0;
 }
 
@@ -849,13 +866,13 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 16px 12px;
+  padding: 5px 14px 9px;
   border-bottom: 0.5px solid var(--color-separator);
   flex-shrink: 0;
 }
 
 .t3-sheet-title {
-  font-size: 16.5px;
+  font-size: calc(15px * var(--text-scale));
   font-weight: 600;
   letter-spacing: -0.015em;
   text-align: center;
@@ -865,19 +882,35 @@ button {
   white-space: nowrap;
 }
 
-.t3-sheet-body {
-  flex: 1;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+/* Sticky top controls inside sheets (SegmentedControl + Quick Chips never clip!) */
+.t3-sheet-sticky-top {
+  flex-shrink: 0;
+  padding: 9px 14px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 8px;
+  border-bottom: 0.5px solid var(--color-separator);
+  background: var(--color-sheet-solid);
 }
 
-/* ── Composer Bottom Bar (Exact T3 ThreadComposer feel) ──────────────────── */
+.t3-sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 14px calc(20px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.t3-sheet-body > * {
+  flex-shrink: 0;
+}
+
+/* ── Composer Bottom Bar ─────────────────────────────────────────────────── */
 .t3-composer-bar {
-  padding: 10px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px));
   background: var(--color-composer-panel);
   border-top: 0.5px solid var(--color-separator);
   flex-shrink: 0;
@@ -886,9 +919,9 @@ button {
 .t3-composer-pill {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 6px 6px 14px;
-  border-radius: 24px;
+  gap: 6px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 22px;
   background: var(--color-composer-surface);
   border: 1px solid var(--color-composer-border);
 }
@@ -899,14 +932,14 @@ button {
   background: transparent;
   border: none;
   outline: none;
-  font-size: 15px;
+  font-size: calc(13.5px * var(--text-scale));
   color: var(--color-foreground);
-  padding: 6px 0;
+  padding: 5px 0;
 }
 
 .t3-composer-send {
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   border-radius: 9999px;
   background: var(--color-prominent-action);
   color: var(--color-prominent-action-foreground);
@@ -920,49 +953,190 @@ button {
   opacity: 0.35;
 }
 
-/* ── Toast (MOBILE_SHAPE.toast = 26px) ───────────────────────────────────── */
+/* ── Toast ───────────────────────────────────────────────────────────────── */
 .t3-toast {
   position: fixed;
-  top: calc(64px + env(safe-area-inset-top, 0px));
+  top: calc(54px + env(safe-area-inset-top, 0px));
   left: 50%;
   transform: translateX(-50%);
   z-index: 80;
-  max-width: calc(100vw - 32px);
-  padding: 10px 16px;
-  border-radius: 26px;
+  max-width: calc(100vw - 28px);
+  padding: 8px 14px;
+  border-radius: 22px;
   background: var(--color-prominent-action);
   color: var(--color-prominent-action-foreground);
-  font-size: 13.5px;
+  font-size: calc(12.5px * var(--text-scale));
   font-weight: 500;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
   animation: t3FadeIn 150ms ease;
 }
 
-/* ── Preformatted Code / Morning Sheet / Terminal Output ─────────────────── */
-.t3-pre {
-  margin: 0;
-  padding: 14px;
-  border-radius: 16px;
+/* ── Structured Rich Output & Markdown Views (Replaces Raw JSON) ─────────── */
+.t3-struct-card {
   background: var(--color-card);
   border: 0.5px solid var(--color-border-subtle);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  word-break: break-word;
+  border-radius: 16px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.t3-struct-head {
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 0.5px solid var(--color-separator);
+}
+
+.t3-struct-title {
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 600;
   color: var(--color-foreground);
 }
 
-/* ── Notice Banner ───────────────────────────────────────────────────────── */
-.t3-notice {
-  padding: 12px 14px;
-  border-radius: 18px;
-  font-size: 13.5px;
-  line-height: 1.4;
+.t3-struct-sub {
+  font-size: calc(11px * var(--text-scale));
+  color: var(--color-foreground-muted);
+  margin-top: 1px;
+}
+
+.t3-kv-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--color-separator);
+}
+
+.t3-kv-cell {
+  background: var(--color-card);
+  padding: 8px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.t3-kv-k {
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--color-foreground-muted);
+}
+
+.t3-kv-v {
+  font-size: calc(12.5px * var(--text-scale));
+  font-weight: 600;
+  color: var(--color-foreground);
+  word-break: break-word;
+}
+
+.t3-struct-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.t3-struct-item {
+  padding: 8px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  border-top: 0.5px solid var(--color-separator);
+}
+
+.t3-struct-item:first-child {
+  border-top: none;
+}
+
+.t3-md {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 13px;
+  background: var(--color-card);
+  border: 0.5px solid var(--color-border-subtle);
+  border-radius: 16px;
+  font-size: calc(12.5px * var(--text-scale));
+  line-height: 1.48;
+  color: var(--color-foreground);
+}
+
+.t3-md-h1 {
+  font-size: calc(14.5px * var(--text-scale));
+  font-weight: 700;
+  margin: 4px 0 1px;
+  color: var(--color-foreground);
+}
+
+.t3-md-h2 {
+  font-size: calc(13px * var(--text-scale));
+  font-weight: 600;
+  margin: 5px 0 1px;
+  color: var(--color-primary-text);
+}
+
+.t3-md-h3 {
+  font-size: calc(12px * var(--text-scale));
+  font-weight: 600;
+  margin: 4px 0 0;
+  color: var(--color-foreground-secondary);
+}
+
+.t3-md-p {
+  margin: 0;
+  color: var(--color-foreground-secondary);
+}
+
+.t3-md-li {
+  display: flex;
+  gap: 6px;
+  color: var(--color-foreground-secondary);
+  padding-left: 2px;
+}
+
+.t3-md-hr {
+  border: none;
+  border-top: 0.5px solid var(--color-separator);
+  margin: 4px 0;
+}
+
+.t3-md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border: 0.5px solid var(--color-separator);
+  border-radius: 10px;
+}
+
+.t3-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: calc(11px * var(--text-scale));
+}
+
+.t3-md-table th,
+.t3-md-table td {
+  padding: 5px 8px;
+  text-align: left;
+  border-bottom: 0.5px solid var(--color-separator);
+  white-space: nowrap;
+}
+
+.t3-md-table th {
+  font-weight: 600;
+  color: var(--color-foreground-muted);
+  background: var(--color-grouped-card);
+}
+
+/* ── Notice Banner ───────────────────────────────────────────────────────── */
+.t3-notice {
+  padding: 10px 12px;
+  border-radius: 14px;
+  font-size: calc(12.5px * var(--text-scale));
+  line-height: 1.38;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .t3-notice-warn {
@@ -985,24 +1159,24 @@ button {
 /* ── Welcome / Pairing Screen ────────────────────────────────────────────── */
 .t3-welcome {
   min-height: 100dvh;
-  max-width: 520px;
+  max-width: 500px;
   margin: 0 auto;
-  padding: calc(28px + env(safe-area-inset-top, 0px)) 20px calc(28px + env(safe-area-inset-bottom, 0px));
+  padding: calc(22px + env(safe-area-inset-top, 0px)) 16px calc(22px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 22px;
+  gap: 18px;
 }
 
 .t3-welcome-mark {
-  width: 56px;
-  height: 56px;
-  border-radius: 16px;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
   background: var(--color-grouped-card);
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 26px;
+  font-size: 22px;
   font-weight: 700;
   color: var(--color-foreground);
   position: relative;
@@ -1010,28 +1184,29 @@ button {
 
 .t3-welcome-dot {
   position: absolute;
-  right: 11px;
-  bottom: 11px;
-  width: 8px;
-  height: 8px;
+  right: 9px;
+  bottom: 9px;
+  width: 7px;
+  height: 7px;
   border-radius: 9999px;
   background: var(--color-primary);
 }
 
 .t3-code-digits {
   font-family: var(--font-mono);
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 600;
   letter-spacing: 0.14em;
 }
 
-/* ── Chip Scroll Row ─────────────────────────────────────────────────────── */
+/* ── Chip Scroll Row (Never Shrinks!) ────────────────────────────────────── */
 .t3-chips {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   overflow-x: auto;
   scrollbar-width: none;
-  padding-bottom: 2px;
+  padding-bottom: 1px;
+  flex-shrink: 0;
 }
 
 .t3-chips::-webkit-scrollbar {
@@ -1040,12 +1215,14 @@ button {
 
 .t3-chip {
   flex-shrink: 0;
-  padding: 7px 12px;
+  padding: 5px 10px;
   border-radius: 9999px;
   background: var(--color-grouped-card);
-  font-size: 13px;
+  border: 0.5px solid var(--color-border-subtle);
+  font-size: calc(11.5px * var(--text-scale));
   font-weight: 500;
   color: var(--color-foreground);
+  line-height: 1.2;
 }
 
 .t3-chip:active {
@@ -1063,11 +1240,20 @@ button {
 
 @keyframes t3SlideUp {
   from {
-    transform: translateY(28px);
+    transform: translateY(24px);
     opacity: 0.85;
   }
   to {
     transform: translateY(0);
     opacity: 1;
+  }
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
   }
 }

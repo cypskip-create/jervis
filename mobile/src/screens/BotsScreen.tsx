@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Bot, Coins, Play, Radar, Search, ShieldCheck, Square, Waves } from 'lucide-react';
 import { JervisApiClient } from '../lib/api';
+import { StructuredOutput } from '../components/StructuredOutput';
 import { Button, ConnectionStatusDot, ListRow, ListSection, Sheet, ToggleSwitch } from '../components/ui/T3Primitives';
 
 function fmtHeartbeatAge(ts?: string | null, nowMs = Date.now()): { label: string; alive: boolean } {
@@ -578,17 +579,21 @@ export function BotsScreen({
           </ListSection>
         )}
 
-        {toolLoading && <div style={{ fontSize: 14, color: 'var(--color-foreground-muted)' }}>Scanning live feeds…</div>}
+        {toolLoading && <div style={{ fontSize: 12.5, color: 'var(--color-foreground-muted)' }}>Scanning live feeds…</div>}
 
         {toolData?.classified && (
           <ListSection title="Wallet classification">
-            <pre className="t3-pre">{JSON.stringify(toolData.classified, null, 2)}</pre>
+            <div style={{ padding: 10 }}>
+              <StructuredOutput kind="poly_wallet" data={toolData.classified} />
+            </div>
           </ListSection>
         )}
 
         {toolData?.audit && (
           <ListSection title="Audit verdict">
-            <pre className="t3-pre">{JSON.stringify(toolData.audit, null, 2)}</pre>
+            <div style={{ padding: 10 }}>
+              <StructuredOutput kind="meme_audit" data={toolData.audit} />
+            </div>
           </ListSection>
         )}
 

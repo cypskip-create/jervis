@@ -235,7 +235,15 @@
         out.innerHTML = `<div class="mono"><b>Skeptic Research Exam [${escHtml(d.verdict)}] (${escHtml(sym)})</b> — IS Sharpe: <b>${d.in_sample?.sharpe}</b> | Locked 30% OOS: <b>${d.locked_oos?.sharpe}</b> | 2× Costs: <b>${d.skeptic_attacks?.costs_2x?.sharpe}</b> | +1-Bar Lag: <b>${d.skeptic_attacks?.lag_plus_1_bar?.sharpe}</b> | DSR: <b>${d.deflated_sharpe?.dsr}</b> (t=${d.deflated_sharpe?.t_stat})<div style="margin-top:4px">${escHtml(d.critic_review)}</div></div>`;
       } else if (tool === 'morning_sheet') {
         const d = await fetchJson('/api/quant-os/morning-sheet');
-        out.innerHTML = `<pre class="mono" style="white-space:pre-wrap;margin:0;font-size:11.5px">${escHtml(d.markdown)}</pre>`;
+        const lines = String(d.markdown || '').split(/\r?\n/).map((raw) => {
+          const ln = raw.trim();
+          if (!ln) return '';
+          if (ln.startsWith('# ')) return `<div style="font-size:14px;font-weight:700;margin:6px 0 3px">${escHtml(ln.slice(2))}</div>`;
+          if (ln.startsWith('## ')) return `<div style="font-size:12.5px;font-weight:700;color:#60a5fa;margin:8px 0 3px">${escHtml(ln.slice(3))}</div>`;
+          if (/^[-*•]\s+/.test(ln)) return `<div style="padding-left:10px;margin:2px 0">• ${escHtml(ln.replace(/^[-*•]\s+/, ''))}</div>`;
+          return `<div style="margin:2px 0;opacity:.9">${escHtml(ln)}</div>`;
+        }).join('');
+        out.innerHTML = `<div style="font-size:12px;line-height:1.45">${lines}</div>`;
       }
     } catch (err) {
       out.innerHTML = `<div class="mono" style="color:#f87171">Error: ${escHtml(err.message)}</div>`;
