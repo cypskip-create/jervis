@@ -245,8 +245,106 @@
     });
   }
 
+  async function refreshMobileConnectCard(generateCode = false) {
+    const panel = document.getElementById('mobile-connect-panel');
+    const meta = document.getElementById('connect-card-meta');
+    const pill = document.getElementById('connect-tunnel-pill');
+    const discInp = document.getElementById('cfg-connect-discovery-url');
+    if (!panel) return;
+    try {
+      const [st, tk] = await Promise.all([
+        api('/api/connect/status'),
+        api('/api/connect/pair/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }),
+      ]);
+      if (discInp && st.discovery_worker_url && !discInp.matches(':focus')) {
+        discInp.value = st.discovery_worker_url;
+      }
+      if (pill) {
+        if (st.tunnel_url) {
+          pill.textContent = 'TUNNEL: LIVE';
+          pill.style.color = '#22c55e';
+        } else if (st.cloudflared_installed) {
+          pill.textContent = 'TUNNEL: STARTING…';
+          pill.style.color = '#f59e0b';
+        } else {
+          pill.textContent = 'TUNNEL: LOCAL LAN';
+          pill.style.color = '#94a3b8';
+        }
+      }
+      if (meta) {
+        meta.textContent = `Host: ${st.host_name} · ${st.devices_active || 0} active phone(s) · ${st.devices_pending || 0} pending`;
+      }
+
+      const tunnelHtml = st.tunnel_url
+        ? `<code id="connect-live-tunnel-url" style="color:#22c55e">${esc(st.tunnel_url)}</code> <button type="button" class="btn-secondary" id="btn-copy-tunnel-url" style="padding:2px 8px;font-size:11px;margin-left:6px">Copy</button>`
+        : `<span class="muted">${st.cloudflared_installed ? 'Starting automatic Cloudflare tunnel… click Refresh in 3s' : 'Click Restart Tunnel to start remote access'}</span>`;
+      const discHtml = st.discovery_worker_url
+        ? `<span style="color:#22c55e"><b>ACTIVE</b></span> · <code>${esc(st.discovery_worker_url)}</code>${st.beacon_last_ok_at ? ` <span class="muted">(synced)</span>` : ''}`
+        : '<span class="muted">Will auto-register on first pair from your Cloudflare mobile app, or paste URL below</span>';
+
+      const routesHtml = (st.routes || [])
+        .map((r) => `<li><b>${esc(r.label)}</b>: <code>${esc(r.url)}/mobile/</code></li>`)
+        .join('');
+      const devsHtml = (st.devices || [])
+        .map((d) => {
+          const act =
+            d.status === 'PENDING_APPROVAL'
+              ? `<button type="button" class="btn-primary" data-card-approve="${esc(d.device_id)}" style="padding:2px 8px;font-size:11px">Approve</button>`
+              : d.status === 'ACTIVE'
+                ? `<button type="button" class="btn-secondary" data-card-revoke="${esc(d.device_id)}" style="padding:2px 8px;font-size:11px;color:#f87171;border-color:rgba(248,113,113,0.35)">Revoke</button>`
+                : '<span class="muted">Revoked</span>';
+          return `<tr><td><b>${esc(d.device_name)}</b></td><td>${esc(d.platform)}</td><td>${esc(d.status)}</td><td>${esc(d.last_ip || '—')}</td><td>${act}</td></tr>`;
+        })
+        .join('');
+
+      panel.innerHTML = `<div class="mono" style="display:flex;flex-direction:column;gap:10px">
+        <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+          <img src="${esc(tk.qr_svg_url)}&t=${Date.now()}" alt="Scan QR" style="width:124px;height:124px;background:#fff;border-radius:10px;padding:5px;flex-shrink:0" onerror="this.style.display='none'" />
+          <div style="flex:1;min-width:240px;display:flex;flex-direction:column;gap:5px">
+            <div style="font-size:11px;opacity:.7">6-DIGIT PAIRING CODE (VALID 10 MIN)</div>
+            <div style="font-size:26px;font-weight:700;letter-spacing:3px;color:#4b7cf3;line-height:1.1">${esc(tk.display_code || tk.code)}</div>
+            <div style="font-size:11.5px"><b>Remote Tunnel:</b> ${tunnelHtml}</div>
+            <div style="font-size:11.5px"><b>Auto-Reconnect:</b> ${discHtml}</div>
+            <div style="font-size:11px;opacity:.75">Scan QR with iPhone Camera, or enter the Remote Tunnel address + 6-digit code in your mobile app.</div>
+          </div>
+        </div>
+        ${routesHtml ? `<ul style="margin:0 0 2px 18px;font-size:11.5px;opacity:.88">${routesHtml}</ul>` : ''}
+        <table class="tbl-compact" style="width:100%">
+          <thead><tr><th>Paired Phone / Device</th><th>Platform</th><th>Status</th><th>Last IP</th><th>Action</th></tr></thead>
+          <tbody>${devsHtml || '<tr><td colspan="5">No paired phones yet — scan the QR code or enter the 6-digit code on your phone.</td></tr>'}</tbody>
+        </table>
+      </div>`;
+
+      document.getElementById('btn-copy-tunnel-url')?.addEventListener('click', () => {
+        if (st.tunnel_url && navigator.clipboard) {
+          navigator.clipboard.writeText(st.tunnel_url).catch(() => {});
+          const btn = document.getElementById('btn-copy-tunnel-url');
+          if (btn) btn.textContent = 'Copied!';
+        }
+      });
+      panel.querySelectorAll('[data-card-approve]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await api(`/api/connect/devices/${encodeURIComponent(btn.dataset.cardApprove)}/approve`, { method: 'POST' });
+          refreshMobileConnectCard();
+        });
+      });
+      panel.querySelectorAll('[data-card-revoke]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          await api(`/api/connect/devices/${encodeURIComponent(btn.dataset.cardRevoke)}/revoke`, { method: 'POST' });
+          refreshMobileConnectCard();
+        });
+      });
+      if (generateCode) {
+        panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    } catch (err) {
+      panel.innerHTML = `<div class="mono" style="color:#f87171">${esc(err.message)}</div>`;
+    }
+  }
+
   async function refreshLab() {
     refreshWall();
+    refreshMobileConnectCard();
     try {
       const data = await api('/api/bots-lab/status');
       renderBots(data);
@@ -421,63 +519,10 @@
       return true;
     }
     if (fn === 'CONNECT' || fn === 'PAIR' || fn === 'MOBILE') {
-      showTerminalOut('<div class="mono muted">Generating Jervis Connect mobile pairing ticket…</div>');
-      try {
-        const [st, tk] = await Promise.all([
-          api('/api/connect/status'),
-          api('/api/connect/pair/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }),
-        ]);
-        const routes = (st.routes || []).map((r) => `<li><b>${esc(r.label)}</b>: <code>${esc(r.url)}/mobile/</code></li>`).join('');
-        const devs = (st.devices || []).map((d) => {
-          const act = d.status === 'PENDING_APPROVAL'
-            ? `<button class="btn-chip" data-connect-approve="${esc(d.device_id)}" style="background:#346bf1;color:#fff;padding:2px 8px;border-radius:999px;border:none;cursor:pointer">Approve</button>`
-            : d.status === 'ACTIVE'
-              ? `<button class="btn-chip" data-connect-revoke="${esc(d.device_id)}" style="background:#301214;color:#ff6467;padding:2px 8px;border-radius:999px;border:1px solid rgba(251,65,74,0.32);cursor:pointer">Revoke</button>`
-              : '—';
-          return `<tr><td>${esc(d.device_name)}</td><td>${esc(d.platform)}</td><td><b>${esc(d.status)}</b></td><td>${esc(d.last_ip || '—')}</td><td>${act}</td></tr>`;
-        }).join('');
-        const tunnelStatus = st.tunnel_url
-          ? `<span style="color:#22c55e"><b>LIVE</b></span> · <code>${esc(st.tunnel_url)}</code>`
-          : st.cloudflared_installed
-            ? '<span style="color:#f59e0b">Starting automatic tunnel…</span>'
-            : '<span style="color:#94a3b8">Installing cloudflared…</span>';
-        const discStatus = st.discovery_worker_url
-          ? `<span style="color:#22c55e"><b>AUTO-RECONNECT ACTIVE</b></span> · <code>${esc(st.discovery_worker_url)}</code>`
-          : '<span style="color:#94a3b8">Auto-registers on first pair from your Cloudflare mobile app</span>';
-        showTerminalOut(
-          `<div class="mono"><b>Jervis Connect — Automatic Mobile Remote Gateway</b> · Host: <b>${esc(st.host_name)}</b>
-            <div style="font-size:11.5px;margin:6px 0;padding:8px 10px;border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:4px">
-              <div>Remote Tunnel: ${tunnelStatus}</div>
-              <div>Phone Auto-Reconnect: ${discStatus}</div>
-            </div>
-            <div style="display:flex;gap:14px;align-items:center;margin:8px 0;padding:10px;border:1px solid var(--border);border-radius:10px">
-              <img src="${esc(tk.qr_svg_url)}" alt="Scan QR" style="width:120px;height:120px;background:#fff;border-radius:8px;padding:4px" onerror="this.style.display='none'" />
-              <div>
-                <div style="font-size:11px;opacity:.7">6-DIGIT PAIR CODE (10 MIN)</div>
-                <div style="font-size:24px;font-weight:700;letter-spacing:3px;color:#4b7cf3;margin:2px 0 6px">${esc(tk.display_code || tk.code)}</div>
-                <div style="font-size:12px">1-Tap Link: <a href="${esc(tk.mobile_web_url)}" target="_blank">${esc(tk.mobile_web_url)}</a></div>
-                <div style="font-size:11px;opacity:.7;margin-top:4px">Scan QR with iPhone Camera, or paste the Remote Tunnel address + 6 digits in your Cloudflare mobile app.</div>
-              </div>
-            </div>
-            <ul style="margin:4px 0 8px 18px">${routes}</ul>
-            <table class="tbl-compact" style="width:100%"><thead><tr><th>Device</th><th>Platform</th><th>Status</th><th>Last IP</th><th>Action</th></tr></thead><tbody>${devs || '<tr><td colspan="5">No paired phones yet — scan QR or tap Request Access on your phone.</td></tr>'}</tbody></table>
-          </div>`
-        );
-        document.querySelectorAll('[data-connect-approve]').forEach((btn) => {
-          btn.addEventListener('click', async () => {
-            await api(`/api/connect/devices/${encodeURIComponent(btn.dataset.connectApprove)}/approve`, { method: 'POST' });
-            handleCustomTerminalCommand('CONNECT');
-          });
-        });
-        document.querySelectorAll('[data-connect-revoke]').forEach((btn) => {
-          btn.addEventListener('click', async () => {
-            await api(`/api/connect/devices/${encodeURIComponent(btn.dataset.connectRevoke)}/revoke`, { method: 'POST' });
-            handleCustomTerminalCommand('CONNECT');
-          });
-        });
-      } catch (err) {
-        showTerminalOut(`<div class="mono" style="color:#f87171">${esc(err.message)}</div>`);
-      }
+      if (window.switchView) window.switchView('fleet');
+      await refreshMobileConnectCard(true);
+      const card = document.getElementById('mobile-connect-card');
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return true;
     }
     if (fn === 'VELA') {
@@ -534,6 +579,31 @@
 
   function init() {
     document.getElementById('btn-refresh-bots-lab')?.addEventListener('click', refreshLab);
+    document.getElementById('btn-nav-mobile-connect')?.addEventListener('click', () => {
+      if (window.switchView) window.switchView('fleet');
+      refreshMobileConnectCard(false);
+      setTimeout(() => {
+        document.getElementById('mobile-connect-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    });
+    document.getElementById('btn-connect-new-code')?.addEventListener('click', () => refreshMobileConnectCard(true));
+    document.getElementById('btn-connect-refresh')?.addEventListener('click', () => refreshMobileConnectCard(false));
+    document.getElementById('btn-connect-start-tunnel')?.addEventListener('click', async () => {
+      const pill = document.getElementById('connect-tunnel-pill');
+      if (pill) pill.textContent = 'TUNNEL: STARTING…';
+      await api('/api/connect/tunnel/start', { method: 'POST' });
+      refreshMobileConnectCard(false);
+    });
+    document.getElementById('btn-save-connect-discovery')?.addEventListener('click', async () => {
+      const inp = document.getElementById('cfg-connect-discovery-url');
+      const val = (inp && inp.value || '').trim();
+      await api('/api/connect/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ discovery_worker_url: val }),
+      });
+      refreshMobileConnectCard(false);
+    });
     document.getElementById('btn-scan-crypto-majors')?.addEventListener('click', () => scanCryptoMajors(false));
     document.getElementById('btn-scan-poly-whales')?.addEventListener('click', () => scanPolymarketWhales(false));
     document.getElementById('btn-scan-memecoins')?.addEventListener('click', () => scanMemecoins(false));

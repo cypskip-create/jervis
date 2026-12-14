@@ -79,6 +79,10 @@
           <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="5.5" cy="5" r="2"/><path d="M7.5 5H14M2 5h1.5"/><circle cx="10.5" cy="11" r="2"/><path d="M2 11h6.5M12.5 11H14"/></svg>
           <span>Bot Controls</span>
         </button>
+        <button type="button" class="nav-btn" id="btn-nav-mobile-connect" title="Pair & manage mobile phone access">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="4.5" y="1.8" width="7" height="12.4" rx="1.6"/><path d="M7 11.8h2"/></svg>
+          <span>Mobile Connect</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -2293,6 +2297,29 @@
 
             <div id="bots-lab-grid" class="grid-3" style="gap:10px;padding:10px;border-top:1px solid var(--border)"></div>
             <div id="bots-lab-output" class="dream-box hidden" style="margin:0 10px 10px;max-height:280px;overflow:auto"></div>
+          </section>
+
+          <section class="card" id="mobile-connect-card">
+            <div class="card-head">
+              <div class="title-row">
+                <h2 class="card-title">Mobile Connect (Phone Remote Access)</h2>
+                <span class="card-sub mono" id="connect-card-meta">Loading remote gateway status…</span>
+              </div>
+              <div class="head-actions">
+                <span class="subtle-pill mono" id="connect-tunnel-pill">TUNNEL: CHECKING…</span>
+                <button type="button" id="btn-connect-new-code" class="btn-primary">New 6-Digit Code</button>
+                <button type="button" id="btn-connect-start-tunnel" class="btn-secondary">Restart Tunnel</button>
+                <button type="button" id="btn-connect-refresh" class="btn-secondary">Refresh</button>
+              </div>
+            </div>
+            <div id="mobile-connect-panel" style="padding:12px;border-top:1px solid var(--border)">
+              <div class="mono muted" style="font-size:12px">Loading QR code, live tunnel address, and paired phones…</div>
+            </div>
+            <div class="filter-bar" style="padding:8px 12px;border-top:1px solid var(--border);margin:0;gap:8px;flex-wrap:wrap">
+              <span class="mono muted" style="font-size:11.5px">Cloudflare Mobile App URL (Auto-Reconnect):</span>
+              <input type="text" id="cfg-connect-discovery-url" class="ctrl-input mono" style="flex:1;min-width:220px" placeholder="https://jervis-mobile.your-subdomain.workers.dev (auto-saved on first pair)" />
+              <button type="button" id="btn-save-connect-discovery" class="btn-secondary">Save URL</button>
+            </div>
           </section>
 
           <section class="grid-2">
