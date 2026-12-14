@@ -182,6 +182,30 @@ class BotLabStore:
                 (bot_id, dedup_key, utc_now_iso()),
             )
 
+    def try_claim_seen(self, bot_id: str, dedup_key: str) -> bool:
+        """Atomically claim a dedup key; returns True ONLY for the single winner across threads/processes."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO lab_seen_keys (bot_id, dedup_key, created_at) VALUES (?, ?, ?)",
+                (bot_id, dedup_key, utc_now_iso()),
+            )
+            return cur.rowcount == 1
+
+    def reset_bot_ledger(self, bot_id: str, *, keep_blacklists: bool = True) -> dict[str, int]:
+        """Cleanly reset one isolated paper bot's positions, trades, events & entry dedup keys."""
+        with self._connect() as conn:
+            p_cnt = conn.execute("DELETE FROM lab_positions WHERE bot_id = ?", (bot_id,)).rowcount
+            t_cnt = conn.execute("DELETE FROM lab_trades WHERE bot_id = ?", (bot_id,)).rowcount
+            e_cnt = conn.execute("DELETE FROM lab_events WHERE bot_id = ?", (bot_id,)).rowcount
+            if keep_blacklists:
+                k_cnt = conn.execute(
+                    "DELETE FROM lab_seen_keys WHERE bot_id = ? AND dedup_key NOT LIKE 'rug_%'",
+                    (bot_id,),
+                ).rowcount
+            else:
+                k_cnt = conn.execute("DELETE FROM lab_seen_keys WHERE bot_id = ?", (bot_id,)).rowcount
+        return {"positions_cleared": p_cnt, "trades_cleared": t_cnt, "events_cleared": e_cnt, "keys_cleared": k_cnt}
+
     def upsert_position(self, pos: BotPaperPosition) -> None:
         with self._connect() as conn:
             conn.execute(

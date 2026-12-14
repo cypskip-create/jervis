@@ -162,22 +162,22 @@ def test_memecoin_bonding_curve_narrative_and_asymmetric_ladder(tmp_path: Path) 
     entry_px = pos.entry_price
     orig_qty = pos.quantity
 
-    # 4. Asymmetric Exit Ladder: +90% rally -> TP1 (+80%) sells 50% (house money!)
-    pos.current_price = entry_px * 1.90
+    # 4. Asymmetric Exit Ladder v5: +70% rally -> TP1 (+60%) sells 45% (leaving 55%)
+    pos.current_price = entry_px * 1.70
     store.upsert_position(pos)
     exits1 = bot._manage_open_positions()
-    assert len(exits1) == 1 and "TP1_HOUSE_MONEY" in exits1[0]["exit_reason"]
+    assert len(exits1) == 1 and "TP1_DE_RISK" in exits1[0]["exit_reason"]
     pos_after_tp1 = store.list_positions(bot.bot_id)[0]
     assert pos_after_tp1.tp1_hit is True
-    assert abs(pos_after_tp1.remaining_qty - orig_qty * 0.50) < orig_qty * 0.02
+    assert abs(pos_after_tp1.remaining_qty - orig_qty * 0.55) < orig_qty * 0.02
 
-    # 5. +280% rally -> TP2 (+250%) sells 50% of remaining (leaving 25% moonbag)
-    pos_after_tp1.current_price = entry_px * 3.80
+    # 5. +200% rally -> TP2 (+180%) sells 50% of remaining (leaving ~27.5% moonbag)
+    pos_after_tp1.current_price = entry_px * 3.00
     store.upsert_position(pos_after_tp1)
     exits2 = bot._manage_open_positions()
-    assert len(exits2) == 1 and "TP2_LOCK_3.5X" in exits2[0]["exit_reason"]
+    assert len(exits2) == 1 and "TP2_LOCK_2.8X" in exits2[0]["exit_reason"]
 
-    # 6. -25% pullback from peak -> triggers -22% Moonbag Trailing Stop
+    # 6. -25% pullback from peak -> triggers -20% Moonbag Trailing Stop
     pos_moon = store.list_positions(bot.bot_id)[0]
     pos_moon.peak_price = entry_px * 6.00
     pos_moon.current_price = entry_px * 4.50  # -25% from peak
@@ -186,7 +186,7 @@ def test_memecoin_bonding_curve_narrative_and_asymmetric_ladder(tmp_path: Path) 
     assert len(exits3) == 1 and "MOONBAG_TRAIL_STOP" in exits3[0]["exit_reason"]
     assert len(store.list_positions(bot.bot_id)) == 0
 
-    # 7. Emergency Liquidity-Pull Exit catches >= 25% pool drain
+    # 7. Emergency Liquidity-Pull Exit catches >= 20% pool drain & permanently blacklists symbol
     pos_liq = pos
     pos_liq.position_id = "meme_liq_test"
     pos_liq.remaining_qty = orig_qty
@@ -197,6 +197,158 @@ def test_memecoin_bonding_curve_narrative_and_asymmetric_ladder(tmp_path: Path) 
     exits_liq = bot._manage_open_positions()
     assert len(exits_liq) == 1 and "EMERGENCY_LIQ_PULL" in exits_liq[0]["exit_reason"]
     assert len(store.list_positions(bot.bot_id)) == 0
+    assert bot.is_rug_blacklisted("solana", "JERVCAT") is not None
+
+
+def test_memecoin_v5_anti_rug_guardrails_exits_and_reset(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from jervis_os.bots.base import BotPaperPosition
+
+    store = BotLabStore(tmp_path / "lab_v5.db")
+    wall = DeterministicWall(tmp_path / "wall_v5")
+    bot = MemecoinAutoBot(store=store, wall=wall, allow_network=False)
+
+    # 1. Non-memecoin wrapped majors & seeded Base hourly rug tickers are hard-excluded
+    assert bot.is_rug_blacklisted("base", "SOL") == "NON_MEMECOIN_EXCLUDED (SOL)"
+    assert bot.is_rug_blacklisted("base", "WETH") == "NON_MEMECOIN_EXCLUDED (WETH)"
+    assert bot.is_rug_blacklisted("base", "AU79") == "BLACKLISTED_RUG_SYMBOL (BASE:AU79)"
+    assert bot.is_rug_blacklisted("base", "USRB") == "BLACKLISTED_RUG_SYMBOL (BASE:USRB)"
+
+    # 2. EVM 14-Point GoPlus parser kills AU79-style Base unlocked-LP hourly rugs cold
+    au79_parsed = bot._parse_goplus_evm_info(
+        "8453",
+        {
+            "is_open_source": "1",
+            "is_honeypot": "0",
+            "is_mintable": "1",
+            "transfer_pausable": "1",
+            "is_in_dex": "0",
+            "buy_tax": "0",
+            "sell_tax": "0",
+            "creator_percent": "0",
+            "holder_count": "107",
+            "holders": [
+                {"address": "0x1111", "percent": "0.60", "is_locked": 0},
+                {"address": "0x2222", "percent": "0.399", "is_locked": 0},
+            ],
+            "lp_holders": [],
+        },
+    )
+    assert au79_parsed["safe"] is False
+    flags_joined = " | ".join(au79_parsed["risk_flags"])
+    for expected in (
+        "MINTABLE_CONTRACT",
+        "TRANSFER_PAUSABLE_TRAP",
+        "NOT_VERIFIED_IN_DEX",
+        "LOW_HOLDER_COUNT",
+        "TOP10_UNLOCKED_CONCENTRATED",
+        "UNLOCKED_LP_RUG_RISK",
+    ):
+        assert expected in flags_joined
+
+    # Clean locked-LP Base memecoin passes EVM 14-point audit
+    clean_evm = bot._parse_goplus_evm_info(
+        "8453",
+        {
+            "is_open_source": "1",
+            "is_honeypot": "0",
+            "is_mintable": "0",
+            "transfer_pausable": "0",
+            "is_in_dex": "1",
+            "buy_tax": "0",
+            "sell_tax": "0",
+            "creator_percent": "0.01",
+            "holder_count": "650",
+            "holders": [{"address": "0x3333", "percent": "0.05", "is_locked": 0}],
+            "lp_holders": [{"address": "0x000000000000000000000000000000000000dead", "percent": "0.95", "is_locked": 0}],
+        },
+    )
+    assert clean_evm["safe"] is True and clean_evm["lp_locked_pct"] == 95.0
+
+    # 3. Zero-social LOW_EFFORT_SPAM is rejected even with fake wash-trading volume
+    spam_scored = bot.score_candidate(
+        {
+            "chain": "solana",
+            "address": "SimZeroSocial1111111111111111111111111111pump",
+            "symbol": "XZQ9",
+            "name": "XZQ9",
+            "dex": "pumpswap",
+            "price_usd": 0.01,
+            "liquidity_usd": 90_000.0,
+            "fdv_usd": 400_000.0,
+            "volume_1h_usd": 80_000.0,
+            "buys_1h": 200,
+            "sells_1h": 80,
+            "buys_5m": 12,
+            "price_change_5m_pct": 2.0,
+            "price_change_1h_pct": 18.0,
+            "has_x_social": False,
+            "has_website_or_tg": False,
+            "boost_amount": 0,
+            "sources": ["dexscreener_enriched"],
+        }
+    )
+    assert spam_scored["passed_all_gates"] is False
+    assert "NO_SOCIAL_OR_NARRATIVE_PROOF" in spam_scored["reject_reasons"]
+
+    # 4. Atomic try_claim_seen prevents duplicate entries
+    assert store.try_claim_seen(bot.bot_id, "entry:solana:abc123") is True
+    assert store.try_claim_seen(bot.bot_id, "entry:solana:abc123") is False
+
+    # 5. Early Profit-Lock Trailing Stop (peaks +30%, pulls back -16% -> locks ~+9% green instead of turning red!)
+    p_lock = BotPaperPosition(
+        position_id="meme_profit_lock_1",
+        bot_id=bot.bot_id,
+        symbol="PENGUIN (SOLANA)",
+        side="LONG",
+        entry_price=1.0,
+        current_price=1.09,
+        peak_price=1.30,  # peaked +30% (>= 22% arm), now -16.1% from peak (>= 14% trail)
+        quantity=35.0,
+        remaining_qty=35.0,
+        notional_usd=35.0,
+        stop_loss=0.82,
+        take_profit_1=1.60,
+        take_profit_2=2.80,
+        entry_liquidity_usd=200_000.0,
+        metadata={"chain": "solana", "address": "SimPenguin111"},
+    )
+    store.upsert_position(p_lock)
+    ex_lock = bot._manage_open_positions()
+    assert len(ex_lock) == 1 and "PROFIT_LOCK_TRAIL" in ex_lock[0]["exit_reason"]
+    assert ex_lock[0]["realized_pnl_usd"] > 0.0
+
+    # 6. Stale-Momentum Time Stop (open 7h at -3% -> rotates out of bleeding dead coin)
+    old_ts = (datetime.now(UTC) - timedelta(hours=7)).isoformat()
+    p_stale = BotPaperPosition(
+        position_id="meme_stale_1",
+        bot_id=bot.bot_id,
+        symbol="DEADCOIN (SOLANA)",
+        side="LONG",
+        entry_price=1.0,
+        current_price=0.97,
+        peak_price=1.05,
+        quantity=35.0,
+        remaining_qty=35.0,
+        notional_usd=35.0,
+        stop_loss=0.82,
+        take_profit_1=1.60,
+        take_profit_2=2.80,
+        entry_liquidity_usd=100_000.0,
+        opened_at=old_ts,
+        metadata={"chain": "solana", "address": "SimDead111"},
+    )
+    store.upsert_position(p_stale)
+    ex_stale = bot._manage_open_positions()
+    assert len(ex_stale) == 1 and "STALE_TIME_STOP" in ex_stale[0]["exit_reason"]
+
+    # 7. Ledger reset clears trades/positions/entries while preserving rug blacklists
+    cleared = store.reset_bot_ledger(bot.bot_id, keep_blacklists=True)
+    assert cleared["trades_cleared"] >= 2
+    assert store.list_trades(bot.bot_id) == []
+    assert store.has_seen(bot.bot_id, "rug_symbol:base:AU79") is True
+    assert store.has_seen(bot.bot_id, "entry:solana:abc123") is False
 
 
 def test_graduation_scorecard_manager_all_7_bots_and_blueprint(tmp_path: Path) -> None:
@@ -266,7 +418,7 @@ def test_fastapi_bots_lab_endpoints_and_terminal_commands(tmp_path: Path) -> Non
         ps = client.get("/api/bots-lab/memecoin/pump-stream").json()
         assert ps["ok"] is True and ps["count"] >= 2 and ps["clean_count"] >= 1
         au = client.get("/api/bots-lab/memecoin/audit/solana/SimSafeMeme1111111111111111111111111111pump").json()
-        assert au["ok"] is True and au["security"]["safe"] is True and au["jupiter_quote"]["passed"] is True
+        assert au["ok"] is True and au["security"]["safe"] is True and au["rugcheck"]["safe"] is True and au["jupiter_quote"]["passed"] is True
 
         # Deployment Blueprint
         bp = client.get("/api/bots-lab/deployment-blueprint").json()
@@ -276,6 +428,10 @@ def test_fastapi_bots_lab_endpoints_and_terminal_commands(tmp_path: Path) -> Non
         for bid in ("polymarket_autobot", "memecoin_autobot", "crypto_majors_autobot", "crypto_tsmom_28d_bot"):
             r = client.post(f"/api/bots-lab/bot/{bid}/run-once").json()
             assert r["ok"] is True and r["cycle"]["label"] == "PAPER"
+
+        # Clean isolated paper reset for memecoin_autobot
+        rst = client.post("/api/bots-lab/bot/memecoin_autobot/reset").json()
+        assert rst["ok"] is True and rst["bot"]["equity_usd"] == 1000.0 and rst["bot"]["open_positions_count"] == 0
 
         # Terminal config & bulk controls
         pm_cfg = client.patch(

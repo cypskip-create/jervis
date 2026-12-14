@@ -32,11 +32,16 @@ class MemecoinConfigPatch(BaseModel):
     min_liquidity_usd: float | None = Field(default=None, ge=5_000.0, le=1_000_000.0)
     stake_per_trade_usd: float | None = Field(default=None, ge=5.0, le=2000.0)
     max_open_positions: int | None = Field(default=None, ge=1, le=15)
+    max_positions_per_chain: int | None = Field(default=None, ge=1, le=8)
+    profit_lock_arm_pct: float | None = Field(default=None, ge=10.0, le=100.0)
     tp1_pct: float | None = Field(default=None, ge=15.0, le=500.0)
     tp2_pct: float | None = Field(default=None, ge=30.0, le=1000.0)
     trailing_stop_from_peak_pct: float | None = Field(default=None, ge=5.0, le=60.0)
     hard_stop_loss_pct: float | None = Field(default=None, ge=5.0, le=60.0)
     liquidity_pull_exit_pct: float | None = Field(default=None, ge=10.0, le=80.0)
+    stale_exit_hours: float | None = Field(default=None, ge=1.0, le=72.0)
+    min_lp_locked_pct: float | None = Field(default=None, ge=50.0, le=100.0)
+    min_solana_lp_locked_pct: float | None = Field(default=None, ge=50.0, le=100.0)
     max_jupiter_price_impact_pct: float | None = Field(default=None, ge=0.2, le=15.0)
     min_composite_score: float | None = Field(default=None, ge=40.0, le=95.0)
 
@@ -72,11 +77,16 @@ def _meme_cfg_dict(manager: BotLabManager) -> dict[str, Any]:
         "min_liquidity_usd": cfg.min_liquidity_usd,
         "stake_per_trade_usd": cfg.stake_per_trade_usd,
         "max_open_positions": cfg.max_open_positions,
+        "max_positions_per_chain": cfg.max_positions_per_chain,
+        "profit_lock_arm_pct": cfg.profit_lock_arm_pct,
         "tp1_pct": cfg.tp1_pct,
         "tp2_pct": cfg.tp2_pct,
         "trailing_stop_from_peak_pct": cfg.trailing_stop_from_peak_pct,
         "hard_stop_loss_pct": cfg.hard_stop_loss_pct,
         "liquidity_pull_exit_pct": cfg.liquidity_pull_exit_pct,
+        "stale_exit_hours": cfg.stale_exit_hours,
+        "min_lp_locked_pct": cfg.min_lp_locked_pct,
+        "min_solana_lp_locked_pct": cfg.min_solana_lp_locked_pct,
         "max_jupiter_price_impact_pct": cfg.max_jupiter_price_impact_pct,
         "min_composite_score": cfg.min_composite_score,
     }
@@ -177,6 +187,18 @@ def build_bots_lab_router(supervisor: JervisSupervisor) -> APIRouter:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    @router.post("/bot/{bot_id}/reset")
+    def api_bot_reset(bot_id: str, keep_blacklists: bool = Query(default=True)) -> dict[str, Any]:
+        """Cleanly reset an isolated PAPER bot ledger back to initial capital without touching other bots or MT5."""
+        try:
+            bot = manager.get_bot(bot_id)
+            cleared = bot.store.reset_bot_ledger(bot.bot_id, keep_blacklists=keep_blacklists)
+            bot.cycle_count = 0
+            bot.last_cycle_result = {}
+            return {"ok": True, "cleared": cleared, "bot": bot.get_status()}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     # --- Crypto Majors Pro Bot Specific Endpoints ---
 
     @router.get("/crypto-majors/scan")
@@ -243,12 +265,14 @@ def build_bots_lab_router(supervisor: JervisSupervisor) -> APIRouter:
     def api_memecoin_audit(chain: str, address: str) -> dict[str, Any]:
         ch = chain.lower()
         sec = manager.memecoin_bot.check_contract_security(ch, address)
+        rugcheck = manager.memecoin_bot.check_solana_rugcheck(address) if ch == "solana" else None
         jup = manager.memecoin_bot.quote_jupiter_impact(address) if ch == "solana" else None
         return {
             "ok": True,
             "chain": ch,
             "address": address,
             "security": sec,
+            "rugcheck": rugcheck,
             "jupiter_quote": jup,
         }
 

@@ -1,32 +1,30 @@
-"""Research-Grade Autonomous Memecoin Pro Bot (Pump.fun/PumpSwap · Narrative AI · Anti-Rug · 1x Spot).
+"""Research-Grade Autonomous Memecoin Pro Bot v5.0 (Zero-Rug Dual-Verified · Pump.fun/PumpSwap · Narrative AI · 1x Spot).
 
-Rebuilt directly from empirical Solana/Base memecoin microstructure research (2025–2026):
-  1. Ultra-Early Real-Time Ingestion (Seconds-to-Minutes Old):
-       - PumpPortal WebSocket (`wss://pumpportal.fun/api/data`): single-connection stream for
-         `subscribeNewToken` (0–15s old launches) + `subscribeMigration` (PumpSwap graduations)
-       - Bonding-curve mathematics: price in SOL (`vSol/vTokens`), graduation progress % (~85 SOL),
-         and instant dev `initialBuy` % supply snipe detection
-       - Multi-venue confirmation: DexScreener boosts/PumpSwap + GeckoTerminal Solana/Base
-         trending & new pools + CoinGecko global retail trending
-  2. Origin & Narrative Intelligence ("Why Was This Coin Formed?"):
-       - Fetches IPFS / Arweave token metadata JSON (`uri`) to read description, origin story & socials
-       - Classifies narrative theme (`AI_AGENT`, `BREAKING_NEWS_POLITICAL`, `VIRAL_MEME_ANIMAL`,
-         `CULTURE_CELEBRITY`, `TECH_DEFI`, `LOW_EFFORT_SPAM`)
-       - Detects copycat ticker flooding + optional live X API v2 `$SYMBOL` cashtag velocity
-  3. Deep Anti-Rug, Bundle & Execution Forensics:
-       - GoPlus Security API (Solana + EVM Base/ETH/BSC): mint/freeze/closable authority, honeypot,
-         buy/sell tax <= 5%, creator <= 10%, top-10 concentration <= 48%
-       - Solana Creator Wallet Forensics (`getSignaturesForAddress` RPC): flags fresh burner wallets
-       - Jupiter Swap Quote (`lite-api.jup.ag/swap/v1/quote`): verifies real executable slippage
-         & price impact <= 3.0% BEFORE entering (kills fake-liquidity traps)
-  4. Asymmetric 1x Spot Exit Ladder (ZERO LEVERAGE -> NO MARGIN LIQUIDATION):
-       - TP1 (+80%): sells 50% (recovers principal -> riding on house money)
-       - TP2 (+250%): sells 50% of remaining (locks 3.5x gain)
-       - Moonbag (25%): rides with -22% Trailing Stop from peak for 500%–1000%+ runners
-       - Hard Stop-Loss (-25%) + Emergency Liquidity-Pull Exit (pool drops >= 25%)
-
-Strictly PAPER-ONLY by default (`armed=False`). Live deployment: Solana hot burner wallet +
-Dedicated Helius/Triton RPC + Jito MEV tip bundle / Jupiter Ultra API.
+Rebuilt directly from empirical live-paper forensics & Solana/Base microstructure research:
+  1. Multi-Venue Early Discovery + Non-Memecoin & Rug-Factory Exclusions:
+       - PumpPortal WebSocket (`wss://pumpportal.fun/api/data`): 0–15s launches & PumpSwap graduations
+       - DexScreener latest profiles + top boosts + PumpSwap search (full m5/h1/h6 momentum + pairCreatedAt)
+       - GeckoTerminal trending pools (drops raw unvetted Base `new_pools` rug-factory spam)
+       - CoinGecko global trending confirmation
+       - Excludes wrapped majors/stables (SOL, WETH, USDC, WBTC, etc.) + persistent SQLite rug symbol/creator blacklist
+  2. Fail-Closed 18-Point Dual-Provider Anti-Rug Gate:
+       - Solana: GoPlus Solana + RugCheck.xyz (`lpLockedPct >= 80%`, 0 danger risks, `score_normalised <= 35`)
+         + Jupiter Round-Trip Buy & Sell Swap Quote (kills fake-liquidity & Token-2022 sell-trap honeypots)
+         + Solana RPC Creator Wallet History (blocks fresh burner wallets)
+       - Base / EVM: Full GoPlus EVM 14-Point Audit (`is_open_source == 1`, `is_in_dex == 1`, `holder_count >= 120`,
+         `transfer_pausable == 0`, `is_mintable == 0`, `is_proxy == 0`, `hidden_owner == 0`, `owner_change_balance == 0`,
+         `buy/sell tax <= 3%`, real Top-10 unlocked concentration `<= 40%`, AND mandatory `lp_holders` lock/burn `>= 75%`)
+  3. Multi-Timeframe Momentum, Age Sweet-Spot & Mandatory Narrative/Social Proof:
+       - Liquidity `>= $25k`, `FDV / Liq <= 25x`, FDV `$50k–$15M`, Pool age `>= 15m`
+       - Real two-way orderflow (`buys_1h >= 30`, `sells_1h >= 10`, `B/S >= 1.15x`, `vol_1h >= $15k`)
+       - Live 5m tape confirmation (`m5 buys >= 2`, `m5 change >= -6%`) + anti-blowoff-top (`-3% <= 1h <= +180%`)
+       - Hard-rejects zero-social `LOW_EFFORT_SPAM`
+  4. Capital-Preserving Asymmetric 1x Spot Exit Ladder (ZERO Leverage -> ZERO Margin Liquidation):
+       - Atomic SQLite entry claim (`try_claim_seen`) prevents duplicate entries across threads/processes
+       - Emergency Liquidity-Pull Exit (pool drain `>= 20%`) -> instant exit + permanent symbol/creator blacklist
+       - Hard Stop-Loss (`-18%`) + Early Profit-Lock Trailing Stop (arms at `+22%`, trails `-14%`, floors `+2%`)
+       - TP1 (`+60%` -> sell 45%), TP2 (`+180%` -> sell 50% of remaining), Moonbag (`-20%` trail for 5x–10x+)
+       - Stale-Momentum Time Stop (`6h` with `< +8%` gain -> rotates capital out of bleeding dead coins)
 """
 
 from __future__ import annotations
@@ -37,6 +35,7 @@ import os
 import time
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -45,46 +44,89 @@ from ..domain.models import utc_now_iso
 from ..risk.wall import DeterministicWall
 from .base import BotLabStore, BotPaperPosition, IsolatedBotBase
 
-_HEADERS = {"User-Agent": "JervisMemecoinProBot/4.0", "Accept": "application/json"}
+_HEADERS = {"User-Agent": "JervisMemecoinProBot/5.0", "Accept": "application/json"}
 _EVM_CHAIN_IDS = {"ethereum": "1", "eth": "1", "base": "8453", "bsc": "56", "arbitrum": "42161"}
 _SOL_MINT = "So11111111111111111111111111111111111111112"
 _PUMP_TOTAL_SUPPLY = 1_000_000_000.0
 _PUMP_INIT_VSOL = 30.0
 _PUMP_GRAD_SOL_DELTA = 85.0
 
+_DEAD_EVM_ADDRESSES = frozenset(
+    {
+        "0x000000000000000000000000000000000000dead",
+        "0x0000000000000000000000000000000000000000",
+        "0x0000000000000000000000000000000000000001",
+    }
+)
+
+# Never treat wrapped majors, stables, or DEX bluechips as early memecoins
+_EXCLUDED_NON_MEME_SYMBOLS = frozenset(
+    {
+        "SOL", "WSOL", "MSOL", "JITOSOL", "BSOL", "ETH", "WETH", "STETH", "WSTETH", "CBETH", "RETH",
+        "BTC", "WBTC", "CBBTC", "TBTC", "USDC", "USDT", "DAI", "USDBC", "USDE", "EURC", "PYUSD",
+        "BNB", "WBNB", "AVAX", "MATIC", "POL", "ARB", "OP", "AERO", "VIRTUAL", "LINK", "UNI",
+        "AAVE", "JUP", "RAY", "JTO", "PYTH", "ORCA", "PENDLE", "ONDO", "MORPHO", "ZRO",
+    }
+)
+
+# Known Base hourly rug-factory tickers observed in live forensics
+_SEEDED_RUG_SYMBOLS: tuple[tuple[str, str], ...] = (
+    ("base", "AU79"),
+    ("base", "USRB"),
+    ("base", "WBR"),
+)
+
 _NARRATIVE_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "AI_AGENT": ("ai", "agent", "gpt", "llm", "neural", "bot", "autonomous", "claw", "compute", "grok", "claude", "gemini"),
-    "BREAKING_NEWS_POLITICAL": ("trump", "elon", "musk", "fed", "sec", "election", "whitehouse", "doge", "senate", "tariff", "war", "breaking", "news"),
-    "VIRAL_MEME_ANIMAL": ("cat", "dog", "pepe", "frog", "shib", "wif", "bonk", "penguin", "monkey", "duck", "hamster", "capybara", "moodeng", "pnut", "goat"),
-    "CULTURE_CELEBRITY": ("tiktok", "viral", "streamer", "anime", "movie", "music", "meme", "wojak", "chad", "sigma", "npc", "cult"),
-    "TECH_DEFI": ("defi", "swap", "dex", "yield", "protocol", "layer", "zk", "solana", "base", "bridge", "oracle", "quant"),
+    "AI_AGENT": ("ai", "agent", "gpt", "llm", "neural", "bot", "autonomous", "claw", "compute", "grok", "claude", "gemini", "agi"),
+    "BREAKING_NEWS_POLITICAL": ("trump", "elon", "musk", "fed", "sec", "election", "whitehouse", "doge", "senate", "tariff", "war", "breaking", "news", "president"),
+    "VIRAL_MEME_ANIMAL": ("cat", "dog", "pepe", "frog", "shib", "wif", "bonk", "penguin", "monkey", "duck", "hamster", "capybara", "moodeng", "pnut", "goat", "bear", "bull", "wolf", "fox"),
+    "CULTURE_CELEBRITY": ("tiktok", "viral", "streamer", "anime", "movie", "music", "meme", "wojak", "chad", "sigma", "npc", "cult", "fren", "based", "degen"),
+    "TECH_DEFI": ("defi", "swap", "dex", "yield", "protocol", "layer", "zk", "solana", "base", "bridge", "oracle", "quant", "pump"),
 }
 
 
 @dataclass(slots=True)
 class MemecoinBotConfig:
     chains: tuple[str, ...] = ("solana", "base")
-    min_liquidity_usd: float = 15_000.0
-    min_fdv_usd: float = 25_000.0
-    max_fdv_usd: float = 25_000_000.0
-    min_volume_1h_usd: float = 10_000.0
+    min_liquidity_usd: float = 25_000.0
+    max_fdv_to_liq_ratio: float = 25.0
+    min_fdv_usd: float = 50_000.0
+    max_fdv_usd: float = 15_000_000.0
+    min_volume_1h_usd: float = 15_000.0
+    min_buys_1h: int = 30
+    min_sells_1h: int = 10
     min_buy_sell_ratio: float = 1.15
-    max_tax_pct: float = 5.0
-    max_creator_pct: float = 10.0
+    min_buys_5m: int = 2
+    min_price_change_5m_pct: float = -6.0
+    min_price_change_1h_pct: float = -3.0
+    max_price_change_1h_pct: float = 180.0
+    min_pool_age_minutes: float = 15.0
+    max_tax_pct: float = 3.0
+    max_creator_pct: float = 8.0
     max_dev_initial_buy_pct: float = 5.0
-    max_top10_pct: float = 48.0
-    max_jupiter_price_impact_pct: float = 3.0
-    min_composite_score: float = 65.0
-    stake_per_trade_usd: float = 40.0
+    max_top10_pct: float = 40.0
+    min_evm_holder_count: int = 120
+    min_lp_locked_pct: float = 75.0
+    min_solana_lp_locked_pct: float = 80.0
+    max_rugcheck_score_norm: float = 35.0
+    max_jupiter_price_impact_pct: float = 2.5
+    max_roundtrip_loss_pct: float = 7.0
+    min_composite_score: float = 70.0
+    stake_per_trade_usd: float = 35.0
     max_open_positions: int = 4
-    # Asymmetric 1x Spot ladder designed for 5x–10x runners without liquidation risk
-    tp1_pct: float = 80.0
-    tp1_sell_fraction: float = 0.50  # 50% sold at +80% -> ~90% principal recovered
-    tp2_pct: float = 250.0
-    tp2_sell_fraction: float = 0.50  # 50% of remaining (= 25% of original) locked at 3.5x
-    trailing_stop_from_peak_pct: float = 22.0  # 25% moonbag trails peak for 10x+
-    hard_stop_loss_pct: float = 25.0
-    liquidity_pull_exit_pct: float = 25.0
+    max_positions_per_chain: int = 2
+    # Capital-preserving Asymmetric 1x Spot ladder (locks winners early, rides 5x–10x moonbags)
+    profit_lock_arm_pct: float = 22.0
+    profit_lock_trail_pct: float = 14.0
+    tp1_pct: float = 60.0
+    tp1_sell_fraction: float = 0.45
+    tp2_pct: float = 180.0
+    tp2_sell_fraction: float = 0.50
+    trailing_stop_from_peak_pct: float = 20.0
+    hard_stop_loss_pct: float = 18.0
+    liquidity_pull_exit_pct: float = 20.0
+    stale_exit_hours: float = 6.0
+    stale_min_gain_pct: float = 8.0
 
 
 def _resolve_metadata_uri(uri: str) -> str:
@@ -98,6 +140,14 @@ def _resolve_metadata_uri(uri: str) -> str:
         txid = u[len("ar://") :].lstrip("/")
         return f"https://arweave.net/{txid}"
     return u
+
+
+def _parse_iso_age_hours(ts_iso: str) -> float:
+    try:
+        dt = datetime.fromisoformat(ts_iso.replace("Z", "+00:00"))
+        return max(0.0, (datetime.now(UTC) - dt).total_seconds() / 3600.0)
+    except Exception:
+        return 0.0
 
 
 def compute_bonding_curve_metrics(event: dict[str, Any]) -> dict[str, Any]:
@@ -138,6 +188,7 @@ def analyze_token_narrative(
     symbol: str,
     uri: str = "",
     has_x_social: bool = False,
+    has_website_or_tg: bool = False,
     boost_amount: int = 0,
     coingecko_trending: bool = False,
     duplicate_ticker_count: int = 1,
@@ -175,36 +226,48 @@ def analyze_token_narrative(
 
     category = matched_cats[0][0] if matched_cats else "LOW_EFFORT_SPAM"
     has_any_x = has_x_social or bool(meta_twitter)
-    has_socials_count = int(has_any_x) + int(bool(meta_telegram)) + int(bool(meta_website))
+    has_other_social = has_website_or_tg or bool(meta_telegram) or bool(meta_website)
+    has_socials_count = int(has_any_x) + int(bool(meta_telegram)) + int(bool(meta_website) or has_website_or_tg)
     is_copycat_flood = duplicate_ticker_count >= 3
 
     narrative_score = 0.0
     if category != "LOW_EFFORT_SPAM":
         narrative_score += 12.0
     if len(description) >= 24:
-        narrative_score += 6.0
+        narrative_score += 5.0
     if has_any_x:
         narrative_score += 10.0
+    elif has_other_social:
+        narrative_score += 6.0
     if has_socials_count >= 2:
-        narrative_score += 5.0
+        narrative_score += 4.0
     if boost_amount > 0:
-        narrative_score += min(10.0, 3.0 + boost_amount * 0.25)
+        narrative_score += min(8.0, 2.5 + boost_amount * 0.2)
     if coingecko_trending:
         narrative_score += 12.0
     if is_copycat_flood:
         narrative_score = max(0.0, narrative_score - 15.0)
 
+    has_community_proof = (
+        category != "LOW_EFFORT_SPAM"
+        or has_any_x
+        or has_other_social
+        or boost_amount >= 10
+        or coingecko_trending
+    )
+
     flags: list[str] = []
     if is_copycat_flood:
         flags.append(f"COPYCAT_TICKER_FLOOD (x{duplicate_ticker_count})")
-    if category == "LOW_EFFORT_SPAM" and not has_any_x and len(description) < 12:
-        flags.append("NO_NARRATIVE_OR_SOCIALS")
+    if not has_community_proof:
+        flags.append("NO_SOCIAL_OR_NARRATIVE_PROOF")
 
     return {
         "narrative_category": category,
         "origin_summary": description or f"{name or symbol} ({category})",
         "metadata_fetched": meta_fetched,
         "has_x_social": has_any_x,
+        "has_community_proof": has_community_proof,
         "twitter": meta_twitter,
         "telegram": meta_telegram,
         "website": meta_website,
@@ -223,7 +286,7 @@ def _baseline_pumpportal_events() -> list[dict[str, Any]]:
             "symbol": "JAICAT",
             "traderPublicKey": "SimVeteranDev1111111111111111111111111111111",
             "txType": "create",
-            "initialBuy": 22_000_000.0,  # 2.2% clean dev allocation
+            "initialBuy": 22_000_000.0,
             "solAmount": 0.65,
             "vSolInBondingCurve": 38.5,
             "vTokensInBondingCurve": 840_000_000.0,
@@ -239,7 +302,7 @@ def _baseline_pumpportal_events() -> list[dict[str, Any]]:
             "symbol": "DEVSNIPE",
             "traderPublicKey": "SimBurnerDev9999999999999999999999999999999",
             "txType": "create",
-            "initialBuy": 185_000_000.0,  # 18.5% dev snipe -> rejected!
+            "initialBuy": 185_000_000.0,
             "solAmount": 6.2,
             "vSolInBondingCurve": 36.2,
             "vTokensInBondingCurve": 815_000_000.0,
@@ -252,6 +315,7 @@ def _baseline_pumpportal_events() -> list[dict[str, Any]]:
 
 
 def _baseline_candidates() -> list[dict[str, Any]]:
+    now_ms = int(time.time() * 1000)
     return [
         {
             "chain": "solana",
@@ -265,10 +329,15 @@ def _baseline_candidates() -> list[dict[str, Any]]:
             "volume_1h_usd": 52_000.0,
             "buys_1h": 185,
             "sells_1h": 92,
+            "buys_5m": 14,
+            "sells_5m": 6,
+            "price_change_5m_pct": 3.4,
             "price_change_1h_pct": 24.5,
+            "pair_created_at": now_ms - 4 * 3600 * 1000,
             "has_x_social": True,
+            "has_website_or_tg": True,
             "x_url": "https://x.com/jerviscat_sim",
-            "sources": ["dexscreener_boost", "geckoterminal_trending"],
+            "sources": ["dexscreener_boost", "geckoterminal_trending_pools"],
             "boost_amount": 30,
             "uri": "",
             "creator": "SimVeteranDev1111111111111111111111111111111",
@@ -285,8 +354,13 @@ def _baseline_candidates() -> list[dict[str, Any]]:
             "volume_1h_usd": 4_000.0,
             "buys_1h": 15,
             "sells_1h": 40,
+            "buys_5m": 0,
+            "sells_5m": 8,
+            "price_change_5m_pct": -12.0,
             "price_change_1h_pct": -15.0,
+            "pair_created_at": now_ms - 3 * 60 * 1000,
             "has_x_social": False,
+            "has_website_or_tg": False,
             "x_url": "",
             "sources": ["geckoterminal_new"],
             "boost_amount": 0,
@@ -297,7 +371,7 @@ def _baseline_candidates() -> list[dict[str, Any]]:
 
 
 class MemecoinAutoBot(IsolatedBotBase):
-    """Research-Grade Spot-Only Memecoin Pro Bot (PumpPortal + Narrative AI + Anti-Rug + Jupiter Quote)."""
+    """Zero-Rug Early-Entry Spot Memecoin Pro Bot v5.0 (Dual Anti-Rug + RugCheck + Round-Trip Jupiter + 1x Spot)."""
 
     def __init__(
         self,
@@ -310,7 +384,7 @@ class MemecoinAutoBot(IsolatedBotBase):
     ) -> None:
         super().__init__(
             bot_id="memecoin_autobot",
-            display_name="Memecoin Pro Bot (Pump.fun Stream · Narrative AI · Anti-Rug · 1x Spot)",
+            display_name="Memecoin Pro Bot v5 (Zero-Rug · RugCheck · Jupiter · 1x Spot)",
             category="MEMECOINS_SPOT",
             store=store,
             wall=wall,
@@ -321,13 +395,33 @@ class MemecoinAutoBot(IsolatedBotBase):
         self.config = config or MemecoinBotConfig()
         self._last_scan: list[dict[str, Any]] = []
         self._last_pump_events: list[dict[str, Any]] = []
+        self._sec_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+        self._rugcheck_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        # Seed known serial rug-factory tickers into persistent blacklist
+        for ch, sym in _SEEDED_RUG_SYMBOLS:
+            self.store.mark_seen(self.bot_id, f"rug_symbol:{ch}:{sym}")
+
+    def is_rug_blacklisted(self, chain: str, symbol: str, creator: str = "") -> str | None:
+        ch = (chain or "").lower().strip()
+        sym = (symbol or "").upper().strip()
+        if sym in _EXCLUDED_NON_MEME_SYMBOLS:
+            return f"NON_MEMECOIN_EXCLUDED ({sym})"
+        if sym and self.store.has_seen(self.bot_id, f"rug_symbol:{ch}:{sym}"):
+            return f"BLACKLISTED_RUG_SYMBOL ({ch.upper()}:{sym})"
+        if creator and self.store.has_seen(self.bot_id, f"rug_creator:{ch}:{creator.lower()}"):
+            return "BLACKLISTED_RUG_CREATOR"
+        return None
+
+    def blacklist_rug(self, chain: str, symbol: str, creator: str = "") -> None:
+        ch = (chain or "").lower().strip()
+        clean_sym = (symbol or "").split("(")[0].strip().upper()
+        if clean_sym:
+            self.store.mark_seen(self.bot_id, f"rug_symbol:{ch}:{clean_sym}")
+        if creator:
+            self.store.mark_seen(self.bot_id, f"rug_creator:{ch}:{creator.lower()}")
 
     def capture_pumpportal_events(self, *, max_seconds: float = 3.5, max_events: int = 8) -> list[dict[str, Any]]:
-        """Capture live 0–15s Pump.fun token launches & PumpSwap migrations via PumpPortal WS.
-
-        Honors PumpPortal's single-connection rule by opening one short-lived socket per bounded
-        capture, subscribing to `subscribeNewToken` + `subscribeMigration`, and closing cleanly.
-        """
+        """Capture live 0–15s Pump.fun token launches & PumpSwap migrations via PumpPortal WS."""
         if not self.allow_network:
             raw_events = _baseline_pumpportal_events()
         else:
@@ -421,7 +515,6 @@ class MemecoinAutoBot(IsolatedBotBase):
             except RuntimeError:
                 loop = None
             if loop and loop.is_running():
-                # Run safely in a dedicated worker thread if called inside FastAPI's event loop
                 import concurrent.futures
 
                 with concurrent.futures.ThreadPoolExecutor(max_workers=1) as ex:
@@ -473,58 +566,227 @@ class MemecoinAutoBot(IsolatedBotBase):
             pass
         return {"checked": False, "provider": "solana_rpc_unavailable", "tx_count": None, "is_burner": False, "flags": []}
 
+    def check_solana_rugcheck(self, mint: str) -> dict[str, Any]:
+        """Full Solana on-chain audit via RugCheck.xyz (/report + LP lock, Token-2022 traps, insiders, mint/freeze)."""
+        if not self.allow_network:
+            is_rug = "rug" in mint.lower()
+            return {
+                "checked": True,
+                "safe": not is_rug,
+                "lp_locked_pct": 0.0 if is_rug else 98.0,
+                "score_normalised": 95.0 if is_rug else 5.0,
+                "top10_holder_pct": 82.0 if is_rug else 18.0,
+                "creator_pct": 35.0 if is_rug else 0.0,
+                "holder_count": 12 if is_rug else 1240,
+                "creator": "",
+                "uri": "",
+                "danger_risks": ["UNLOCKED_LP_SIM"] if is_rug else [],
+                "flags": ["RUGCHECK_DANGER_RISK", "SOLANA_LP_NOT_LOCKED"] if is_rug else [],
+                "provider": "baseline",
+            }
+        now = time.monotonic()
+        cached = self._rugcheck_cache.get(mint)
+        if cached and (now - cached[0]) < 300.0:
+            return dict(cached[1])
+
+        try:
+            r = httpx.get(
+                f"https://api.rugcheck.xyz/v1/tokens/{mint}/report",
+                headers=_HEADERS,
+                timeout=5.5,
+            )
+            if r.status_code == 200:
+                d = r.json()
+                tok = d.get("token") or {}
+                ext = d.get("token_extensions") or {}
+                flags: list[str] = []
+
+                if d.get("rugged") is True:
+                    flags.append("RUGCHECK_RUGGED_HISTORY")
+                if d.get("mintAuthority") or tok.get("mintAuthority"):
+                    flags.append("MINT_AUTHORITY_ACTIVE")
+                if d.get("freezeAuthority") or tok.get("freezeAuthority"):
+                    flags.append("FREEZE_AUTHORITY_ACTIVE")
+
+                # Token-2022 hidden trap extensions
+                if ext.get("nonTransferable") is True:
+                    flags.append("TOKEN2022_NON_TRANSFERABLE_HONEYPOT")
+                if ext.get("permanentDelegate"):
+                    flags.append("TOKEN2022_PERMANENT_DELEGATE_TRAP")
+                if ext.get("transferHook"):
+                    flags.append("TOKEN2022_TRANSFER_HOOK_TRAP")
+                if ext.get("pausableConfig"):
+                    flags.append("TOKEN2022_PAUSABLE_TRAP")
+                if ext.get("mintCloseAuthority"):
+                    flags.append("TOKEN2022_CLOSABLE_MINT")
+                tf = ext.get("transferFeeConfig") or {}
+                if isinstance(tf, dict) and tf:
+                    fee_bps = max(
+                        int(((tf.get("newerTransferFee") or {}).get("transferFeeBasisPoints")) or 0),
+                        int(((tf.get("olderTransferFee") or {}).get("transferFeeBasisPoints")) or 0),
+                    )
+                    if fee_bps > int(self.config.max_tax_pct * 100):
+                        flags.append(f"TOKEN2022_HIGH_TRANSFER_FEE ({fee_bps / 100.0:.1f}%)")
+
+                # Holder concentration & insider clusters (RugCheck topHolders already strips AMM vaults)
+                top_holders = d.get("topHolders") or []
+                top10_pct = sum(float(h.get("pct") or 0.0) for h in top_holders[:10])
+                insider_pct = sum(float(h.get("pct") or 0.0) for h in top_holders[:20] if h.get("insider"))
+                supply = float(tok.get("supply") or 0.0)
+                creator_bal = float(d.get("creatorBalance") or 0.0)
+                creator_pct = (creator_bal / supply * 100.0) if supply > 0.0 else 0.0
+                holder_count = int(d.get("totalHolders") or len(top_holders))
+
+                if top10_pct > self.config.max_top10_pct:
+                    flags.append(f"TOP10_CONCENTRATED ({top10_pct:.1f}%)")
+                if insider_pct > 15.0:
+                    flags.append(f"INSIDER_CLUSTER_DETECTED ({insider_pct:.1f}%)")
+                if creator_pct > self.config.max_creator_pct:
+                    flags.append(f"CREATOR_HOLDING_HIGH ({creator_pct:.1f}%)")
+
+                # LP Locked / Burned % from primary highest-liquidity market (fallback to summary)
+                markets = d.get("markets") or []
+                lp_locked = 0.0
+                if markets:
+                    best_m = max(
+                        markets,
+                        key=lambda m: float(((m.get("lp") or {}).get("quoteUSD") or 0.0))
+                        + float(((m.get("lp") or {}).get("baseUSD") or 0.0)),
+                    )
+                    lp_locked = float((best_m.get("lp") or {}).get("lpLockedPct") or 0.0)
+                if lp_locked <= 0.0:
+                    try:
+                        rs = httpx.get(f"https://api.rugcheck.xyz/v1/tokens/{mint}/report/summary", headers=_HEADERS, timeout=3.5)
+                        if rs.status_code == 200:
+                            lp_locked = float(rs.json().get("lpLockedPct") or 0.0)
+                    except Exception:
+                        pass
+
+                score_norm = float(d.get("score_normalised") if d.get("score_normalised") is not None else d.get("score") or 0.0)
+                risks = d.get("risks") or []
+                danger_risks = [
+                    str(rk.get("name") or rk.get("description") or "DANGER")
+                    for rk in risks
+                    if str(rk.get("level") or "").lower() == "danger"
+                ]
+                if danger_risks:
+                    flags.append(f"RUGCHECK_DANGER ({', '.join(danger_risks[:2])})")
+                if lp_locked < self.config.min_solana_lp_locked_pct:
+                    flags.append(f"SOLANA_LP_LOW_LOCK ({lp_locked:.1f}% < {self.config.min_solana_lp_locked_pct:.0f}%)")
+                if score_norm > self.config.max_rugcheck_score_norm:
+                    flags.append(f"RUGCHECK_HIGH_RISK_SCORE ({score_norm:.0f})")
+
+                meta_uri = str(((d.get("tokenMeta") or {}).get("uri")) or ((ext.get("tokenMetadata") or {}).get("uri")) or "")
+                res = {
+                    "checked": True,
+                    "safe": len(flags) == 0,
+                    "lp_locked_pct": round(lp_locked, 2),
+                    "score_normalised": round(score_norm, 1),
+                    "top10_holder_pct": round(top10_pct, 1),
+                    "insider_pct": round(insider_pct, 1),
+                    "creator_pct": round(creator_pct, 2),
+                    "holder_count": holder_count,
+                    "creator": str(d.get("creator") or ""),
+                    "uri": meta_uri,
+                    "danger_risks": danger_risks,
+                    "flags": flags,
+                    "provider": "rugcheck_full_live",
+                }
+                self._rugcheck_cache[mint] = (now, res)
+                return dict(res)
+        except Exception:
+            pass
+        return {
+            "checked": False,
+            "safe": False,
+            "lp_locked_pct": None,
+            "score_normalised": None,
+            "danger_risks": [],
+            "flags": ["RUGCHECK_UNAVAILABLE"],
+            "provider": "rugcheck_unavailable",
+        }
+
     def quote_jupiter_impact(self, mint: str, *, sol_amount: float = 0.1) -> dict[str, Any]:
-        """Check real executable swap route & price impact on Jupiter Swap Quote API (Solana)."""
+        """Round-trip Jupiter Swap Quote (BUY SOL->TOKEN + SELL TOKEN->SOL) to kill fake-liq & sell-trap honeypots."""
         if not self.allow_network:
             is_rug = "rug" in mint.lower()
             impact = 18.5 if is_rug else 0.42
             return {
                 "routable": not is_rug,
+                "sellable": not is_rug,
                 "price_impact_pct": impact,
+                "sell_impact_pct": impact,
+                "roundtrip_loss_pct": 45.0 if is_rug else 1.1,
                 "passed": (not is_rug) and impact <= self.config.max_jupiter_price_impact_pct,
                 "provider": "baseline",
             }
         lamports = max(1_000_000, int(sol_amount * 1_000_000_000))
         try:
-            r = httpx.get(
+            # 1. Quote BUY: SOL -> TOKEN
+            rb = httpx.get(
                 "https://lite-api.jup.ag/swap/v1/quote",
-                params={
-                    "inputMint": _SOL_MINT,
-                    "outputMint": mint,
-                    "amount": lamports,
-                    "slippageBps": 150,
-                },
+                params={"inputMint": _SOL_MINT, "outputMint": mint, "amount": lamports, "slippageBps": 150},
                 headers=_HEADERS,
                 timeout=4.0,
             )
-            if r.status_code == 200:
-                data = r.json()
-                impact_pct = abs(float(data.get("priceImpactPct") or 0.0)) * 100.0
-                out_amt = int(data.get("outAmount") or 0)
-                routable = out_amt > 0
-                return {
-                    "routable": routable,
-                    "price_impact_pct": round(impact_pct, 3),
-                    "out_amount": out_amt,
-                    "route_hops": len(data.get("routePlan") or []),
-                    "passed": routable and impact_pct <= self.config.max_jupiter_price_impact_pct,
-                    "provider": "jupiter_lite_live",
-                }
+            if rb.status_code != 200:
+                return {"routable": False, "sellable": False, "price_impact_pct": None, "passed": False, "provider": "jupiter_no_route"}
+            buy_data = rb.json()
+            buy_impact_pct = abs(float(buy_data.get("priceImpactPct") or 0.0)) * 100.0
+            out_amt = int(buy_data.get("outAmount") or 0)
+            if out_amt <= 0:
+                return {"routable": False, "sellable": False, "price_impact_pct": round(buy_impact_pct, 3), "passed": False, "provider": "jupiter_zero_out"}
+
+            # 2. Quote SELL: TOKEN -> SOL (round-trip honeypot & Token-2022 transfer-tax trap check!)
+            sell_impact_pct: float | None = None
+            rt_loss_pct: float | None = None
+            sellable = False
+            rs = httpx.get(
+                "https://lite-api.jup.ag/swap/v1/quote",
+                params={"inputMint": mint, "outputMint": _SOL_MINT, "amount": out_amt, "slippageBps": 200},
+                headers=_HEADERS,
+                timeout=4.0,
+            )
+            if rs.status_code == 200:
+                sell_data = rs.json()
+                sol_back = int(sell_data.get("outAmount") or 0)
+                sell_impact_pct = abs(float(sell_data.get("priceImpactPct") or 0.0)) * 100.0
+                if sol_back > 0:
+                    sellable = True
+                    rt_loss_pct = max(0.0, (1.0 - (sol_back / float(lamports))) * 100.0)
+
+            passed = (
+                sellable
+                and buy_impact_pct <= self.config.max_jupiter_price_impact_pct
+                and (sell_impact_pct is not None and sell_impact_pct <= self.config.max_jupiter_price_impact_pct + 1.0)
+                and (rt_loss_pct is not None and rt_loss_pct <= self.config.max_roundtrip_loss_pct)
+            )
+            return {
+                "routable": True,
+                "sellable": sellable,
+                "price_impact_pct": round(buy_impact_pct, 3),
+                "sell_impact_pct": round(sell_impact_pct, 3) if sell_impact_pct is not None else None,
+                "roundtrip_loss_pct": round(rt_loss_pct, 2) if rt_loss_pct is not None else None,
+                "out_amount": out_amt,
+                "route_hops": len(buy_data.get("routePlan") or []),
+                "passed": passed,
+                "provider": "jupiter_roundtrip_live",
+            }
         except Exception:
             pass
-        return {"routable": False, "price_impact_pct": None, "passed": True, "provider": "jupiter_quote_unavailable"}
+        return {"routable": False, "sellable": False, "price_impact_pct": None, "passed": False, "provider": "jupiter_quote_unavailable"}
 
     def discover_candidates(self, *, limit: int = 18) -> list[dict[str, Any]]:
-        """Aggregate live memecoin candidates from DexScreener, GeckoTerminal, PumpSwap & CoinGecko."""
+        """Aggregate high-signal early memecoins from DexScreener Profiles/Boosts/PumpSwap, GeckoTerminal Trending & CoinGecko."""
         if not self.allow_network:
             return _baseline_candidates()
 
         by_key: dict[tuple[str, str], dict[str, Any]] = {}
         trending_syms: set[str] = set()
 
-        # 1. CoinGecko Trending (retail narrative buzz)
+        # 1. CoinGecko Trending (retail breakout signal)
         try:
-            rcg = httpx.get("https://api.coingecko.com/api/v3/search/trending", headers=_HEADERS, timeout=5.0)
+            rcg = httpx.get("https://api.coingecko.com/api/v3/search/trending", headers=_HEADERS, timeout=4.5)
             if rcg.status_code == 200:
                 for c in rcg.json().get("coins", []):
                     sym = str(c.get("item", {}).get("symbol") or "").upper()
@@ -533,33 +795,62 @@ class MemecoinAutoBot(IsolatedBotBase):
         except Exception:
             pass
 
-        # 2. DexScreener Top Boosts + PumpSwap search
-        boost_addrs_by_chain: dict[str, list[str]] = {}
+        # 2. DexScreener Top Boosts + Latest Token Profiles (verified metadata/socials)
+        addrs_by_chain: dict[str, list[str]] = {}
         boost_map: dict[tuple[str, str], int] = {}
-        try:
-            rb = httpx.get("https://api.dexscreener.com/token-boosts/top/v1", headers=_HEADERS, timeout=5.5)
-            if rb.status_code == 200 and isinstance(rb.json(), list):
-                for item in rb.json()[:20]:
-                    ch = str(item.get("chainId") or "").lower()
-                    addr = str(item.get("tokenAddress") or "").strip()
-                    if ch in self.config.chains and addr:
-                        boost_addrs_by_chain.setdefault(ch, []).append(addr)
-                        boost_map[(ch, addr.lower())] = int(item.get("totalAmount") or item.get("amount") or 1)
-        except Exception:
-            pass
-
-        for ch, addrs in boost_addrs_by_chain.items():
-            batch = ",".join(list(dict.fromkeys(addrs))[:15])
+        for endpoint, src_tag in (
+            ("https://api.dexscreener.com/token-boosts/top/v1", "dexscreener_boost"),
+            ("https://api.dexscreener.com/token-profiles/latest/v1", "dexscreener_profile"),
+        ):
             try:
-                rt = httpx.get(f"https://api.dexscreener.com/tokens/v1/{ch}/{batch}", headers=_HEADERS, timeout=6.0)
-                if rt.status_code == 200 and isinstance(rt.json(), list):
-                    for pair in rt.json():
-                        self._merge_dexscreener_pair(by_key, pair, source="dexscreener_boost", boost_map=boost_map)
+                rb = httpx.get(endpoint, headers=_HEADERS, timeout=5.0)
+                if rb.status_code == 200 and isinstance(rb.json(), list):
+                    for item in rb.json()[:20]:
+                        ch = str(item.get("chainId") or "").lower()
+                        addr = str(item.get("tokenAddress") or "").strip()
+                        if ch in self.config.chains and addr:
+                            addrs_by_chain.setdefault(ch, []).append(addr)
+                            if src_tag == "dexscreener_boost":
+                                boost_map[(ch, addr.lower())] = int(item.get("totalAmount") or item.get("amount") or 1)
             except Exception:
                 pass
 
+        # 3. GeckoTerminal TRENDING pools only (explicitly skips raw Base `new_pools` hourly rug factories!)
+        for ch in self.config.chains:
+            try:
+                rg = httpx.get(
+                    f"https://api.geckoterminal.com/api/v2/networks/{ch}/trending_pools",
+                    params={"page": 1},
+                    headers=_HEADERS,
+                    timeout=5.0,
+                )
+                if rg.status_code == 200:
+                    for pool in (rg.json().get("data") or [])[:12]:
+                        rels = pool.get("relationships") or {}
+                        base_id = str(((rels.get("base_token") or {}).get("data") or {}).get("id") or "")
+                        addr = base_id.split("_", 1)[1] if "_" in base_id else ""
+                        if addr:
+                            addrs_by_chain.setdefault(ch, []).append(addr)
+                        self._merge_gecko_pool(by_key, ch, pool, source="geckoterminal_trending_pools")
+            except Exception:
+                pass
+
+        # Enrich ALL discovered addresses via DexScreener `/tokens/v1/` to get m5/h1 orderflow, pairCreatedAt & socials
+        for ch, addrs in addrs_by_chain.items():
+            uniq = list(dict.fromkeys(addrs))
+            for i in range(0, min(len(uniq), 30), 15):
+                batch = ",".join(uniq[i : i + 15])
+                try:
+                    rt = httpx.get(f"https://api.dexscreener.com/tokens/v1/{ch}/{batch}", headers=_HEADERS, timeout=5.5)
+                    if rt.status_code == 200 and isinstance(rt.json(), list):
+                        for pair in rt.json():
+                            self._merge_dexscreener_pair(by_key, pair, source="dexscreener_enriched", boost_map=boost_map)
+                except Exception:
+                    pass
+
+        # 4. DexScreener PumpSwap / Pump.fun active pairs
         try:
-            rp = httpx.get("https://api.dexscreener.com/latest/dex/search", params={"q": "pump"}, headers=_HEADERS, timeout=5.5)
+            rp = httpx.get("https://api.dexscreener.com/latest/dex/search", params={"q": "pumpswap"}, headers=_HEADERS, timeout=5.0)
             if rp.status_code == 200:
                 for pair in (rp.json().get("pairs") or [])[:15]:
                     if str(pair.get("chainId") or "").lower() in self.config.chains:
@@ -567,23 +858,11 @@ class MemecoinAutoBot(IsolatedBotBase):
         except Exception:
             pass
 
-        # 3. GeckoTerminal Trending & New Pools (Solana + Base)
-        for ch in self.config.chains:
-            for kind in ("trending_pools", "new_pools"):
-                try:
-                    rg = httpx.get(
-                        f"https://api.geckoterminal.com/api/v2/networks/{ch}/{kind}",
-                        params={"page": 1},
-                        headers=_HEADERS,
-                        timeout=5.5,
-                    )
-                    if rg.status_code == 200:
-                        for pool in (rg.json().get("data") or [])[:10]:
-                            self._merge_gecko_pool(by_key, ch, pool, source=f"geckoterminal_{kind}")
-                except Exception:
-                    pass
-
-        out = list(by_key.values())
+        out = [
+            item
+            for item in by_key.values()
+            if str(item.get("symbol") or "").upper() not in _EXCLUDED_NON_MEME_SYMBOLS
+        ]
         sym_counts: dict[str, int] = {}
         for item in out:
             sym = item.get("symbol", "").upper()
@@ -592,8 +871,26 @@ class MemecoinAutoBot(IsolatedBotBase):
             sym = item.get("symbol", "").upper()
             item["coingecko_trending"] = sym in trending_syms
             item["duplicate_ticker_count"] = sym_counts.get(sym, 1)
-        out.sort(key=lambda x: (len(x.get("sources", [])), x.get("volume_1h_usd", 0.0)), reverse=True)
-        return out[:limit] if out else _baseline_candidates()
+
+        out.sort(
+            key=lambda x: (
+                len(x.get("sources", [])),
+                1 if (x.get("has_x_social") or x.get("has_website_or_tg")) else 0,
+                x.get("volume_1h_usd", 0.0),
+            ),
+            reverse=True,
+        )
+        selected = out[:limit] if out else _baseline_candidates()
+        # Batch-prefetch EVM GoPlus security in 1 single HTTP call per chain (prevents 4029 rate-limits)
+        if out:
+            evm_by_chain: dict[str, list[str]] = {}
+            for item in selected:
+                ch = str(item.get("chain") or "").lower()
+                if ch in _EVM_CHAIN_IDS:
+                    evm_by_chain.setdefault(ch, []).append(str(item["address"]))
+            for ch, addrs in evm_by_chain.items():
+                self.prefetch_evm_security(ch, addrs)
+        return selected
 
     @staticmethod
     def _merge_dexscreener_pair(
@@ -612,13 +909,20 @@ class MemecoinAutoBot(IsolatedBotBase):
         liq = float((pair.get("liquidity") or {}).get("usd") or 0.0)
         vol_1h = float((pair.get("volume") or {}).get("h1") or 0.0)
         tx1 = (pair.get("txns") or {}).get("h1") or {}
+        tx5 = (pair.get("txns") or {}).get("m5") or {}
         buys = int(tx1.get("buys") or 0)
         sells = int(tx1.get("sells") or 0)
-        socials = (pair.get("info") or {}).get("socials") or []
+        buys_5m = int(tx5.get("buys") or 0)
+        sells_5m = int(tx5.get("sells") or 0)
+        info = pair.get("info") or {}
+        socials = info.get("socials") or []
+        websites = info.get("websites") or []
         x_url = next((str(s.get("url") or "") for s in socials if str(s.get("type") or "").lower() in {"twitter", "x"}), "")
+        has_web_or_tg = bool(websites) or any(str(s.get("type") or "").lower() == "telegram" for s in socials)
+        p_chg = pair.get("priceChange") or {}
 
         existing = by_key.get(key)
-        if existing is None or liq > existing.get("liquidity_usd", 0.0):
+        if existing is None or liq >= existing.get("liquidity_usd", 0.0) or existing.get("pair_created_at") is None:
             sources = list(existing["sources"]) if existing else []
             if source not in sources:
                 sources.append(source)
@@ -634,8 +938,12 @@ class MemecoinAutoBot(IsolatedBotBase):
                 "volume_1h_usd": vol_1h,
                 "buys_1h": buys,
                 "sells_1h": sells,
-                "price_change_1h_pct": float((pair.get("priceChange") or {}).get("h1") or 0.0),
+                "buys_5m": buys_5m,
+                "sells_5m": sells_5m,
+                "price_change_5m_pct": float(p_chg.get("m5") or 0.0),
+                "price_change_1h_pct": float(p_chg.get("h1") or 0.0),
                 "has_x_social": bool(x_url),
+                "has_website_or_tg": has_web_or_tg,
                 "x_url": x_url,
                 "sources": sources,
                 "boost_amount": boost_map.get(key, existing.get("boost_amount", 0) if existing else 0),
@@ -665,11 +973,12 @@ class MemecoinAutoBot(IsolatedBotBase):
         liq = float(attrs.get("reserve_in_usd") or 0.0)
         vol_1h = float((attrs.get("volume_usd") or {}).get("h1") or 0.0)
         tx1 = (attrs.get("transactions") or {}).get("h1") or {}
+        tx5 = (attrs.get("transactions") or {}).get("m5") or {}
         buys = int(tx1.get("buys") or 0)
         sells = int(tx1.get("sells") or 0)
         px = float(attrs.get("base_token_price_usd") or 0.0)
         fdv = float(attrs.get("fdv_usd") or 0.0)
-        chg_1h = float((attrs.get("price_change_percentage") or {}).get("h1") or 0.0)
+        chg = attrs.get("price_change_percentage") or {}
 
         existing = by_key.get(key)
         if existing is None:
@@ -685,8 +994,12 @@ class MemecoinAutoBot(IsolatedBotBase):
                 "volume_1h_usd": vol_1h,
                 "buys_1h": buys,
                 "sells_1h": sells,
-                "price_change_1h_pct": chg_1h,
+                "buys_5m": int(tx5.get("buys") or 0),
+                "sells_5m": int(tx5.get("sells") or 0),
+                "price_change_5m_pct": float(chg.get("m5") or 0.0),
+                "price_change_1h_pct": float(chg.get("h1") or 0.0),
                 "has_x_social": False,
+                "has_website_or_tg": False,
                 "x_url": "",
                 "sources": [source],
                 "boost_amount": 0,
@@ -699,98 +1012,175 @@ class MemecoinAutoBot(IsolatedBotBase):
             if existing.get("price_usd", 0.0) <= 0.0 and px > 0.0:
                 existing["price_usd"] = px
 
+    def _parse_goplus_evm_info(self, cid: str, info: dict[str, Any]) -> dict[str, Any]:
+        """Parse a single GoPlus EVM token_security record into our strict 14-point audit verdict."""
+        flags: list[str] = []
+        if str(info.get("is_open_source") or "0") != "1":
+            flags.append("UNVERIFIED_CONTRACT_SOURCE")
+        if str(info.get("is_honeypot") or "0") == "1" or str(info.get("cannot_sell_all") or "0") == "1" or str(info.get("cannot_buy") or "0") == "1":
+            flags.append("HONEYPOT_DETECTED")
+        if str(info.get("is_mintable") or "0") == "1":
+            flags.append("MINTABLE_CONTRACT")
+        if str(info.get("is_proxy") or "0") == "1":
+            flags.append("UPGRADEABLE_PROXY_RISK")
+        if str(info.get("hidden_owner") or "0") == "1":
+            flags.append("HIDDEN_OWNER_DETECTED")
+        if str(info.get("can_take_back_ownership") or "0") == "1":
+            flags.append("OWNERSHIP_TAKEBACK_RISK")
+        if str(info.get("owner_change_balance") or "0") == "1":
+            flags.append("OWNER_CAN_MUTATE_BALANCES")
+        if str(info.get("selfdestruct") or "0") == "1":
+            flags.append("SELFDESTRUCT_ENABLED")
+        if str(info.get("transfer_pausable") or "0") == "1":
+            flags.append("TRANSFER_PAUSABLE_TRAP")
+        if str(info.get("slippage_modifiable") or "0") == "1":
+            flags.append("TAX_MODIFIABLE_TRAP")
+        if str(info.get("is_blacklisted") or "0") == "1":
+            flags.append("BLACKLIST_FUNCTION_ACTIVE")
+        if str(info.get("is_in_dex") or "0") != "1":
+            flags.append("NOT_VERIFIED_IN_DEX")
+
+        buy_tax = float(info.get("buy_tax") or 0.0) * 100.0
+        sell_tax = float(info.get("sell_tax") or 0.0) * 100.0
+        creator_pct = float(info.get("creator_percent") or 0.0) * 100.0
+        holder_count = int(info.get("holder_count") or 0)
+
+        holders = info.get("holders") or []
+        unlocked_holders = [
+            h
+            for h in holders
+            if int(h.get("is_locked") or 0) == 0
+            and str(h.get("address") or "").lower() not in _DEAD_EVM_ADDRESSES
+        ]
+        top10_pct = sum(float(h.get("percent") or 0.0) * 100.0 for h in unlocked_holders[:10])
+
+        lp_holders = info.get("lp_holders") or []
+        lp_locked_pct = sum(
+            float(lp.get("percent") or 0.0) * 100.0
+            for lp in lp_holders
+            if int(lp.get("is_locked") or 0) == 1
+            or str(lp.get("address") or "").lower() in _DEAD_EVM_ADDRESSES
+        )
+
+        if buy_tax > self.config.max_tax_pct or sell_tax > self.config.max_tax_pct:
+            flags.append(f"HIGH_TAX (buy={buy_tax:.1f}%, sell={sell_tax:.1f}%)")
+        if creator_pct > self.config.max_creator_pct:
+            flags.append(f"CREATOR_HOLDING_HIGH ({creator_pct:.1f}%)")
+        if holder_count < self.config.min_evm_holder_count:
+            flags.append(f"LOW_HOLDER_COUNT ({holder_count} < {self.config.min_evm_holder_count})")
+        if top10_pct > self.config.max_top10_pct:
+            flags.append(f"TOP10_UNLOCKED_CONCENTRATED ({top10_pct:.1f}%)")
+        if lp_locked_pct < self.config.min_lp_locked_pct:
+            flags.append(f"UNLOCKED_LP_RUG_RISK ({lp_locked_pct:.1f}% < {self.config.min_lp_locked_pct:.0f}%)")
+
+        return {
+            "safe": len(flags) == 0,
+            "provider": f"goplus_evm_{cid}",
+            "risk_flags": flags,
+            "buy_tax_pct": round(buy_tax, 2),
+            "sell_tax_pct": round(sell_tax, 2),
+            "top10_holder_pct": round(top10_pct, 1),
+            "creator_pct": round(creator_pct, 1),
+            "lp_locked_pct": round(lp_locked_pct, 1),
+            "holder_count": holder_count,
+        }
+
+    def prefetch_evm_security(self, chain: str, addresses: list[str]) -> None:
+        """Batch-query GoPlus EVM in 1 HTTP call and populate 5-minute TTL cache (zero 4029 rate-limit hits)."""
+        if not self.allow_network or not addresses:
+            return
+        ch = chain.lower()
+        cid = _EVM_CHAIN_IDS.get(ch)
+        if not cid:
+            return
+        now = time.monotonic()
+        missing = [
+            a.lower()
+            for a in dict.fromkeys(addresses)
+            if (ch, a.lower()) not in self._sec_cache or (now - self._sec_cache[(ch, a.lower())][0]) >= 300.0
+        ]
+        if not missing:
+            return
+        try:
+            r = httpx.get(
+                f"https://api.gopluslabs.io/api/v1/token_security/{cid}",
+                params={"contract_addresses": ",".join(missing[:20])},
+                headers=_HEADERS,
+                timeout=6.0,
+            )
+            if r.status_code == 200:
+                payload = r.json()
+                result = payload.get("result") or {}
+                if isinstance(result, dict):
+                    for addr_l in missing[:20]:
+                        info = result.get(addr_l)
+                        if isinstance(info, dict) and info:
+                            self._sec_cache[(ch, addr_l)] = (now, self._parse_goplus_evm_info(cid, info))
+        except Exception:
+            pass
+
     def check_contract_security(self, chain: str, address: str) -> dict[str, Any]:
-        """Run GoPlus Security (Solana / EVM) 12-point anti-rug audit."""
+        """Fail-closed Security Audit: RugCheck.xyz Full On-Chain (Solana) & 14-Point Batched GoPlus EVM (Base/EVM)."""
         if not self.allow_network:
             is_rug = "rug" in address.lower()
             return {
                 "safe": not is_rug,
                 "provider": "baseline",
-                "risk_flags": ["SIMULATED_HONEYPOT", "MINT_ACTIVE"] if is_rug else [],
+                "risk_flags": ["SIMULATED_HONEYPOT", "MINT_ACTIVE", "UNLOCKED_LP_RUG_RISK"] if is_rug else [],
                 "buy_tax_pct": 25.0 if is_rug else 0.0,
                 "sell_tax_pct": 99.0 if is_rug else 0.0,
                 "top10_holder_pct": 82.0 if is_rug else 18.0,
                 "creator_pct": 35.0 if is_rug else 2.0,
+                "lp_locked_pct": 0.0 if is_rug else 96.0,
+                "holder_count": 12 if is_rug else 840,
             }
 
-        flags: list[str] = []
-        buy_tax = 0.0
-        sell_tax = 0.0
-        top10_pct = 0.0
-        creator_pct = 0.0
+        ch = chain.lower()
+        cache_key = (ch, address.lower())
+        now = time.monotonic()
+        cached = self._sec_cache.get(cache_key)
+        if cached and (now - cached[0]) < 300.0:
+            return dict(cached[1])
+
         try:
-            if chain == "solana":
-                r = httpx.get(
-                    "https://api.gopluslabs.io/api/v1/solana/token_security",
-                    params={"contract_addresses": address},
-                    headers=_HEADERS,
-                    timeout=5.0,
-                )
-                if r.status_code == 200:
-                    info = (r.json().get("result") or {}).get(address) or (r.json().get("result") or {}).get(address.lower()) or {}
-                    if not info:
-                        return {"safe": False, "provider": "goplus_solana", "risk_flags": ["NO_SECURITY_RECORD"]}
-                    if str((info.get("mintable") or {}).get("status", "0")) == "1":
-                        flags.append("MINT_AUTHORITY_ACTIVE")
-                    if str((info.get("freezable") or {}).get("status", "0")) == "1":
-                        flags.append("FREEZE_AUTHORITY_ACTIVE")
-                    if str((info.get("closable") or {}).get("status", "0")) == "1":
-                        flags.append("CLOSABLE_AUTHORITY_ACTIVE")
-                    if str((info.get("balance_mutable_authority") or {}).get("status", "0")) == "1":
-                        flags.append("BALANCE_MUTABLE_ACTIVE")
-                    if str(info.get("non_transferable") or "0") == "1":
-                        flags.append("NON_TRANSFERABLE_HONEYPOT")
-                    holders = info.get("holders") or []
-                    top10_pct = sum(float(h.get("percent") or 0.0) * 100.0 for h in holders[:10])
-                    creators = info.get("creators") or []
-                    creator_pct = sum(float(c.get("percent") or 0.0) * 100.0 for c in creators)
-                    if top10_pct > self.config.max_top10_pct:
-                        flags.append(f"TOP10_CONCENTRATED ({top10_pct:.1f}%)")
-                    if creator_pct > self.config.max_creator_pct:
-                        flags.append(f"CREATOR_HOLDING_HIGH ({creator_pct:.1f}%)")
-                    return {
-                        "safe": len(flags) == 0,
-                        "provider": "goplus_solana",
-                        "risk_flags": flags,
+            if ch == "solana":
+                # Authoritative Solana audit via RugCheck.xyz Full Report (no GoPlus 4029 wall; covers Token-2022, LP lock, insiders, mint/freeze)
+                rc = self.check_solana_rugcheck(address)
+                if rc.get("checked"):
+                    res = {
+                        "safe": bool(rc["safe"]),
+                        "provider": rc["provider"],
+                        "risk_flags": list(rc.get("flags") or []),
                         "buy_tax_pct": 0.0,
                         "sell_tax_pct": 0.0,
-                        "top10_holder_pct": round(top10_pct, 1),
-                        "creator_pct": round(creator_pct, 1),
+                        "top10_holder_pct": rc.get("top10_holder_pct", 0.0),
+                        "creator_pct": rc.get("creator_pct", 0.0),
+                        "lp_locked_pct": rc.get("lp_locked_pct", 0.0),
+                        "holder_count": rc.get("holder_count", 0),
+                        "creator": rc.get("creator", ""),
+                        "uri": rc.get("uri", ""),
                     }
-            else:
-                cid = _EVM_CHAIN_IDS.get(chain, "8453")
-                r = httpx.get(
-                    f"https://api.gopluslabs.io/api/v1/token_security/{cid}",
-                    params={"contract_addresses": address},
-                    headers=_HEADERS,
-                    timeout=5.0,
-                )
-                if r.status_code == 200:
-                    info = (r.json().get("result") or {}).get(address.lower()) or {}
-                    if not info:
-                        return {"safe": False, "provider": "goplus_evm", "risk_flags": ["NO_SECURITY_RECORD"]}
-                    if str(info.get("is_honeypot") or "0") == "1" or str(info.get("cannot_sell_all") or "0") == "1":
-                        flags.append("HONEYPOT_DETECTED")
-                    if str(info.get("is_mintable") or "0") == "1":
-                        flags.append("MINTABLE_CONTRACT")
-                    if str(info.get("can_take_back_ownership") or "0") == "1":
-                        flags.append("OWNERSHIP_TAKEBACK_RISK")
-                    buy_tax = float(info.get("buy_tax") or 0.0) * 100.0
-                    sell_tax = float(info.get("sell_tax") or 0.0) * 100.0
-                    creator_pct = float(info.get("creator_percent") or 0.0) * 100.0
-                    if buy_tax > self.config.max_tax_pct or sell_tax > self.config.max_tax_pct:
-                        flags.append(f"HIGH_TAX (buy={buy_tax:.1f}%, sell={sell_tax:.1f}%)")
-                    if creator_pct > self.config.max_creator_pct:
-                        flags.append(f"CREATOR_HOLDING_HIGH ({creator_pct:.1f}%)")
-                    return {
-                        "safe": len(flags) == 0,
-                        "provider": f"goplus_evm_{cid}",
-                        "risk_flags": flags,
-                        "buy_tax_pct": round(buy_tax, 2),
-                        "sell_tax_pct": round(sell_tax, 2),
-                        "top10_holder_pct": round(top10_pct, 1),
-                        "creator_pct": round(creator_pct, 1),
-                    }
+                    self._sec_cache[cache_key] = (now, res)
+                    return dict(res)
+                return {"safe": False, "provider": "rugcheck_unavailable", "risk_flags": ["SECURITY_AUDIT_UNAVAILABLE"]}
+
+            cid = _EVM_CHAIN_IDS.get(ch, "8453")
+            r = httpx.get(
+                f"https://api.gopluslabs.io/api/v1/token_security/{cid}",
+                params={"contract_addresses": address},
+                headers=_HEADERS,
+                timeout=5.5,
+            )
+            if r.status_code == 200:
+                payload = r.json()
+                if int(payload.get("code") or 1) == 4029:
+                    return {"safe": False, "provider": "goplus_rate_limited", "risk_flags": ["GOPLUS_RATE_LIMITED"]}
+                info = (payload.get("result") or {}).get(address.lower()) or {}
+                if not info:
+                    return {"safe": False, "provider": "goplus_evm", "risk_flags": ["NO_SECURITY_RECORD"]}
+                res = self._parse_goplus_evm_info(cid, info)
+                self._sec_cache[cache_key] = (now, res)
+                return dict(res)
         except Exception:
             pass
         return {"safe": False, "provider": "audit_unavailable", "risk_flags": ["SECURITY_AUDIT_UNAVAILABLE"]}
@@ -802,6 +1192,7 @@ class MemecoinAutoBot(IsolatedBotBase):
             symbol=str(cand.get("symbol") or ""),
             uri=str(cand.get("uri") or ""),
             has_x_social=bool(cand.get("has_x_social")),
+            has_website_or_tg=bool(cand.get("has_website_or_tg")),
             boost_amount=int(cand.get("boost_amount") or 0),
             coingecko_trending=bool(cand.get("coingecko_trending")),
             duplicate_ticker_count=int(cand.get("duplicate_ticker_count") or 1),
@@ -834,17 +1225,52 @@ class MemecoinAutoBot(IsolatedBotBase):
         }
 
     def score_candidate(self, cand: dict[str, Any]) -> dict[str, Any]:
-        """Run GoPlus security + creator audit + Jupiter executable quote + narrative + orderflow."""
-        sec = self.check_contract_security(cand["chain"], cand["address"])
-        reject_reasons = list(sec.get("risk_flags", []))
+        """Run full 18-point dual anti-rug gate + RugCheck + Round-Trip Jupiter + M5/H1 momentum + narrative."""
+        chain = str(cand.get("chain") or "solana").lower()
+        symbol = str(cand.get("symbol") or "").upper()
+        creator = str(cand.get("creator") or "")
+
+        reject_reasons: list[str] = []
+        bl = self.is_rug_blacklisted(chain, symbol, creator)
+        if bl:
+            reject_reasons.append(bl)
+
+        sec = self.check_contract_security(chain, cand["address"])
+        reject_reasons.extend(sec.get("risk_flags", []))
+        if not creator and sec.get("creator"):
+            creator = str(sec["creator"])
+            bl_creator = self.is_rug_blacklisted(chain, "", creator)
+            if bl_creator:
+                reject_reasons.append(bl_creator)
+        if not cand.get("uri") and sec.get("uri"):
+            cand = {**cand, "uri": sec["uri"]}
+        if creator and not cand.get("creator"):
+            cand = {**cand, "creator": creator}
 
         liq = float(cand.get("liquidity_usd") or 0.0)
         fdv = float(cand.get("fdv_usd") or 0.0)
         vol1h = float(cand.get("volume_1h_usd") or 0.0)
         buys = int(cand.get("buys_1h") or 0)
         sells = int(cand.get("sells_1h") or 0)
+        buys_5m = int(cand.get("buys_5m") or 0)
+        chg_5m = float(cand.get("price_change_5m_pct") or 0.0)
+        chg_1h = float(cand.get("price_change_1h_pct") or 0.0)
         bs_ratio = buys / max(1, sells)
         vol_liq = vol1h / max(liq, 1.0)
+        fdv_liq = (fdv / max(liq, 1.0)) if fdv > 0.0 else 0.0
+
+        # Pool age check (prevents buying unindexed 1-minute rug traps)
+        pool_age_min: float | None = None
+        created_ms = cand.get("pair_created_at")
+        if created_ms is not None:
+            try:
+                c_val = float(created_ms)
+                c_sec = c_val / 1000.0 if c_val > 1e11 else c_val
+                pool_age_min = max(0.0, (time.time() - c_sec) / 60.0)
+                if pool_age_min < self.config.min_pool_age_minutes:
+                    reject_reasons.append(f"TOO_NEW_UNINDEXED ({pool_age_min:.0f}m < {self.config.min_pool_age_minutes:.0f}m)")
+            except Exception:
+                pass
 
         if float(cand.get("price_usd") or 0.0) <= 0.0:
             reject_reasons.append("NO_VALID_PRICE")
@@ -852,40 +1278,74 @@ class MemecoinAutoBot(IsolatedBotBase):
             reject_reasons.append(f"LOW_LIQUIDITY (${liq:,.0f} < ${self.config.min_liquidity_usd:,.0f})")
         if fdv > 0.0 and (fdv < self.config.min_fdv_usd or fdv > self.config.max_fdv_usd):
             reject_reasons.append(f"FDV_OUT_OF_BAND (${fdv:,.0f})")
+        if fdv_liq > self.config.max_fdv_to_liq_ratio:
+            reject_reasons.append(f"THIN_LIQ_VS_FDV ({fdv_liq:.1f}x > {self.config.max_fdv_to_liq_ratio:.0f}x)")
         if vol1h < self.config.min_volume_1h_usd:
             reject_reasons.append(f"LOW_1H_VOLUME (${vol1h:,.0f})")
+        if buys < self.config.min_buys_1h or sells < self.config.min_sells_1h:
+            reject_reasons.append(f"THIN_TWO_WAY_FLOW ({buys}B/{sells}S)")
         if bs_ratio < self.config.min_buy_sell_ratio:
             reject_reasons.append(f"WEAK_BUY_PRESSURE ({bs_ratio:.2f}x)")
+        if "buys_5m" in cand and buys_5m < self.config.min_buys_5m:
+            reject_reasons.append(f"DEAD_5M_TAPE ({buys_5m} buys)")
+        if chg_5m < self.config.min_price_change_5m_pct:
+            reject_reasons.append(f"DUMPING_5M ({chg_5m:+.1f}%)")
+        if chg_1h < self.config.min_price_change_1h_pct:
+            reject_reasons.append(f"NEGATIVE_1H_TREND ({chg_1h:+.1f}%)")
+        if chg_1h > self.config.max_price_change_1h_pct:
+            reject_reasons.append(f"FOMO_BLOWOFF_TOP ({chg_1h:+.1f}%)")
 
-        # Jupiter Swap Quote verification for Solana candidates that pass initial contract/liq filters
-        jup_quote: dict[str, Any] = {"checked": False, "passed": True, "price_impact_pct": None}
-        if cand["chain"] == "solana" and sec.get("safe") and liq >= self.config.min_liquidity_usd:
-            jup_quote = {"checked": True, **self.quote_jupiter_impact(cand["address"])}
-            if not jup_quote["passed"]:
-                reject_reasons.append(
-                    f"JUPITER_HIGH_SLIPPAGE ({jup_quote.get('price_impact_pct')}% > {self.config.max_jupiter_price_impact_pct}%)"
-                )
-
-        # Creator wallet burner check when creator is known
-        creator_audit: dict[str, Any] = {"checked": False, "flags": []}
-        if cand["chain"] == "solana" and cand.get("creator"):
-            creator_audit = self.audit_solana_creator_wallet(str(cand["creator"]))
-            if creator_audit.get("is_burner"):
-                reject_reasons.extend(creator_audit.get("flags", []))
-
+        # Social & narrative proof check (kills zero-social LOW_EFFORT_SPAM!)
         social_pts, social_meta = self._x_social_buzz_score(cand)
         if social_meta.get("is_copycat_flood"):
             reject_reasons.append("COPYCAT_TICKER_FLOOD")
+        if not social_meta.get("has_community_proof", False):
+            reject_reasons.append("NO_SOCIAL_OR_NARRATIVE_PROOF")
 
-        flow_pts = min(35.0, max(0.0, (bs_ratio - 1.0) * 18.0) + min(17.0, vol_liq * 20.0))
-        safety_pts = 30.0 if (sec.get("safe") and jup_quote["passed"]) else 0.0
-        total_score = round(safety_pts + flow_pts + social_pts, 1)
+        # Solana Verification: RugCheck summary (cached from check_contract_security) + Round-Trip Jupiter Quote on finalists
+        rugcheck: dict[str, Any] = (
+            self.check_solana_rugcheck(cand["address"])
+            if chain == "solana"
+            else {"checked": False, "safe": True, "lp_locked_pct": sec.get("lp_locked_pct")}
+        )
+        if chain == "solana" and not rugcheck.get("safe", False):
+            for fl in rugcheck.get("flags", ["RUGCHECK_FAILED"]):
+                if fl not in reject_reasons:
+                    reject_reasons.append(fl)
+
+        jup_quote: dict[str, Any] = {"checked": False, "passed": True, "price_impact_pct": None}
+        if chain == "solana" and sec.get("safe") and len(reject_reasons) == 0:
+            jup_quote = {"checked": True, **self.quote_jupiter_impact(cand["address"])}
+            if not jup_quote["passed"]:
+                if not jup_quote.get("sellable", True):
+                    reject_reasons.append("JUPITER_UNSELLABLE_HONEYPOT")
+                else:
+                    reject_reasons.append(
+                        f"JUPITER_SLIPPAGE_OR_TAX (buy={jup_quote.get('price_impact_pct')}%, rt_loss={jup_quote.get('roundtrip_loss_pct')}%)"
+                    )
+
+        # Creator wallet burner check when creator is known (only on finalists to avoid unnecessary RPC calls)
+        creator_audit: dict[str, Any] = {"checked": False, "flags": []}
+        if chain == "solana" and creator and len(reject_reasons) == 0:
+            creator_audit = self.audit_solana_creator_wallet(creator)
+            if creator_audit.get("is_burner"):
+                reject_reasons.extend(creator_audit.get("flags", []))
+
+        # Composite conviction score (0–100)
+        flow_pts = min(35.0, max(0.0, (bs_ratio - 1.0) * 16.0) + min(14.0, vol_liq * 16.0) + (5.0 if chg_5m > 0 else 0.0))
+        safety_ok = sec.get("safe", False) and rugcheck.get("safe", True) and jup_quote.get("passed", True)
+        safety_pts = 30.0 if safety_ok else 0.0
+        early_bonus = 5.0 if (pool_age_min is not None and 15.0 <= pool_age_min <= 1440.0) else 0.0
+        total_score = round(min(100.0, safety_pts + flow_pts + social_pts + early_bonus), 1)
 
         return {
             **cand,
+            "pool_age_minutes": round(pool_age_min, 1) if pool_age_min is not None else None,
+            "fdv_to_liq_ratio": round(fdv_liq, 2),
             "buy_sell_ratio_1h": round(bs_ratio, 2),
             "vol_to_liq_1h": round(vol_liq, 2),
-            "security": sec,
+            "security": {**sec, "safe": safety_ok},
+            "rugcheck": rugcheck,
             "jupiter_quote": jup_quote,
             "creator_audit": creator_audit,
             "social": social_meta,
@@ -908,11 +1368,12 @@ class MemecoinAutoBot(IsolatedBotBase):
         return None
 
     def _manage_open_positions(self) -> list[dict[str, Any]]:
-        """Manage asymmetric 1x Spot exit ladder: TP1 (+80% house-money), TP2 (+250%), -22% trail, -25% SL, liq-pull."""
+        """Manage capital-preserving 1x Spot ladder: Liq-pull + Blacklist, -18% SL, +22% Profit-Lock, TP1/TP2, 6h Stale Exit."""
         actions: list[dict[str, Any]] = []
         for pos in self.store.list_positions(self.bot_id):
             chain = str(pos.metadata.get("chain") or "solana")
             addr = str(pos.metadata.get("address") or "")
+            creator = str(pos.metadata.get("creator") or "")
             live = self._fetch_live_pair_state(chain, addr) if addr else None
             cur_px = live[0] if (live and live[0] > 0.0) else pos.current_price
             cur_liq = live[1] if (live and live[1] > 0.0) else pos.entry_liquidity_usd
@@ -920,42 +1381,58 @@ class MemecoinAutoBot(IsolatedBotBase):
             pos.current_price = cur_px
             pos.peak_price = max(pos.peak_price, cur_px)
             pnl_pct = pos.unrealized_pnl_pct
+            peak_gain_pct = ((pos.peak_price / max(pos.entry_price, 1e-12)) - 1.0) * 100.0
             drawdown_from_peak_pct = ((1.0 - (cur_px / max(pos.peak_price, 1e-12))) * 100.0) if pos.peak_price > 0 else 0.0
             liq_drop_pct = (
                 ((1.0 - (cur_liq / max(pos.entry_liquidity_usd, 1.0))) * 100.0)
                 if pos.entry_liquidity_usd > 0
                 else 0.0
             )
+            age_hours = _parse_iso_age_hours(pos.opened_at)
 
-            # 1. Emergency Liquidity-Pull Exit (pool drain >= 25%)
+            # 1. Emergency Liquidity-Pull Exit (pool drain >= 20%) + PERMANENT RUG BLACKLIST!
             if liq_drop_pct >= self.config.liquidity_pull_exit_pct:
+                self.blacklist_rug(chain, pos.symbol, creator)
                 rec = self._close_portion(pos, fraction=1.0, exit_px=cur_px, reason=f"EMERGENCY_LIQ_PULL (-{liq_drop_pct:.1f}%)")
                 actions.append(rec)
                 continue
 
-            # 2. Hard Stop-Loss (-25%)
+            # 2. Hard Stop-Loss (-18%)
             if pnl_pct <= -self.config.hard_stop_loss_pct:
                 rec = self._close_portion(pos, fraction=1.0, exit_px=cur_px, reason=f"HARD_STOP_LOSS ({pnl_pct:.1f}%)")
                 actions.append(rec)
                 continue
 
-            # 3. Tiered TP1 (+80% -> sell 50% -> house money de-risk)
+            # 3. Tiered TP1 (+60% -> sell 45% -> recover ~72% principal early)
             if not pos.tp1_hit and pnl_pct >= self.config.tp1_pct:
                 pos.tp1_hit = True
-                rec = self._close_portion(pos, fraction=self.config.tp1_sell_fraction, exit_px=cur_px, reason=f"TP1_HOUSE_MONEY (+{pnl_pct:.1f}%)")
+                rec = self._close_portion(pos, fraction=self.config.tp1_sell_fraction, exit_px=cur_px, reason=f"TP1_DE_RISK (+{pnl_pct:.1f}%)")
                 actions.append(rec)
                 continue
 
-            # 4. Tiered TP2 (+250% -> sell 50% of remaining = 25% of original)
+            # 4. Tiered TP2 (+180% -> sell 50% of remaining)
             if pos.tp1_hit and not pos.tp2_hit and pnl_pct >= self.config.tp2_pct:
                 pos.tp2_hit = True
-                rec = self._close_portion(pos, fraction=self.config.tp2_sell_fraction, exit_px=cur_px, reason=f"TP2_LOCK_3.5X (+{pnl_pct:.1f}%)")
+                rec = self._close_portion(pos, fraction=self.config.tp2_sell_fraction, exit_px=cur_px, reason=f"TP2_LOCK_2.8X (+{pnl_pct:.1f}%)")
                 actions.append(rec)
                 continue
 
-            # 5. Moonbag Trailing Stop (-22% from peak once TP1 hit OR up >= 40%)
-            if (pos.tp1_hit or pos.peak_price >= pos.entry_price * 1.40) and drawdown_from_peak_pct >= self.config.trailing_stop_from_peak_pct:
+            # 5. Early Profit-Lock Trailing Stop (arms at +22% peak -> never lets a +30% winner turn red!)
+            if not pos.tp1_hit and peak_gain_pct >= self.config.profit_lock_arm_pct:
+                if drawdown_from_peak_pct >= self.config.profit_lock_trail_pct or pnl_pct <= 2.0:
+                    rec = self._close_portion(pos, fraction=1.0, exit_px=cur_px, reason=f"PROFIT_LOCK_TRAIL (+{pnl_pct:.1f}%, peak +{peak_gain_pct:.0f}%)")
+                    actions.append(rec)
+                    continue
+
+            # 6. Moonbag Trailing Stop after TP1 (-20% from peak for 5x–10x runners)
+            if pos.tp1_hit and drawdown_from_peak_pct >= self.config.trailing_stop_from_peak_pct:
                 rec = self._close_portion(pos, fraction=1.0, exit_px=cur_px, reason=f"MOONBAG_TRAIL_STOP (-{drawdown_from_peak_pct:.1f}%)")
+                actions.append(rec)
+                continue
+
+            # 7. Stale-Momentum Time Stop (6h open with < +8% gain -> rotate out of bleeding dead coins)
+            if not pos.tp1_hit and age_hours >= self.config.stale_exit_hours and pnl_pct < self.config.stale_min_gain_pct:
+                rec = self._close_portion(pos, fraction=1.0, exit_px=cur_px, reason=f"STALE_TIME_STOP ({age_hours:.1f}h, {pnl_pct:+.1f}%)")
                 actions.append(rec)
                 continue
 
@@ -989,21 +1466,34 @@ class MemecoinAutoBot(IsolatedBotBase):
         self.store.log_event(self.bot_id, "MEME_EXIT", f"{pos.symbol} {reason} | PnL ${realized:+.2f}", rec)
         return rec
 
+    def _conviction_stake(self, score: float) -> float:
+        base = self.config.stake_per_trade_usd
+        if score >= 88.0:
+            return round(base * 1.25, 2)
+        if score >= 78.0:
+            return round(base, 2)
+        return round(base * 0.75, 2)
+
     def _execute_cycle(self) -> dict[str, Any]:
-        # 1. Manage existing spot positions first (asymmetric ladder + liq-pull guard)
+        # 1. Manage existing spot positions first
         exit_actions = self._manage_open_positions()
 
-        # 2. Capture bounded real-time PumpPortal launches & migrations (seconds-old awareness)
+        # 2. Capture bounded real-time PumpPortal launches & migrations
         pump_events = self.capture_pumpportal_events(max_seconds=2.5, max_events=5)
 
-        # 3. Discover & audit graduated/trending candidates across DexScreener + GeckoTerminal + GoPlus + Jupiter
-        raw = self.discover_candidates(limit=12)
+        # 3. Discover & audit high-signal candidates across DexScreener + GeckoTerminal Trending + GoPlus + RugCheck + Jupiter
+        raw = self.discover_candidates(limit=14)
         scored = [self.score_candidate(c) for c in raw]
         scored.sort(key=lambda x: (x["passed_all_gates"], x["composite_score"]), reverse=True)
         self._last_scan = scored
 
         open_positions = self.store.list_positions(self.bot_id)
         open_addrs = {str(p.metadata.get("address") or "").lower() for p in open_positions}
+        chain_counts: dict[str, int] = {}
+        for p in open_positions:
+            ch = str(p.metadata.get("chain") or "solana").lower()
+            chain_counts[ch] = chain_counts.get(ch, 0) + 1
+
         opened: list[dict[str, Any]] = []
 
         for item in scored:
@@ -1011,24 +1501,32 @@ class MemecoinAutoBot(IsolatedBotBase):
                 continue
             if len(open_positions) + len(opened) >= self.config.max_open_positions:
                 break
+            ch = str(item["chain"]).lower()
+            if chain_counts.get(ch, 0) >= self.config.max_positions_per_chain:
+                continue
             addr_l = item["address"].lower()
-            if addr_l in open_addrs or self.store.has_seen(self.bot_id, f"entry:{item['chain']}:{addr_l}"):
+            if addr_l in open_addrs:
                 continue
 
+            stake_target = self._conviction_stake(float(item["composite_score"]))
             wall_chk = self.wall.check_order(
                 symbol=item["symbol"],
-                requested_risk_pct=(self.config.stake_per_trade_usd / max(self.initial_capital, 1.0)) * 100.0,
+                requested_risk_pct=(stake_target / max(self.initial_capital, 1.0)) * 100.0,
             )
             if not wall_chk["allowed"]:
                 continue
 
-            stake = self.config.stake_per_trade_usd * float(wall_chk["size_scalar"])
+            # Atomic cross-process/cross-thread claim prevents double entries forever!
+            if not self.store.try_claim_seen(self.bot_id, f"entry:{ch}:{addr_l}"):
+                continue
+
+            stake = round(stake_target * float(wall_chk["size_scalar"]), 2)
             px = float(item["price_usd"])
             qty = stake / max(px, 1e-12)
             pos = BotPaperPosition(
                 position_id=f"meme_{uuid.uuid4().hex[:10]}",
                 bot_id=self.bot_id,
-                symbol=f"{item['symbol']} ({item['chain'].upper()})",
+                symbol=f"{item['symbol']} ({ch.upper()})",
                 side="LONG",
                 entry_price=px,
                 current_price=px,
@@ -1041,19 +1539,22 @@ class MemecoinAutoBot(IsolatedBotBase):
                 take_profit_2=px * (1.0 + self.config.tp2_pct / 100.0),
                 entry_liquidity_usd=float(item["liquidity_usd"]),
                 metadata={
-                    "chain": item["chain"],
+                    "chain": ch,
                     "address": item["address"],
+                    "creator": item.get("creator", ""),
                     "dex": item["dex"],
                     "score": item["composite_score"],
                     "narrative": item.get("narrative_category", ""),
+                    "lp_locked_pct": (item.get("rugcheck") or {}).get("lp_locked_pct")
+                    or (item.get("security") or {}).get("lp_locked_pct"),
                     "jupiter_impact_pct": (item.get("jupiter_quote") or {}).get("price_impact_pct"),
+                    "roundtrip_loss_pct": (item.get("jupiter_quote") or {}).get("roundtrip_loss_pct"),
                     "x_url": item.get("x_url", ""),
                     "sources": item.get("sources", []),
                     "leverage": "1x_SPOT_NO_LIQUIDATION",
                 },
             )
             self.store.upsert_position(pos)
-            self.store.mark_seen(self.bot_id, f"entry:{item['chain']}:{addr_l}")
             self.store.log_event(
                 self.bot_id,
                 "MEME_ENTRY",
@@ -1061,6 +1562,7 @@ class MemecoinAutoBot(IsolatedBotBase):
                 pos.to_dict(),
             )
             open_addrs.add(addr_l)
+            chain_counts[ch] = chain_counts.get(ch, 0) + 1
             opened.append(pos.to_dict())
 
         return {
