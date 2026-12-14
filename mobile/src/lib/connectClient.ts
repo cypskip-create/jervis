@@ -324,6 +324,75 @@ export async function resolveHostFromDiscovery(session: ConnectSession): Promise
   }
 }
 
+/**
+ * Open an instant WebSocket push channel to our Cloudflare Durable Object (`/_connect/watch/:hostId`).
+ * The exact millisecond your laptop's Jervis Desktop App comes online and passes its tunnel 200-OK check,
+ * the Durable Object pushes `{ type: "host_online", tunnel_url, lan_url }` in <50ms (zero polling delay!).
+ */
+export function watchHostOnline(
+  session: ConnectSession,
+  onHostOnline: (update: { tunnelUrl?: string; lanUrl?: string; hostName?: string }) => void
+): () => void {
+  const disc = (session.discoveryUrl || detectDiscoveryOrigin() || '').replace(/\/+$/, '');
+  if (!disc || !session.hostId || session.hostId === 'local-host') {
+    return () => {};
+  }
+  const wsUrl = `${disc.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:')}/_connect/watch/${encodeURIComponent(session.hostId)}`;
+  let ws: WebSocket | null = null;
+  let pingTimer: number | null = null;
+  let closed = false;
+
+  const connect = () => {
+    if (closed) return;
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => {
+        pingTimer = window.setInterval(() => {
+          try {
+            if (ws?.readyState === WebSocket.OPEN) ws.send('ping');
+          } catch {
+            // ignore
+          }
+        }, 25000);
+      };
+      ws.onmessage = (ev) => {
+        if (ev.data === 'pong') return;
+        try {
+          const msg = JSON.parse(String(ev.data));
+          if (msg?.online && (msg?.tunnel_url || msg?.lan_url)) {
+            onHostOnline({
+              tunnelUrl: msg.tunnel_url || undefined,
+              lanUrl: msg.lan_url || undefined,
+              hostName: msg.host_name || undefined,
+            });
+          }
+        } catch {
+          // ignore
+        }
+      };
+      ws.onclose = () => {
+        if (pingTimer !== null) {
+          window.clearInterval(pingTimer);
+          pingTimer = null;
+        }
+      };
+    } catch {
+      // fallback polling handles it cleanly
+    }
+  };
+
+  connect();
+  return () => {
+    closed = true;
+    if (pingTimer !== null) window.clearInterval(pingTimer);
+    try {
+      ws?.close();
+    } catch {
+      // ignore
+    }
+  };
+}
+
 export async function probeAndSelectBestRoute(session: ConnectSession): Promise<ConnectSession> {
   // First consult Cloudflare discovery registry (if configured) to pick up any fresh tunnel URL from Desktop App
   const hydrated = await resolveHostFromDiscovery(session);

@@ -498,6 +498,9 @@ def run_desktop_app(
         gw = getattr(app.state, "connect_gateway", None)
         if gw is not None:
             gw.port = actual_port
+            # Pre-warm outbound cloudflared HTTP/2 tunnel IN PARALLEL while uvicorn boots (~5s faster reconnect!)
+            if auto_connect_mobile:
+                gw.start_background_connect(auto_tunnel=True)
         uv_config = uvicorn.Config(
             app,
             host=host,
@@ -529,11 +532,9 @@ def run_desktop_app(
     print(f"Jervis Terminal Desktop starting at {base_url} ({acct_label})", flush=True)
     if not _wait_for_server(base_url, timeout_s=20.0):
         print(f"[Jervis Desktop] Local server did not respond within 20s at {base_url}", flush=True)
-
-    # Zero-terminal T3 Connect behavior: opening Jervis Desktop automatically exposes LAN
-    # + starts a silent managed Cloudflare tunnel + beacons live routes to your mobile app!
-    if auto_connect_mobile and gw is not None:
-        gw.start_background_connect(auto_tunnel=True)
+    elif auto_connect_mobile and gw is not None:
+        # Server is ready — immediately push fresh heartbeat so watching phones reconnect in <1s!
+        threading.Thread(target=gw.push_discovery_heartbeat, kwargs={"online": True}, daemon=True).start()
 
     win_title = f"Jervis Terminal — {acct_label}"
     frame = load_window_frame(resolved_data)

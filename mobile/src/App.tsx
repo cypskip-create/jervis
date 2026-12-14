@@ -9,9 +9,11 @@ import {
   probeAndSelectBestRoute,
   redeemPairingCode,
   saveConnectSession,
+  watchHostOnline,
 } from './lib/connectClient';
 import { ComposerSheet } from './components/ComposerSheet';
 import { EnvironmentsSheet, WelcomeConnectScreen } from './components/EnvironmentsSheet';
+import { QuickOrderSheet } from './components/QuickOrderSheet';
 import { WorkspaceTab, WorkspaceTabDock } from './components/WorkspaceTabDock';
 import { ConnectionStatusDot, DotState } from './components/ui/T3Primitives';
 import { BotsScreen } from './screens/BotsScreen';
@@ -64,6 +66,10 @@ export function App() {
 
   const [envOpen, setEnvOpen] = useState(false);
   const [composeOpen, setComposeOpen] = useState(false);
+  const [composeInitialPrompt, setComposeInitialPrompt] = useState<{ mode: 'command' | 'copilot'; text: string } | null>(null);
+  const [quickOrderSymbol, setQuickOrderSymbol] = useState<string | null>(null);
+  const [marketFocusSymbol, setMarketFocusSymbol] = useState<string | null>(null);
+  const [fearGreed, setFearGreed] = useState<any>(null);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<number | null>(null);
 
@@ -95,15 +101,16 @@ export function App() {
         if (opts?.forceMt5Sync) {
           await api.forceSync().catch(() => null);
         }
-        const [st, lab, wall, mkts, newsRes, predRes, tradesRes, analyticsRes] = await Promise.all([
+        const [st, lab, wall, mkts, newsRes, predRes, tradesRes, analyticsRes, fgRes] = await Promise.all([
           api.getState(),
           api.getBotsLabStatus().catch(() => null),
           api.getWallStatus().catch(() => null),
           api.getMarkets().catch(() => null),
-          api.getNews(25).catch(() => null),
+          api.getNews(35).catch(() => null),
           api.getPredictions().catch(() => null),
           api.getClosedTrades(20).catch(() => null),
           api.getAnalytics().catch(() => null),
+          api.getFearGreed().catch(() => null),
         ]);
         setState(st);
         setLastSyncedAt(Date.now());
@@ -111,6 +118,7 @@ export function App() {
         if (wall) setWallStatus(wall);
         if (tradesRes?.trades) setClosedTrades(tradesRes.trades);
         if (analyticsRes?.analytics) setAnalytics(analyticsRes.analytics);
+        if (fgRes?.fear_greed) setFearGreed(fgRes.fear_greed);
         setMarketBundle((prev) => ({
           markets: mkts?.markets ?? prev.markets,
           news: Array.isArray(newsRes?.headlines) ? newsRes.headlines : prev.news,
@@ -232,15 +240,15 @@ export function App() {
     };
   }, [refreshAll]);
 
-  // Automatic T3-Connect-style background reconnect loop:
-  // When laptop is closed/asleep (OFFLINE), silently checks discovery + routes every 4s while visible.
-  // The instant you open Jervis Terminal on your laptop, your phone reconnects automatically!
+  // Instant T3-Connect-style WebSocket Push + Fast Fallback Reconnect:
+  // When laptop is closed/asleep (OFFLINE), opens a real-time WebSocket to Cloudflare Durable Object (`/_connect/watch`).
+  // The exact millisecond Jervis Desktop comes online, the Durable Object pushes the live tunnel URL in <50ms!
   useEffect(() => {
     if (authNeeded || session.status !== 'OFFLINE') return;
     let cancelled = false;
     let inFlight = false;
 
-    const checkHost = async () => {
+    const tryReconnect = async () => {
       if (cancelled || inFlight || document.visibilityState === 'hidden') return;
       inFlight = true;
       try {
@@ -257,11 +265,19 @@ export function App() {
       }
     };
 
+    // 1) Instant sub-50ms WebSocket push wake-up from Cloudflare Durable Object
+    const stopWatch = watchHostOnline(sessionRef.current, () => {
+      void tryReconnect();
+    });
+
+    // 2) Fast 2s fallback poll in case WebSockets are restricted on cellular/corporate Wi-Fi
     const timer = window.setInterval(() => {
-      void checkHost();
-    }, 4000);
+      void tryReconnect();
+    }, 2000);
+
     return () => {
       cancelled = true;
+      stopWatch();
       window.clearInterval(timer);
     };
   }, [authNeeded, session.status, refreshAll, showToast]);
@@ -530,6 +546,11 @@ export function App() {
             onRefresh={() => refreshAll({ forceMt5Sync: true })}
             onToast={showToast}
             onOpenBots={() => setTab('bots')}
+            onOpenQuickOrder={(sym) => setQuickOrderSymbol(sym || 'EURUSD')}
+            onOpenCopilotPrompt={(text) => {
+              setComposeInitialPrompt({ mode: 'copilot', text });
+              setComposeOpen(true);
+            }}
           />
         )}
         {tab === 'bots' && (
@@ -541,18 +562,46 @@ export function App() {
             onToast={showToast}
           />
         )}
-        {tab === 'markets' && <MarketsScreen api={api} bundle={marketBundle} />}
+        {tab === 'markets' && (
+          <MarketsScreen
+            api={api}
+            bundle={marketBundle}
+            focusSymbol={marketFocusSymbol}
+            onClearFocusSymbol={() => setMarketFocusSymbol(null)}
+            onOpenQuickOrder={(sym) => setQuickOrderSymbol(sym)}
+            onAskCopilot={(q) => {
+              setComposeInitialPrompt({ mode: 'copilot', text: q });
+              setComposeOpen(true);
+            }}
+          />
+        )}
         {tab === 'quant' && (
-          <QuantScreen api={api} wallStatus={wallStatus} onRefresh={() => refreshAll()} onToast={showToast} />
+          <QuantScreen
+            api={api}
+            state={state}
+            fearGreed={fearGreed}
+            wallStatus={wallStatus}
+            onRefresh={() => refreshAll()}
+            onToast={showToast}
+          />
         )}
         {tab === 'settings' && (
           <SettingsScreen
             session={session}
+            streamLive={streamLive}
             theme={theme}
             onThemeChange={setTheme}
             textSize={textSize}
             onTextSizeChange={setTextSize}
             onOpenEnvironments={() => setEnvOpen(true)}
+            onForceReconnect={async () => {
+              const probed = await probeAndSelectBestRoute(sessionRef.current);
+              sessionRef.current = probed;
+              setSession(probed);
+              setStreamEpoch((n) => n + 1);
+              showToast(probed.latencyMs != null ? `Connected (${probed.latencyMs}ms)` : 'Checked routes');
+              void refreshAll();
+            }}
           />
         )}
       </main>
@@ -570,8 +619,31 @@ export function App() {
         onToast={showToast}
       />
 
+      {/* Quick Order Ticket (EMSX) */}
+      <QuickOrderSheet
+        open={quickOrderSymbol !== null}
+        initialSymbol={quickOrderSymbol || 'EURUSD'}
+        onClose={() => setQuickOrderSymbol(null)}
+        api={api}
+        onExecuted={() => refreshAll({ forceMt5Sync: true })}
+        onToast={showToast}
+      />
+
       {/* T3-Style Command & Copilot Composer Sheet */}
-      <ComposerSheet open={composeOpen} onClose={() => setComposeOpen(false)} api={api} />
+      <ComposerSheet
+        open={composeOpen}
+        onClose={() => {
+          setComposeOpen(false);
+          setComposeInitialPrompt(null);
+        }}
+        api={api}
+        initialPrompt={composeInitialPrompt}
+        onOpenChart={(sym) => {
+          setComposeOpen(false);
+          setMarketFocusSymbol(sym);
+          setTab('markets');
+        }}
+      />
 
       {/* T3 Floating Pill Toast */}
       {toast && <div className="t3-toast">{toast}</div>}

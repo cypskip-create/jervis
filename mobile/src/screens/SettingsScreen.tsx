@@ -1,5 +1,5 @@
 import React from 'react';
-import { Laptop, Moon, Shield, Sun, Type } from 'lucide-react';
+import { Laptop, Moon, Radio, RefreshCw, Shield, Sun, Type } from 'lucide-react';
 import { ConnectSession, formatHostDisplay } from '../lib/connectClient';
 import { ConnectionStatusDot, ListRow, ListSection, SegmentedControl } from '../components/ui/T3Primitives';
 
@@ -7,18 +7,22 @@ export type TextSizePreset = 'compact' | 'default' | 'large';
 
 export function SettingsScreen({
   session,
+  streamLive,
   theme,
   onThemeChange,
   textSize,
   onTextSizeChange,
   onOpenEnvironments,
+  onForceReconnect,
 }: {
   session: ConnectSession;
+  streamLive?: boolean;
   theme: 'dark' | 'light';
   onThemeChange: (next: 'dark' | 'light') => void;
   textSize: TextSizePreset;
   onTextSizeChange: (next: TextSizePreset) => void;
   onOpenEnvironments: () => void;
+  onForceReconnect?: () => void;
 }) {
   const dotState = session.status === 'OFFLINE' ? 'offline' : session.status === 'PENDING_APPROVAL' ? 'connecting' : 'connected';
 
@@ -27,19 +31,37 @@ export function SettingsScreen({
       <div className="t3-page-head">
         <div>
           <h1 className="t3-page-title">Settings</h1>
-          <div className="t3-page-sub">Environments, appearance &amp; access</div>
+          <div className="t3-page-sub">Environments, fast reconnect &amp; appearance</div>
         </div>
       </div>
 
-      <ListSection title="Connection">
+      <ListSection
+        title="Connection & instant reconnect"
+        footer="Uses HTTP/2 tunnel pre-warming + Cloudflare Durable Object WebSocket push (<50ms wake-up) whenever your laptop Desktop App opens."
+      >
         <ListRow
           icon={<Laptop size={15} />}
-          title="Environments"
+          title="Environments & paired devices"
           description={`${session.hostName} · ${formatHostDisplay(session.activeBaseUrl)}`}
           trailing={<ConnectionStatusDot state={dotState} />}
           chevron
           onClick={onOpenEnvironments}
         />
+        <ListRow
+          icon={<Radio size={14} color={streamLive ? 'var(--color-connected)' : 'var(--color-foreground-muted)'} />}
+          title="Live stream & transport"
+          description={`${session.activeRouteKind.replace(/_/g, ' ')} · ${session.discoveryUrl ? 'WS Push Ready' : 'Direct'}`}
+          detail={session.latencyMs != null ? `${session.latencyMs}ms` : streamLive ? 'LIVE' : session.status}
+        />
+        {onForceReconnect && (
+          <ListRow
+            icon={<RefreshCw size={14} />}
+            title="Test speed & reconnect now"
+            description="Re-check discovery beacon and pick fastest route"
+            chevron
+            onClick={onForceReconnect}
+          />
+        )}
       </ListSection>
 
       <ListSection title="Appearance">

@@ -13,44 +13,81 @@ interface Entry {
 }
 
 const QUICK_COMMANDS = ['WALL', 'MORN', 'MAJORS', 'BOTSLAB', 'PMBOT', 'MEME', 'COT', 'VIXC', 'DEPLOY'];
+const COPILOT_PROMPTS = [
+  'Portfolio risk summary',
+  'Analyze my open positions',
+  'MT5 bot fleet health',
+  'Today macro outlook',
+];
 
 export function ComposerSheet({
   open,
   onClose,
   api,
+  initialPrompt,
+  onOpenChart,
 }: {
   open: boolean;
   onClose: () => void;
   api: JervisApiClient;
+  initialPrompt?: { mode: 'command' | 'copilot'; text: string } | null;
+  onOpenChart?: (symbol: string) => void;
 }) {
   const [mode, setMode] = useState<'command' | 'copilot'>('command');
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [suggestions, setSuggestions] = useState<any[]>([]);
   const [entries, setEntries] = useState<Entry[]>([
     {
       id: 0,
       role: 'assistant',
       kind: 'markdown',
-      data: 'Tap a quick command above or type any Jervis function (`WALL`, `MORN`, `MAJORS`, `COT`, `EURUSD GP`), or switch to **Ask Copilot**.',
+      data: 'Type any ticker (`XAUUSD`, `SCOM`, `BTCUSDT`) for live autocomplete, tap a quick command above, or switch to **Ask Copilot**.',
     },
   ]);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const handledPromptRef = useRef<string>('');
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [entries, busy]);
 
-  const submit = async (raw?: string) => {
+  // Live Bloomberg `<GO>` autocomplete as you type in Command mode
+  useEffect(() => {
+    if (!open || mode !== 'command' || input.trim().length < 2) {
+      setSuggestions([]);
+      return;
+    }
+    let cancelled = false;
+    const t = window.setTimeout(async () => {
+      try {
+        const res = await api.getAutocomplete(input.trim());
+        if (!cancelled && Array.isArray(res?.items)) {
+          setSuggestions(res.items.slice(0, 5));
+        }
+      } catch {
+        if (!cancelled) setSuggestions([]);
+      }
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(t);
+    };
+  }, [api, input, mode, open]);
+
+  const submit = async (raw?: string, overrideMode?: 'command' | 'copilot') => {
+    const activeMode = overrideMode ?? mode;
     const text = (raw ?? input).trim();
     if (!text || busy) return;
     setInput('');
+    setSuggestions([]);
     setBusy(true);
     setEntries((prev) => [...prev, { id: Date.now(), role: 'user', text }]);
     try {
       let kind: StructuredKind = 'generic';
       let data: any = null;
 
-      if (mode === 'copilot') {
+      if (activeMode === 'copilot') {
         const r = await api.askCopilot(text);
         const ans = r?.answer ?? r?.response ?? r;
         if (typeof ans === 'string') {
@@ -145,6 +182,16 @@ export function ComposerSheet({
     }
   };
 
+  // Auto-run cross-screen Copilot prompts (e.g. from Home "AI Brief" or News "Copilot Impact")
+  useEffect(() => {
+    if (!open || !initialPrompt?.text) return;
+    const key = `${initialPrompt.mode}:${initialPrompt.text}`;
+    if (handledPromptRef.current === key) return;
+    handledPromptRef.current = key;
+    setMode(initialPrompt.mode);
+    void submit(initialPrompt.text, initialPrompt.mode);
+  }, [open, initialPrompt]);
+
   return (
     <Sheet
       open={open}
@@ -156,11 +203,11 @@ export function ComposerSheet({
             value={mode}
             onChange={setMode}
             options={[
-              { id: 'command', label: 'Command' },
+              { id: 'command', label: 'Command <GO>' },
               { id: 'copilot', label: 'Ask Copilot' },
             ]}
           />
-          {mode === 'command' && (
+          {mode === 'command' ? (
             <div className="t3-chips">
               {QUICK_COMMANDS.map((cmd) => (
                 <button key={cmd} type="button" className="t3-chip t3-mono" onClick={() => submit(cmd)}>
@@ -168,31 +215,93 @@ export function ComposerSheet({
                 </button>
               ))}
             </div>
+          ) : (
+            <div className="t3-chips">
+              {COPILOT_PROMPTS.map((prompt) => (
+                <button key={prompt} type="button" className="t3-chip" onClick={() => submit(prompt, 'copilot')}>
+                  {prompt}
+                </button>
+              ))}
+            </div>
           )}
         </>
       }
       footer={
-        <form
-          className="t3-composer-bar"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submit();
-          }}
-        >
-          <div className="t3-composer-pill">
-            <input
-              className="t3-composer-input"
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder={mode === 'command' ? 'MORN, WALL, XAUUSD GP...' : 'Ask about positions, risk, bots...'}
-              autoCapitalize="off"
-              autoCorrect="off"
-            />
-            <button type="submit" className="t3-composer-send" disabled={busy || !input.trim()} aria-label="Send">
-              <ArrowUp size={15} strokeWidth={2.4} />
-            </button>
-          </div>
-        </form>
+        <div style={{ display: 'flex', flexDirection: 'column' }}>
+          {/* Live Bloomberg Autocomplete Bar */}
+          {suggestions.length > 0 && (
+            <div
+              style={{
+                borderTop: '0.5px solid var(--color-separator)',
+                background: 'var(--color-card)',
+                padding: '4px 10px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+              }}
+            >
+              {suggestions.map((item, idx) => (
+                <button
+                  key={`${item.code}-${idx}`}
+                  type="button"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    padding: '6px 6px',
+                    borderRadius: 10,
+                    textAlign: 'left',
+                    fontSize: 12.5,
+                  }}
+                  onClick={() => {
+                    if (item.kind === 'SECURITY' && onOpenChart) {
+                      setInput('');
+                      setSuggestions([]);
+                      onOpenChart(item.code);
+                    } else {
+                      void submit(item.command || item.code, 'command');
+                    }
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <span className="t3-pill t3-pill-info">{item.badge}</span>
+                    <span className="t3-mono" style={{ fontWeight: 600 }}>{item.code}</span>
+                    <span style={{ color: 'var(--color-foreground-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {item.label}
+                    </span>
+                  </div>
+                  {item.price != null && (
+                    <span className="t3-mono" style={{ fontSize: 11.5, color: Number(item.change_pct ?? 0) >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)' }}>
+                      {item.price}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </div>
+          )}
+          <form
+            className="t3-composer-bar"
+            onSubmit={(e) => {
+              e.preventDefault();
+              submit();
+            }}
+          >
+            <div className="t3-composer-pill">
+              <input
+                className="t3-composer-input"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                placeholder={mode === 'command' ? 'XAUUSD, WALL, MORN, DES…' : 'Ask about positions, risk, news…'}
+                autoCapitalize="off"
+                autoCorrect="off"
+              />
+              <button type="submit" className="t3-composer-send" disabled={busy || !input.trim()} aria-label="Send">
+                <ArrowUp size={15} strokeWidth={2.4} />
+              </button>
+            </div>
+          </form>
+        </div>
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

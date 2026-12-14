@@ -1,5 +1,5 @@
 // Lightweight Jervis Mobile Service Worker (network-first app shell, never caches live API/connect calls)
-const CACHE = 'jervis-mobile-shell-v7';
+const CACHE = 'jervis-mobile-shell-v8';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

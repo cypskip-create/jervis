@@ -773,10 +773,34 @@ class JervisConnectGateway:
                 popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
             proc = subprocess.Popen(
-                [exe, "tunnel", "--url", f"http://127.0.0.1:{self.port}", "--no-autoupdate"],
+                [
+                    exe,
+                    "tunnel",
+                    "--url",
+                    f"http://127.0.0.1:{self.port}",
+                    "--protocol",
+                    "http2",
+                    "--edge-ip-version",
+                    "4",
+                    "--no-autoupdate",
+                ],
                 **popen_kwargs,
             )
             self._tunnel_proc = proc
+
+            def _verify_and_beacon(candidate_url: str) -> None:
+                """Wait until Cloudflare's edge actually routes 200 OK before notifying phone (prevents iOS NXDOMAIN cache)."""
+                ping_url = f"{candidate_url.rstrip('/')}/api/connect/ping"
+                deadline_v = time.monotonic() + 7.0
+                while time.monotonic() < deadline_v and not self._beacon_stop.is_set():
+                    try:
+                        req = urllib.request.Request(ping_url, headers={"User-Agent": "JervisConnect/2.0"})
+                        with urllib.request.urlopen(req, timeout=1.5) as resp:
+                            if 200 <= resp.status < 300:
+                                break
+                    except Exception:
+                        time.sleep(0.25)
+                self.push_discovery_heartbeat(online=True)
 
             def _watch_stdout() -> None:
                 if proc.stdout is None:
@@ -791,17 +815,15 @@ class JervisConnectGateway:
                                 self._tunnel_live_url = new_url
                                 changed = True
                         if changed:
-                            self.push_discovery_heartbeat()
+                            threading.Thread(target=_verify_and_beacon, args=(new_url,), daemon=True).start()
 
             threading.Thread(target=_watch_stdout, name="jervis-cloudflared-watch", daemon=True).start()
 
-        deadline = time.monotonic() + 8.0
+        deadline = time.monotonic() + 6.0
         while time.monotonic() < deadline:
             if self._tunnel_live_url:
                 break
-            time.sleep(0.2)
-        if self._tunnel_live_url:
-            self.push_discovery_heartbeat()
+            time.sleep(0.15)
         return {
             "running": self._tunnel_proc is not None and self._tunnel_proc.poll() is None,
             "installed": True,
@@ -900,10 +922,11 @@ class JervisConnectGateway:
                         proc_dead = self._tunnel_proc is None or self._tunnel_proc.poll() is not None
                         if proc_dead:
                             self.start_cloudflare_quick_tunnel(auto_install=True)
-                    self.push_discovery_heartbeat(online=True)
+                    if self._tunnel_live_url or not auto_tunnel:
+                        self.push_discovery_heartbeat(online=True)
                 except Exception:
                     pass
-                self._beacon_stop.wait(20.0)
+                self._beacon_stop.wait(15.0)
 
         self._beacon_thread = threading.Thread(target=_loop, name="jervis-connect-beacon", daemon=True)
         self._beacon_thread.start()

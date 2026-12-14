@@ -4,6 +4,8 @@ import { JervisApiClient } from '../lib/api';
 import { StructuredOutput } from '../components/StructuredOutput';
 import { Button, ConnectionStatusDot, ListRow, ListSection, Sheet, ToggleSwitch } from '../components/ui/T3Primitives';
 
+const MT5_RISK_OPTIONS = [0.25, 0.5, 0.75, 1.0];
+
 function fmtHeartbeatAge(ts?: string | null, nowMs = Date.now()): { label: string; alive: boolean } {
   if (!ts) return { label: 'No heartbeat', alive: false };
   const parsed = Date.parse(ts);
@@ -40,10 +42,17 @@ export function BotsScreen({
   onToast: (msg: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const [selectedMt5, setSelectedMt5] = useState<any>(null);
+  const [selectedMt5Id, setSelectedMt5Id] = useState<string | null>(null);
   const [selectedBot, setSelectedBot] = useState<any>(null);
   const [botDetail, setBotDetail] = useState<any>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Inline lab settings editor
+  const [pmStake, setPmStake] = useState('50');
+  const [pmTp, setPmTp] = useState('35');
+  const [pmSl, setPmSl] = useState('30');
+  const [mmMinLiq, setMmMinLiq] = useState('15000');
+  const [mmStake, setMmStake] = useState('40');
 
   // Pro tool sheets
   const [toolSheet, setToolSheet] = useState<'poly' | 'meme' | 'pump' | null>(null);
@@ -58,14 +67,29 @@ export function BotsScreen({
     return () => window.clearInterval(t);
   }, []);
 
-  // Backend `/api/state` returns `fleet` as an Array of bot dicts with live `heartbeat`!
+  useEffect(() => {
+    const pm = labStatus?.polymarket_config;
+    if (pm) {
+      if (pm.max_stake_per_trade_usd != null) setPmStake(String(pm.max_stake_per_trade_usd));
+      if (pm.take_profit_pct != null) setPmTp(String(pm.take_profit_pct));
+      if (pm.stop_loss_pct != null) setPmSl(String(pm.stop_loss_pct));
+    }
+    const mm = labStatus?.memecoin_config;
+    if (mm) {
+      if (mm.min_liquidity_usd != null) setMmMinLiq(String(mm.min_liquidity_usd));
+      if (mm.stake_per_trade_usd != null) setMmStake(String(mm.stake_per_trade_usd));
+    }
+  }, [labStatus]);
+
   const rawFleet: any[] = Array.isArray(state?.fleet)
     ? state.fleet
     : Object.entries(state?.bots || {}).map(([id, b]: [string, any]) => ({ bot_id: id, ...b }));
 
   const mt5Bots = rawFleet.filter((b) => b?.venue === 'mt5_primary' || !!b?.heartbeat);
+  const selectedMt5 = selectedMt5Id ? mt5Bots.find((b) => b.bot_id === selectedMt5Id) || null : null;
   const mt5LiveCount = mt5Bots.filter((b) => fmtHeartbeatAge(b?.heartbeat?.timestamp, nowMs).alive).length;
   const openPositions: any[] = Array.isArray(state?.positions) ? state.positions : [];
+  const scannerFeed: any[] = Array.isArray(state?.scanner_feed) ? state.scanner_feed : [];
 
   const labBots: any[] = Array.isArray(labStatus?.bots) ? labStatus.bots : [];
   const runningCount = labBots.filter((b) => b.running).length;
@@ -86,13 +110,26 @@ export function BotsScreen({
     setToolData(null);
     setToolLoading(true);
     try {
-      if (tool === 'poly') setToolData(await api.getPolyLeaderboard(10));
+      if (tool === 'poly') setToolData(await api.getPolyLeaderboard(12));
       if (tool === 'meme') setToolData(await api.scanMemecoins(10));
       if (tool === 'pump') setToolData(await api.capturePumpStream());
     } catch (e: any) {
       onToast(e.message || 'Scan failed');
     } finally {
       setToolLoading(false);
+    }
+  };
+
+  const patchMt5 = async (botId: string, patch: Record<string, any>, label: string) => {
+    setBusy(true);
+    try {
+      await api.patchMt5Bot(botId, patch);
+      onToast(label);
+      onRefresh();
+    } catch (e: any) {
+      onToast(e.message || 'Update failed');
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -129,20 +166,20 @@ export function BotsScreen({
         >
           {runningCount > 0 ? (
             <>
-              <Square size={13} /> Stop lab
+              <Square size={12} /> Stop lab
             </>
           ) : (
             <>
-              <Play size={13} /> Start lab
+              <Play size={12} /> Start lab
             </>
           )}
         </Button>
       </div>
 
-      {/* Live MT5 EAs — Live Heartbeats + Safe Remote Enable/Pause Only */}
+      {/* Live MT5 EAs — Safe Remote Control (Enable/Pause + Risk % + Symbol Toggles) */}
       <ListSection
         title="Live MT5 EAs"
-        footer="Tap any EA to inspect live heartbeat, risk, spreads & symbols. Toggles pause/resume via the two-way MT5 bridge without editing EA code."
+        footer="Tap any EA to adjust risk %, toggle symbols, or inspect live heartbeat & scanner feed. EA code stays untouched."
       >
         {mt5Bots.length === 0 ? (
           <ListRow title="No MT5 bots connected" description="Waiting for MT5 heartbeat" />
@@ -168,24 +205,15 @@ export function BotsScreen({
                 icon={<ConnectionStatusDot state={age.alive ? 'connected' : b.enabled ? 'connecting' : 'offline'} />}
                 title={b.display_name || b.bot_id}
                 description={hb?.last_message ? `${summaryLine} · ${hb.last_message}` : `${statusText} · ${summaryLine}`}
-                onClick={() => setSelectedMt5(b)}
+                onClick={() => setSelectedMt5Id(b.bot_id)}
                 trailing={
                   <ToggleSwitch
                     checked={!!b.enabled}
                     disabled={busy}
                     label={`Toggle ${b.bot_id}`}
-                    onChange={async (next) => {
-                      setBusy(true);
-                      try {
-                        await api.patchMt5Bot(b.bot_id, next);
-                        onToast(`${b.display_name || b.bot_id} ${next ? 'enabled' : 'paused'}`);
-                        onRefresh();
-                      } catch (e: any) {
-                        onToast(e.message);
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
+                    onChange={(next) =>
+                      patchMt5(b.bot_id, { enabled: next }, `${b.display_name || b.bot_id} ${next ? 'enabled' : 'paused'}`)
+                    }
                   />
                 }
               />
@@ -211,14 +239,14 @@ export function BotsScreen({
           return (
             <ListRow
               key={b.bot_id}
-              icon={<Bot size={16} color={b.running ? 'var(--color-connected)' : 'var(--color-icon-muted)'} />}
+              icon={<Bot size={15} color={b.running ? 'var(--color-connected)' : 'var(--color-icon-muted)'} />}
               title={title}
               description={`${b.running ? 'Running' : 'Idle'} · ${openCount} open · ${closedCount} closed · Eq $${Number(b.equity_usd ?? 1000).toFixed(0)}`}
               trailing={
                 <span
                   className="t3-mono"
                   style={{
-                    fontSize: 13.5,
+                    fontSize: 12.5,
                     fontWeight: 600,
                     color: pnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
                   }}
@@ -236,21 +264,21 @@ export function BotsScreen({
       {/* Pro Scanners & Forensics */}
       <ListSection title="Scanners & forensics">
         <ListRow
-          icon={<Radar size={16} />}
+          icon={<Radar size={15} />}
           title="Polymarket whale forensics"
-          description="Classify top traders & follow directional wallets"
+          description="Classify top traders & 1-tap follow directional wallets"
           chevron
           onClick={() => openTool('poly')}
         />
         <ListRow
-          icon={<Coins size={16} />}
+          icon={<Coins size={15} />}
           title="Memecoin radar & 12-pt auditor"
           description="Narrative AI, GoPlus anti-rug & Jupiter slippage"
           chevron
           onClick={() => openTool('meme')}
         />
         <ListRow
-          icon={<Waves size={16} />}
+          icon={<Waves size={15} />}
           title="Pump.fun live stream"
           description="Fresh bonding-curve launches & migrations"
           chevron
@@ -258,22 +286,21 @@ export function BotsScreen({
         />
       </ListSection>
 
-      {/* Live MT5 EA Inspector Sheet */}
+      {/* Live MT5 EA Deep Control & Telemetry Sheet */}
       <Sheet
         open={!!selectedMt5}
-        onClose={() => setSelectedMt5(null)}
+        onClose={() => setSelectedMt5Id(null)}
         title={selectedMt5?.display_name || selectedMt5?.bot_id || 'MT5 EA'}
       >
         {selectedMt5 && (() => {
           const hb = selectedMt5.heartbeat || {};
           const age = fmtHeartbeatAge(hb.timestamp, nowMs);
           const botPositions = openPositions.filter((p) => p.bot_id === selectedMt5.bot_id);
-          const enabledSymbols = Object.entries(selectedMt5.symbols || {})
-            .filter(([, on]) => !!on)
-            .map(([sym]) => sym);
+          const botScanner = scannerFeed.filter((s) => s.bot_id === selectedMt5.bot_id).slice(0, 5);
+          const allSyms = Object.entries(selectedMt5.symbols || {});
           return (
             <>
-              <ListSection title="Live heartbeat">
+              <ListSection title="Live heartbeat & status">
                 <ListRow
                   title="Connection"
                   trailing={
@@ -285,27 +312,61 @@ export function BotsScreen({
                 <ListRow title="EA Status / Version" detail={`${hb.status || '—'} · v${hb.version || '—'}`} />
                 <ListRow title="Broker / Algo" detail={`${hb.broker_connected ? 'Connected' : 'Off'} · ${hb.algo_trading_enabled ? 'Algo ON' : 'Algo OFF'}`} />
                 <ListRow title="Config Sync" detail={`ACK v${hb.ack_config_version ?? '—'}${selectedMt5.config_synced ? ' ✓' : ''}`} />
-                <ListRow title="Risk (Eff / Base)" detail={`${selectedMt5.effective_risk_pct ?? 0}% / ${selectedMt5.base_risk_pct ?? 0}%`} />
                 <ListRow title="Session UTC" detail={selectedMt5.session_window_utc || '24/5'} />
-                <ListRow title="Magic Number" detail={String(selectedMt5.magic || '—')} />
               </ListSection>
 
-              {hb.last_message && (
-                <ListSection title="EA telemetry message">
-                  <div style={{ padding: '12px 16px', fontSize: 13.5, color: 'var(--color-foreground-secondary)' }} className="t3-mono">
-                    {hb.last_message}
+              {/* Safe Remote Risk % Control */}
+              <ListSection title="Base risk per trade (two-way bridge)">
+                <div style={{ padding: '10px 12px', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {MT5_RISK_OPTIONS.map((r) => {
+                    const active = Math.abs(Number(selectedMt5.base_risk_pct ?? 0.5) - r) < 0.01;
+                    return (
+                      <button
+                        key={r}
+                        type="button"
+                        disabled={busy}
+                        className="t3-chip t3-mono"
+                        style={active ? { background: 'var(--color-primary)', color: '#fff', borderColor: 'transparent' } : undefined}
+                        onClick={() => patchMt5(selectedMt5.bot_id, { base_risk_pct: r }, `${selectedMt5.bot_id} risk set to ${r}%`)}
+                      >
+                        {r}%
+                      </button>
+                    );
+                  })}
+                </div>
+              </ListSection>
+
+              {/* Safe Remote Symbol Toggles */}
+              {allSyms.length > 0 && (
+                <ListSection title="Active symbols (tap to enable/disable)">
+                  <div style={{ padding: '10px 12px', display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {allSyms.map(([sym, on]) => (
+                      <button
+                        key={sym}
+                        type="button"
+                        disabled={busy}
+                        className={`t3-pill t3-mono ${on ? 't3-pill-pos' : 't3-pill-neutral'}`}
+                        style={{ padding: '4px 9px', cursor: 'pointer', opacity: on ? 1 : 0.6 }}
+                        onClick={() =>
+                          patchMt5(
+                            selectedMt5.bot_id,
+                            { symbols: { [sym]: !on } },
+                            `${sym} ${!on ? 'enabled' : 'disabled'} on ${selectedMt5.bot_id}`
+                          )
+                        }
+                      >
+                        {on ? '● ' : '○ '}
+                        {sym}
+                      </button>
+                    ))}
                   </div>
                 </ListSection>
               )}
 
-              {enabledSymbols.length > 0 && (
-                <ListSection title={`Active symbols (${enabledSymbols.length})`}>
-                  <div style={{ padding: '12px 16px', display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {enabledSymbols.map((sym) => (
-                      <span key={sym} className="t3-pill t3-pill-neutral t3-mono">
-                        {sym}
-                      </span>
-                    ))}
+              {hb.last_message && (
+                <ListSection title="EA telemetry message">
+                  <div style={{ padding: '10px 13px', fontSize: 12, color: 'var(--color-foreground-secondary)' }} className="t3-mono">
+                    {hb.last_message}
                   </div>
                 </ListSection>
               )}
@@ -323,7 +384,7 @@ export function BotsScreen({
                           <span
                             className="t3-mono"
                             style={{
-                              fontSize: 14,
+                              fontSize: 13,
                               fontWeight: 600,
                               color: pnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
                             }}
@@ -336,12 +397,24 @@ export function BotsScreen({
                   })}
                 </ListSection>
               )}
+
+              {botScanner.length > 0 && (
+                <ListSection title="Recent scanner decisions">
+                  {botScanner.map((s, i) => (
+                    <ListRow
+                      key={s.event_id || i}
+                      title={`${s.canonical_symbol} · ${s.action} (${s.reason_code})`}
+                      description={s.detail || ''}
+                    />
+                  ))}
+                </ListSection>
+              )}
             </>
           );
         })()}
       </Sheet>
 
-      {/* Isolated Bot Detail Sheet */}
+      {/* Isolated Bot Detail & Settings Sheet */}
       <Sheet
         open={!!selectedBot}
         onClose={() => setSelectedBot(null)}
@@ -349,11 +422,12 @@ export function BotsScreen({
       >
         {selectedBot && (() => {
           const detailBot = botDetail?.bot || selectedBot;
-          const openPos: any[] = Array.isArray(botDetail?.open_positions)
-            ? botDetail.open_positions
+          const openPos: any[] = Array.isArray(detailBot?.open_positions)
+            ? detailBot.open_positions
             : Array.isArray(selectedBot.open_positions)
               ? selectedBot.open_positions
               : [];
+          const recentClosed: any[] = Array.isArray(detailBot?.recent_trades) ? detailBot.recent_trades : [];
           const grad = detailBot?.graduation || selectedBot?.graduation || {};
           const realized = Number(detailBot?.realized_pnl_usd ?? selectedBot.realized_pnl_usd ?? 0);
           const unrealized = Number(detailBot?.unrealized_pnl_usd ?? selectedBot.unrealized_pnl_usd ?? 0);
@@ -362,25 +436,15 @@ export function BotsScreen({
               <ListSection title="Isolated paper wallet">
                 <ListRow title="Mode" detail="PAPER (Isolated)" />
                 <ListRow title="State" detail={selectedBot.running ? `Running (${selectedBot.cycle_count ?? 0} cycles)` : 'Stopped'} />
-                <ListRow
-                  title="Equity"
-                  detail={`$${Number(detailBot?.equity_usd ?? selectedBot.equity_usd ?? 1000).toFixed(2)}`}
-                />
-                <ListRow title="Realized P&L" detail={fmtSignedUsd(realized)} />
-                <ListRow title="Unrealized P&L" detail={fmtSignedUsd(unrealized)} />
-                <ListRow
-                  title="Closed trades / Win%"
-                  detail={`${grad.trades ?? 0} trades · ${Number(grad.win_rate_pct ?? 0).toFixed(1)}%`}
-                />
-                <ListRow
-                  title="Profit Factor"
-                  detail={Number(grad.profit_factor ?? 0).toFixed(2)}
-                />
+                <ListRow title="Equity" detail={`$${Number(detailBot?.equity_usd ?? selectedBot.equity_usd ?? 1000).toFixed(2)}`} />
+                <ListRow title="Realized / Unrealized" detail={`${fmtSignedUsd(realized)} / ${fmtSignedUsd(unrealized)}`} />
+                <ListRow title="Closed / Win% / PF" detail={`${grad.trades ?? 0} · ${Number(grad.win_rate_pct ?? 0).toFixed(1)}% · PF ${Number(grad.profit_factor ?? 0).toFixed(2)}`} />
               </ListSection>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                 <Button
                   tone="primary"
+                  size="compact"
                   fullWidth
                   disabled={busy}
                   onClick={async () => {
@@ -406,13 +470,14 @@ export function BotsScreen({
                 </Button>
                 <Button
                   tone="secondary"
+                  size="compact"
                   fullWidth
                   disabled={busy}
                   onClick={async () => {
                     setBusy(true);
                     try {
                       const res = await api.runLabBot(selectedBot.bot_id);
-                      onToast(`Cycle complete (${res?.cycle?.opened_count ?? 0} opened, ${res?.cycle?.closed_count ?? 0} closed)`);
+                      onToast(`Cycle done (${res?.cycle?.opened_count ?? 0} opened, ${res?.cycle?.closed_count ?? 0} closed)`);
                       onRefresh();
                       const detail = await api.getLabBot(selectedBot.bot_id);
                       setBotDetail(detail);
@@ -427,6 +492,87 @@ export function BotsScreen({
                 </Button>
               </div>
 
+              {/* Live Editable Bot Settings right on phone */}
+              {selectedBot.bot_id === 'polymarket_autobot' && (
+                <ListSection title="Polymarket bot parameters">
+                  <label className="t3-input-row">
+                    <span className="t3-input-label">Stake ($)</span>
+                    <input className="t3-input-field t3-mono" inputMode="decimal" value={pmStake} onChange={(e) => setPmStake(e.target.value)} />
+                  </label>
+                  <label className="t3-input-row">
+                    <span className="t3-input-label">TP / SL %</span>
+                    <div style={{ display: 'flex', gap: 8, flex: 1 }}>
+                      <input className="t3-input-field t3-mono" inputMode="decimal" value={pmTp} onChange={(e) => setPmTp(e.target.value)} placeholder="TP %" />
+                      <input className="t3-input-field t3-mono" inputMode="decimal" value={pmSl} onChange={(e) => setPmSl(e.target.value)} placeholder="SL %" />
+                    </div>
+                  </label>
+                  <div style={{ padding: '8px 12px' }}>
+                    <Button
+                      tone="secondary"
+                      size="compact"
+                      fullWidth
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await api.patchPolymarketConfig({
+                            max_stake_per_trade_usd: Number(pmStake) || 50,
+                            take_profit_pct: Number(pmTp) || 35,
+                            stop_loss_pct: Number(pmSl) || 30,
+                          });
+                          onToast('Saved Polymarket settings');
+                          onRefresh();
+                        } catch (e: any) {
+                          onToast(e.message);
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      Save Polymarket Settings
+                    </Button>
+                  </div>
+                </ListSection>
+              )}
+
+              {selectedBot.bot_id === 'memecoin_autobot' && (
+                <ListSection title="Memecoin bot parameters (1× Spot)">
+                  <label className="t3-input-row">
+                    <span className="t3-input-label">Min Liq $</span>
+                    <input className="t3-input-field t3-mono" inputMode="decimal" value={mmMinLiq} onChange={(e) => setMmMinLiq(e.target.value)} />
+                  </label>
+                  <label className="t3-input-row">
+                    <span className="t3-input-label">Stake ($)</span>
+                    <input className="t3-input-field t3-mono" inputMode="decimal" value={mmStake} onChange={(e) => setMmStake(e.target.value)} />
+                  </label>
+                  <div style={{ padding: '8px 12px' }}>
+                    <Button
+                      tone="secondary"
+                      size="compact"
+                      fullWidth
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          await api.patchMemecoinConfig({
+                            min_liquidity_usd: Number(mmMinLiq) || 15000,
+                            stake_per_trade_usd: Number(mmStake) || 40,
+                          });
+                          onToast('Saved Memecoin settings');
+                          onRefresh();
+                        } catch (e: any) {
+                          onToast(e.message);
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      Save Memecoin Settings
+                    </Button>
+                  </div>
+                </ListSection>
+              )}
+
               {openPos.length > 0 && (
                 <ListSection title={`Open paper positions (${openPos.length})`}>
                   {openPos.map((p: any, i: number) => {
@@ -436,24 +582,51 @@ export function BotsScreen({
                       <ListRow
                         key={p.position_id || i}
                         title={p.symbol || 'Position'}
-                        description={`${p.side || 'LONG'} · Entry ${p.entry_price} → ${p.current_price} · $${Number(p.notional_usd || 0).toFixed(0)}`}
+                        description={`${p.side || 'LONG'} · ${p.entry_price} → ${p.current_price} · $${Number(p.notional_usd || 0).toFixed(0)}`}
                         trailing={
                           <div style={{ textAlign: 'right' }}>
                             <div
                               className="t3-mono"
                               style={{
-                                fontSize: 13.5,
+                                fontSize: 12.5,
                                 fontWeight: 600,
                                 color: upnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
                               }}
                             >
                               {fmtSignedUsd(upnl)}
                             </div>
-                            <div className="t3-mono" style={{ fontSize: 11, color: 'var(--color-foreground-muted)' }}>
+                            <div className="t3-mono" style={{ fontSize: 10.5, color: 'var(--color-foreground-muted)' }}>
                               {pct >= 0 ? '+' : ''}
                               {pct.toFixed(1)}%
                             </div>
                           </div>
+                        }
+                      />
+                    );
+                  })}
+                </ListSection>
+              )}
+
+              {recentClosed.length > 0 && (
+                <ListSection title={`Recent closed paper trades (${recentClosed.length})`}>
+                  {recentClosed.slice(0, 8).map((t: any, i: number) => {
+                    const rpnl = Number(t.realized_pnl_usd ?? 0);
+                    return (
+                      <ListRow
+                        key={t.trade_id || i}
+                        title={t.symbol || 'Trade'}
+                        description={`${t.exit_reason || 'CLOSED'} · ${Number(t.return_pct ?? 0).toFixed(1)}%`}
+                        trailing={
+                          <span
+                            className="t3-mono"
+                            style={{
+                              fontSize: 12.5,
+                              fontWeight: 600,
+                              color: rpnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
+                            }}
+                          >
+                            {fmtSignedUsd(rpnl)}
+                          </span>
                         }
                       />
                     );
@@ -487,10 +660,10 @@ export function BotsScreen({
       >
         {toolSheet === 'poly' && (
           <ListSection title="Classify or follow wallet">
-            <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <input
                 className="t3-standalone-input t3-mono"
-                placeholder="0x wallet address..."
+                placeholder="0x wallet address (or tap a trader below)..."
                 value={walletInput}
                 onChange={(e) => setWalletInput(e.target.value)}
               />
@@ -513,7 +686,7 @@ export function BotsScreen({
                     }
                   }}
                 >
-                  <Search size={14} /> Classify
+                  <Search size={13} /> Classify
                 </Button>
                 <Button
                   tone="primary"
@@ -522,7 +695,7 @@ export function BotsScreen({
                   onClick={async () => {
                     if (!walletInput.trim()) return;
                     await api.followPolyWallet(walletInput.trim());
-                    onToast('Wallet pinned');
+                    onToast('Wallet pinned for overnight copy');
                     setWalletInput('');
                   }}
                 >
@@ -535,11 +708,11 @@ export function BotsScreen({
 
         {toolSheet === 'meme' && (
           <ListSection title="12-point contract & Jupiter audit">
-            <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', gap: 8 }}>
                 <select
                   className="t3-standalone-input"
-                  style={{ width: 112 }}
+                  style={{ width: 104 }}
                   value={auditChain}
                   onChange={(e) => setAuditChain(e.target.value)}
                 >
@@ -573,7 +746,7 @@ export function BotsScreen({
                   }
                 }}
               >
-                <ShieldCheck size={15} /> Run 12-pt audit
+                <ShieldCheck size={14} /> Run 12-pt audit
               </Button>
             </div>
           </ListSection>
@@ -598,50 +771,66 @@ export function BotsScreen({
         )}
 
         {toolSheet === 'poly' && toolData?.traders && (
-          <ListSection title="Top traders">
-            {toolData.traders.map((t: any, i: number) => (
-              <ListRow
-                key={t.address || i}
-                title={t.username || `${String(t.address || '').slice(0, 10)}…`}
-                description={`${t.archetype || 'TRADER'} · ROI ${Number(t.roi_pct || 0).toFixed(1)}%`}
-                trailing={
-                  <span className={`t3-pill ${t.copy_eligible ? 't3-pill-pos' : 't3-pill-neutral'}`}>
-                    {t.copy_eligible ? 'Copy' : 'Skip'}
-                  </span>
-                }
-              />
-            ))}
+          <ListSection title="Top traders (tap to classify or pin)">
+            {toolData.traders.map((t: any, i: number) => {
+              const addr = t.wallet || t.address || '';
+              return (
+                <ListRow
+                  key={addr || i}
+                  title={t.user_name || t.username || `${String(addr).slice(0, 10)}…`}
+                  description={`${t.archetype || 'TRADER'} · PnL $${Math.round(t.pnl_usd || 0).toLocaleString()} · ROI ${Number(t.roi_pct || 0).toFixed(1)}%`}
+                  trailing={
+                    <span className={`t3-pill ${t.copy_eligible ? 't3-pill-pos' : 't3-pill-neutral'}`}>
+                      {t.copy_eligible ? 'Copy' : 'Skip'}
+                    </span>
+                  }
+                  onClick={() => {
+                    if (addr) {
+                      setWalletInput(addr);
+                      onToast(`Loaded ${t.user_name || addr.slice(0, 8)} — tap Classify or Follow`);
+                    }
+                  }}
+                />
+              );
+            })}
           </ListSection>
         )}
 
         {toolSheet === 'meme' && toolData?.candidates && (
-          <ListSection title="Live candidates">
+          <ListSection title="Live candidates (tap to audit)">
             {toolData.candidates.map((c: any, i: number) => (
               <ListRow
                 key={c.address || i}
                 title={c.symbol || c.name || 'Token'}
-                description={`${c.chain} · ${c.narrative?.category || 'MEME'} · Liq $${Math.round(c.liquidity_usd || 0).toLocaleString()}`}
+                description={`${c.chain} · ${c.narrative_category || c.narrative?.category || 'MEME'} · Liq $${Math.round(c.liquidity_usd || 0).toLocaleString()}`}
                 trailing={
-                  <span className={`t3-pill ${c.security?.safe ? 't3-pill-pos' : 't3-pill-warn'}`}>
-                    {c.score ?? '—'}
+                  <span className={`t3-pill ${c.passed_all_gates || c.security?.safe ? 't3-pill-pos' : 't3-pill-warn'}`}>
+                    {c.composite_score ?? c.score ?? '—'}
                   </span>
                 }
+                onClick={() => {
+                  if (c.address) {
+                    setAuditChain(String(c.chain || 'solana').toLowerCase());
+                    setAuditAddr(c.address);
+                    setToolData((prev: any) => ({ ...prev, audit: c }));
+                  }
+                }}
               />
             ))}
           </ListSection>
         )}
 
         {toolSheet === 'pump' && toolData && (
-          <ListSection title="Fresh events">
+          <ListSection title="Fresh Pump.fun events">
             {(toolData.events || []).length === 0 ? (
-              <ListRow title="No events captured in window" description="Tap again to listen for fresh Pump.fun launches" />
+              <ListRow title="No events captured in window" description="Tap Refresh to listen for fresh Pump.fun launches" />
             ) : (
               (toolData.events || []).map((ev: any, i: number) => (
                 <ListRow
                   key={ev.mint || i}
                   title={ev.symbol || ev.name || 'Launch'}
-                  description={`${ev.tx_type || 'create'} · Curve ${Number(ev.curve_progress_pct || 0).toFixed(1)}%`}
-                  detail={`${Number(ev.sol_amount || 0).toFixed(2)} SOL`}
+                  description={`${ev.narrative?.narrative_category || ev.tx_type || 'create'} · Curve ${Number(ev.bonding_curve?.bonding_progress_pct ?? ev.curve_progress_pct ?? 0).toFixed(1)}% · ${ev.early_verdict || ''}`}
+                  detail={`${Number(ev.bonding_curve?.market_cap_sol ?? ev.sol_amount ?? 0).toFixed(1)} SOL`}
                 />
               ))
             )}

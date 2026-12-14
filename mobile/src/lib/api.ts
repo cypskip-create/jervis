@@ -62,12 +62,18 @@ export class JervisApiClient {
   getState = () => this.request('/api/state');
   forceSync = () => this.request('/api/sync', { method: 'POST' });
   getClosedTrades = (limit = 25) => this.request(`/api/observatory/trades?limit=${limit}`);
-  getAnalytics = () => this.request('/api/observatory/analytics');
+  getAnalytics = (bot = 'all') => this.request(`/api/observatory/analytics?bot=${encodeURIComponent(bot)}`);
+  getBriefing = () =>
+    this.request('/api/intelligence/briefing', { method: 'POST', body: JSON.stringify({ allow_llm_call: false }) });
 
-  // --- Terminal Markets, Charts, Predictions, News & Copilot ---
+  // --- Terminal Markets, Charts, News Reader, Predictions, Search & Copilot ---
   getMarkets = () => this.request('/api/terminal/markets');
-  getNews = (limit = 25) => this.request(`/api/terminal/news?limit=${limit}`);
+  getNews = (limit = 35) => this.request(`/api/terminal/news?limit=${limit}`);
+  readNewsArticle = (url: string) => this.request(`/api/terminal/news/read?url=${encodeURIComponent(url)}`);
   getPredictions = () => this.request('/api/terminal/predictions');
+  getFearGreed = () => this.request('/api/terminal/pro/fear-greed');
+  getSecurityTearsheet = (symbol: string) => this.request(`/api/terminal/security/${encodeURIComponent(symbol)}`);
+  getAutocomplete = (q: string) => this.request(`/api/terminal/autocomplete?q=${encodeURIComponent(q)}`);
   getHistoricalBars = (symbol: string, timeframe = 'H1', count = 60) =>
     this.request(`/api/terminal/chart/${encodeURIComponent(symbol)}?timeframe=${timeframe}&count=${count}`);
   runCommand = (command: string) =>
@@ -75,13 +81,43 @@ export class JervisApiClient {
   askCopilot = (question: string) =>
     this.request('/api/terminal/askb/query', { method: 'POST', body: JSON.stringify({ question, use_llm: false }) });
 
+  // --- EMSX Quick Order Execution (GARCH Sizing + Risk Governor) ---
+  previewEmsxOrder = (payload: {
+    symbol: string;
+    direction: 'BUY' | 'SELL';
+    requested_risk_pct: number;
+    stop_loss?: number | null;
+    take_profit?: number | null;
+    use_garch_sizing?: boolean;
+    bot_id?: string;
+    reason?: string;
+  }) => this.request('/api/terminal/emsx/preview', { method: 'POST', body: JSON.stringify(payload) });
+  submitEmsxOrder = (payload: {
+    symbol: string;
+    direction: 'BUY' | 'SELL';
+    requested_risk_pct: number;
+    stop_loss?: number | null;
+    take_profit?: number | null;
+    use_garch_sizing?: boolean;
+    bot_id?: string;
+    reason?: string;
+  }) => this.request('/api/terminal/emsx/submit', { method: 'POST', body: JSON.stringify(payload) });
+
   // --- System & MT5 Controls ---
   pauseSystem = () =>
     this.request('/api/system/pause', { method: 'POST', body: JSON.stringify({ reason: 'Mobile operator pause', actor: 'mobile' }) });
   resumeSystem = () =>
     this.request('/api/system/resume', { method: 'POST', body: JSON.stringify({ reason: 'Mobile operator resume', actor: 'mobile' }) });
-  patchMt5Bot = (botId: string, enabled: boolean) =>
-    this.request(`/api/bots/${encodeURIComponent(botId)}`, { method: 'PATCH', body: JSON.stringify({ enabled }) });
+  emergencyFlatten = (confirmPhrase: string, reason = 'Mobile emergency flatten') =>
+    this.request('/api/system/emergency-flatten', {
+      method: 'POST',
+      body: JSON.stringify({ confirm_phrase: confirmPhrase, reason, actor: 'mobile' }),
+    });
+  patchMt5Bot = (botId: string, patch: Record<string, any> | boolean) =>
+    this.request(`/api/bots/${encodeURIComponent(botId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(typeof patch === 'boolean' ? { enabled: patch } : patch),
+    });
   closePosition = (positionId: string, percent = 100) =>
     this.request(`/api/positions/${encodeURIComponent(positionId)}/close`, {
       method: 'POST',
@@ -96,10 +132,14 @@ export class JervisApiClient {
   startLabBot = (botId: string) => this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/start`, { method: 'POST' });
   stopLabBot = (botId: string) => this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/stop`, { method: 'POST' });
   getLabBot = (botId: string) => this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}`);
+  patchPolymarketConfig = (patch: Record<string, any>) =>
+    this.request('/api/bots-lab/polymarket/config', { method: 'PATCH', body: JSON.stringify(patch) });
+  patchMemecoinConfig = (patch: Record<string, any>) =>
+    this.request('/api/bots-lab/memecoin/config', { method: 'PATCH', body: JSON.stringify(patch) });
 
   // --- Pro Bot Scanners & Forensics ---
   scanCryptoMajors = () => this.request('/api/bots-lab/crypto-majors/scan');
-  getPolyLeaderboard = (limit = 10) => this.request(`/api/bots-lab/polymarket/leaderboard?limit=${limit}`);
+  getPolyLeaderboard = (limit = 12) => this.request(`/api/bots-lab/polymarket/leaderboard?limit=${limit}`);
   classifyPolyWallet = (wallet: string) => this.request(`/api/bots-lab/polymarket/classify/${encodeURIComponent(wallet)}`);
   followPolyWallet = (wallet: string) =>
     this.request('/api/bots-lab/polymarket/follow-wallet', { method: 'POST', body: JSON.stringify({ wallet }) });
@@ -109,7 +149,7 @@ export class JervisApiClient {
     this.request(`/api/bots-lab/memecoin/audit/${encodeURIComponent(chain)}/${encodeURIComponent(address)}`);
   getDeploymentBlueprint = () => this.request('/api/bots-lab/deployment-blueprint');
 
-  // --- Quant OS & Risk Wall ---
+  // --- Quant OS, Chart Studies, Debate, Pricers & Risk Wall ---
   getInstitutionalSnapshot = () => this.request('/api/quant-os/institutional/snapshot');
   getMorningSheet = () => this.request('/api/quant-os/morning-sheet');
   getWallStatus = () => this.request('/api/quant-os/wall/status');
@@ -117,6 +157,21 @@ export class JervisApiClient {
     this.request('/api/quant-os/wall/kill', { method: 'POST', body: JSON.stringify({ reason }) });
   clearWallKill = () =>
     this.request('/api/quant-os/wall/clear', { method: 'POST', body: JSON.stringify({ confirm_phrase: 'RESTART' }) });
+  getZeiiermanFib = (symbol: string, timeframe = 'H1') =>
+    this.request(`/api/quant-os/charts/zeiierman-fib/${encodeURIComponent(symbol)}?timeframe=${timeframe}`);
+  getTeachMarkup = (symbol: string, timeframe = 'H1') =>
+    this.request(`/api/quant-os/charts/teach/${encodeURIComponent(symbol)}?timeframe=${timeframe}`);
+  getAtmOptimize = (symbol: string, timeframe = 'H1') =>
+    this.request(`/api/quant-os/charts/atm-optimize/${encodeURIComponent(symbol)}?timeframe=${timeframe}`);
+  runDebate = (symbol: string) =>
+    this.request('/api/terminal/v3/debate', { method: 'POST', body: JSON.stringify({ symbol }) });
+  runSkepticExam = (symbol: string) =>
+    this.request('/api/quant-os/research/exam', {
+      method: 'POST',
+      body: JSON.stringify({ strategy_name: `tsmom_28d_${symbol.toLowerCase()}`, symbol, timeframe: 'D1', strategy_kind: 'tsmom', param: 28 }),
+    });
+  priceBondYas = (payload: { mode: string; face_value: number; yield_pct: number; tbill_tenor_days?: number; years_to_maturity?: number; coupon_pct?: number }) =>
+    this.request('/api/terminal/quant/yas', { method: 'POST', body: JSON.stringify(payload) });
 
   // --- Jervis Connect Gateway ---
   getConnectStatus = () => this.request('/api/connect/status');

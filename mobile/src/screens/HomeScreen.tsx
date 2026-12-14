@@ -7,12 +7,16 @@ import {
   Calendar,
   CheckCircle2,
   FlaskConical,
+  OctagonAlert,
+  PlusCircle,
   Radio,
+  RefreshCw,
   ShieldAlert,
+  Sparkles,
   TrendingUp,
 } from 'lucide-react';
 import { JervisApiClient } from '../lib/api';
-import { Button, ConnectionStatusDot, ListRow, ListSection, Sheet, ToggleSwitch } from '../components/ui/T3Primitives';
+import { Button, ConnectionStatusDot, ListRow, ListSection, Sheet, Sparkline, ToggleSwitch } from '../components/ui/T3Primitives';
 
 function fmtUsd(v: number | undefined | null): string {
   if (v == null || Number.isNaN(Number(v))) return '$0.00';
@@ -66,6 +70,8 @@ export function HomeScreen({
   onRefresh,
   onToast,
   onOpenBots,
+  onOpenQuickOrder,
+  onOpenCopilotPrompt,
 }: {
   api: JervisApiClient;
   state: any;
@@ -78,9 +84,15 @@ export function HomeScreen({
   onRefresh: () => void;
   onToast: (msg: string) => void;
   onOpenBots: () => void;
+  onOpenQuickOrder: (symbol?: string) => void;
+  onOpenCopilotPrompt: (prompt: string) => void;
 }) {
   const [selectedPos, setSelectedPos] = useState<any>(null);
+  const [selectedLabPos, setSelectedLabPos] = useState<any>(null);
   const [selectedClosed, setSelectedClosed] = useState<any>(null);
+  const [selectedNewsEv, setSelectedNewsEv] = useState<any>(null);
+  const [flattenOpen, setFlattenOpen] = useState(false);
+  const [flattenPhrase, setFlattenPhrase] = useState('');
   const [busy, setBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -93,19 +105,16 @@ export function HomeScreen({
   const sysMode = String(state?.system?.mode || 'RUNNING').toUpperCase();
   const isRunning = sysMode === 'RUNNING';
 
-  // Backend `/api/state` returns `positions` (and `quotes_tick` emits both `positions` and `open_positions`)
   const positions: any[] = Array.isArray(state?.positions)
     ? state.positions
     : Array.isArray(state?.open_positions)
       ? state.open_positions
       : [];
 
-  // Backend `/api/state` returns `fleet` (array of MT5 bots with live `heartbeat`)
   const fleet: any[] = Array.isArray(state?.fleet) ? state.fleet : [];
   const mt5Bots = fleet.filter((b) => b?.venue === 'mt5_primary' || !!b?.heartbeat);
   const mt5LiveCount = mt5Bots.filter((b) => isHeartbeatLive(b.heartbeat, nowMs)).length;
 
-  // Isolated paper lab bots & their live open paper positions
   const labBots: any[] = Array.isArray(labStatus?.bots) ? labStatus.bots : [];
   const labRunning = labBots.filter((b: any) => b.running).length;
   const labOpenPositions: any[] = labBots.flatMap((b: any) =>
@@ -120,7 +129,6 @@ export function HomeScreen({
     0
   );
 
-  // Account metrics (matching exact backend `/api/state` schema)
   const equity = Number(account.equity ?? account.balance ?? 0);
   const balance = Number(account.balance ?? equity);
   const floatPnl = Number(account.floating_pnl ?? account.floating_pnl_usd ?? 0);
@@ -130,11 +138,21 @@ export function HomeScreen({
   const drawdownPct = Number(account.drawdown_pct ?? 0);
   const openRiskPct = Number(state?.health?.exposure?.total_open_risk_pct ?? 0);
   const openRiskUsd = Number(state?.health?.exposure?.total_open_risk_usd ?? 0);
+  const exposures: any[] = Array.isArray(state?.health?.exposure?.currencies) ? state.health.exposure.currencies : [];
+
+  // Live equity history curve (from `/api/state` equity_history!)
+  const eqCurve: number[] = (Array.isArray(state?.equity_history) ? state.equity_history : [])
+    .map((pt: any) => Number(pt?.equity ?? pt?.balance ?? 0))
+    .filter((v: number) => v > 0);
+  if (equity > 0 && eqCurve.length > 0 && eqCurve[eqCurve.length - 1] !== equity) {
+    eqCurve.push(equity);
+  }
 
   const kpis = analytics?.kpis || null;
   const alerts: any[] = (state?.alerts || []).slice(0, 6);
   const upcomingNews: any[] = (state?.ops?.news?.upcoming_events || []).slice(0, 5);
   const scannerFeed: any[] = (state?.scanner_feed || []).slice(0, 5);
+  const regime = state?.intelligence?.portfolio_regime?.regime || state?.intelligence?.portfolio_regime?.state || '';
 
   const toggleSystem = async (nextRun: boolean) => {
     setBusy(true);
@@ -169,28 +187,26 @@ export function HomeScreen({
       <div className="t3-page-head">
         <div>
           <h1 className="t3-page-title">Home</h1>
-          <div className="t3-page-sub" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span>
-              {account.broker_server || 'Jervis Trading Desk'}
-              {account.account_login ? ` · #${account.account_login}` : ''}
-            </span>
+          <div className="t3-page-sub">
+            {account.broker_server || 'Jervis Trading Desk'}
+            {account.account_login ? ` · #${account.account_login}` : ''}
           </div>
         </div>
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
           <span className={`t3-pill ${isRunning ? 't3-pill-pos' : 't3-pill-warn'}`}>
             {isRunning ? 'Running' : sysMode}
           </span>
           <span
             className="t3-mono"
             style={{
-              fontSize: 11,
+              fontSize: 10.5,
               color: streamLive ? 'var(--color-connected)' : 'var(--color-foreground-muted)',
               display: 'inline-flex',
               alignItems: 'center',
               gap: 4,
             }}
           >
-            <Radio size={11} />
+            <Radio size={10} />
             {streamLive ? 'LIVE' : 'SYNC'} · {fmtAge(lastSyncedAt || state?.timestamp, nowMs)}
           </span>
         </div>
@@ -199,7 +215,7 @@ export function HomeScreen({
       {wallStatus?.kill_file_present && (
         <div className="t3-notice t3-notice-danger">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <ShieldAlert size={18} />
+            <ShieldAlert size={16} />
             <span>Risk Wall KILL sentinel is active</span>
           </div>
           <Button
@@ -216,23 +232,29 @@ export function HomeScreen({
         </div>
       )}
 
-      {/* Calm T3 Hero Equity & Live Account Card */}
+      {/* Pocket Bloomberg Hero Equity Card + Live Equity Curve */}
       <div className="t3-hero-card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
           <div>
             <div className="t3-hero-label">
               Total Equity · {account.account_mode || (account.is_demo ? 'DEMO' : 'MT5')}
+              {regime ? ` · ${regime}` : ''}
             </div>
             <div className="t3-hero-value t3-mono">{fmtUsd(equity)}</div>
             <div style={{ fontSize: 11.5, color: 'var(--color-foreground-muted)', marginTop: 3 }} className="t3-mono">
-              Bal {fmtUsd(balance)} · Realized today {fmtSignedUsd(dailyRealized)}
+              Bal {fmtUsd(balance)} · Realized {fmtSignedUsd(dailyRealized)}
             </div>
           </div>
-          {account.connected !== undefined && (
-            <span className={`t3-pill ${account.connected ? 't3-pill-pos' : 't3-pill-neg'}`}>
-              {account.connected ? 'MT5 Live' : 'MT5 Off'}
-            </span>
-          )}
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
+            {account.connected !== undefined && (
+              <span className={`t3-pill ${account.connected ? 't3-pill-pos' : 't3-pill-neg'}`}>
+                {account.connected ? 'MT5 Live' : 'MT5 Off'}
+              </span>
+            )}
+            {eqCurve.length > 2 && (
+              <Sparkline values={eqCurve.slice(-40)} positive={dayPnl >= 0} width={86} height={28} />
+            )}
+          </div>
         </div>
 
         <div className="t3-hero-stats">
@@ -283,6 +305,67 @@ export function HomeScreen({
         </div>
       </div>
 
+      {/* Quick Pocket Desk Actions */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 7, flexShrink: 0 }}>
+        <button
+          type="button"
+          className="t3-btn t3-btn-primary t3-btn-compact"
+          style={{ flexDirection: 'column', minHeight: 46, padding: '6px 4px', borderRadius: 14, gap: 3, fontSize: 11 }}
+          onClick={() => onOpenQuickOrder('EURUSD')}
+        >
+          <PlusCircle size={15} />
+          <span>Trade</span>
+        </button>
+        <button
+          type="button"
+          className="t3-btn t3-btn-secondary t3-btn-compact"
+          style={{ flexDirection: 'column', minHeight: 46, padding: '6px 4px', borderRadius: 14, gap: 3, fontSize: 11 }}
+          onClick={() => onOpenCopilotPrompt('Give me a concise portfolio risk and open trades briefing')}
+        >
+          <Sparkles size={15} />
+          <span>AI Brief</span>
+        </button>
+        <button
+          type="button"
+          className="t3-btn t3-btn-secondary t3-btn-compact"
+          style={{ flexDirection: 'column', minHeight: 46, padding: '6px 4px', borderRadius: 14, gap: 3, fontSize: 11 }}
+          onClick={() => {
+            onRefresh();
+            onToast('Syncing MT5 & bots…');
+          }}
+        >
+          <RefreshCw size={15} />
+          <span>Sync</span>
+        </button>
+        <button
+          type="button"
+          className="t3-btn t3-btn-danger t3-btn-compact"
+          style={{ flexDirection: 'column', minHeight: 46, padding: '6px 4px', borderRadius: 14, gap: 3, fontSize: 11 }}
+          onClick={() => setFlattenOpen(true)}
+        >
+          <OctagonAlert size={15} />
+          <span>Flatten</span>
+        </button>
+      </div>
+
+      {/* Live Currency & Factor Exposure Strip */}
+      {exposures.length > 0 && (
+        <div className="t3-chips">
+          {exposures.map((ex: any, i: number) => {
+            const isLong = String(ex.bias || '').toUpperCase() === 'LONG';
+            return (
+              <span
+                key={ex.factor || i}
+                className={`t3-pill t3-mono ${isLong ? 't3-pill-pos' : 't3-pill-neg'}`}
+                style={{ padding: '4px 9px' }}
+              >
+                {ex.factor} {ex.bias} {Math.abs(Number(ex.net_risk_pct ?? 0)).toFixed(2)}%
+              </span>
+            );
+          })}
+        </div>
+      )}
+
       {/* Live MT5 Open Positions */}
       <ListSection
         title={`Live MT5 positions (${positions.length})`}
@@ -301,9 +384,9 @@ export function HomeScreen({
                 key={pos.position_id || pos.ticket || idx}
                 icon={
                   isBuy ? (
-                    <ArrowUpRight size={17} color="var(--color-connected)" />
+                    <ArrowUpRight size={15} color="var(--color-connected)" />
                   ) : (
-                    <ArrowDownRight size={17} color="var(--color-danger-foreground)" />
+                    <ArrowDownRight size={15} color="var(--color-danger-foreground)" />
                   )
                 }
                 title={`${pos.canonical_symbol || pos.broker_symbol || pos.symbol} · ${isBuy ? 'BUY' : 'SELL'} ${qty}`}
@@ -338,7 +421,7 @@ export function HomeScreen({
       {/* Execution & Fleet Heartbeat Summary */}
       <ListSection title="Execution & fleet">
         <ListRow
-          icon={<Activity size={17} />}
+          icon={<Activity size={15} />}
           title="Live MT5 execution"
           description={isRunning ? 'MT5 desk active · Algo trading enabled' : 'Paused — no new entries'}
           trailing={
@@ -359,11 +442,11 @@ export function HomeScreen({
         />
       </ListSection>
 
-      {/* Isolated Paper Bots Lab Open Positions */}
+      {/* Isolated Paper Bots Lab Open Positions (Now Tappable!) */}
       {labOpenPositions.length > 0 && (
         <ListSection
           title={`Paper lab positions (${labOpenPositions.length})`}
-          footer="Isolated paper wallets — live MT5 account is completely untouched."
+          footer="Tap any position for entry, TP/SL & strategy details. Live MT5 account stays untouched."
         >
           {labOpenPositions.slice(0, 8).map((p, idx) => {
             const upnl = Number(p.unrealized_pnl_usd ?? 0);
@@ -371,7 +454,7 @@ export function HomeScreen({
             return (
               <ListRow
                 key={p.position_id || idx}
-                icon={<FlaskConical size={15} color="var(--color-primary-text)" />}
+                icon={<FlaskConical size={14} color="var(--color-primary-text)" />}
                 title={p.symbol || 'Paper position'}
                 description={`${p._bot_id} · ${p.side || 'LONG'} · $${Number(p.notional_usd || 0).toFixed(0)}`}
                 trailing={
@@ -392,7 +475,7 @@ export function HomeScreen({
                     </div>
                   </div>
                 }
-                onClick={onOpenBots}
+                onClick={() => setSelectedLabPos(p)}
                 chevron
               />
             );
@@ -404,9 +487,9 @@ export function HomeScreen({
       {kpis && (
         <ListSection title={`Desk performance (${kpis.total_trades ?? 0} closed)`}>
           <ListRow
-            icon={<TrendingUp size={16} />}
+            icon={<TrendingUp size={15} />}
             title={`Net P&L ${fmtSignedUsd(kpis.net_pnl)} (${Number(kpis.return_pct || 0).toFixed(2)}%)`}
-            description={`Win rate ${Number(kpis.win_rate || 0).toFixed(1)}% · PF ${Number(kpis.profit_factor || 0).toFixed(2)} · Sharpe ${Number(kpis.sharpe_ratio || 0).toFixed(2)}`}
+            description={`Win ${Number(kpis.win_rate || 0).toFixed(1)}% · PF ${Number(kpis.profit_factor || 0).toFixed(2)} · Sharpe ${Number(kpis.sharpe_ratio || 0).toFixed(2)}`}
             detail={`${kpis.wins ?? 0}W / ${kpis.losses ?? 0}L`}
           />
         </ListSection>
@@ -423,7 +506,7 @@ export function HomeScreen({
                 key={tr.trade_id || tr.position_id || idx}
                 icon={
                   <CheckCircle2
-                    size={16}
+                    size={15}
                     color={isWin ? 'var(--color-connected)' : 'var(--color-danger-foreground)'}
                   />
                 }
@@ -433,7 +516,7 @@ export function HomeScreen({
                   <span
                     className="t3-mono"
                     style={{
-                      fontSize: 14,
+                      fontSize: 13,
                       fontWeight: 600,
                       color: isWin ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
                     }}
@@ -449,13 +532,13 @@ export function HomeScreen({
         </ListSection>
       )}
 
-      {/* Upcoming Macro News Calendar */}
+      {/* Upcoming Macro News Calendar (Tappable!) */}
       {upcomingNews.length > 0 && (
         <ListSection title="Upcoming economic calendar">
           {upcomingNews.map((ev, idx) => (
             <ListRow
               key={ev.event_id || idx}
-              icon={<Calendar size={15} color="var(--color-foreground-muted)" />}
+              icon={<Calendar size={14} color="var(--color-foreground-muted)" />}
               title={`${ev.currency} · ${ev.title}`}
               description={`Forecast ${ev.forecast || '—'} · Prev ${ev.previous || '—'}`}
               trailing={
@@ -467,6 +550,8 @@ export function HomeScreen({
                   {ev.minutes_until != null ? `${Math.round(ev.minutes_until)}m` : ev.impact}
                 </span>
               }
+              chevron
+              onClick={() => setSelectedNewsEv(ev)}
             />
           ))}
         </ListSection>
@@ -480,7 +565,7 @@ export function HomeScreen({
               key={a.alert_id || `alert-${idx}`}
               icon={
                 <AlertTriangle
-                  size={15}
+                  size={14}
                   color={a.severity === 'CRITICAL' ? 'var(--color-danger-foreground)' : 'var(--color-warning-foreground)'}
                 />
               }
@@ -498,7 +583,7 @@ export function HomeScreen({
         </ListSection>
       )}
 
-      {/* Live Position Action & Detail Sheet */}
+      {/* Live MT5 Position Action Sheet */}
       <Sheet
         open={!!selectedPos}
         onClose={() => setSelectedPos(null)}
@@ -531,13 +616,13 @@ export function HomeScreen({
 
             {selectedPos.entry_reason && (
               <ListSection title="Entry thesis">
-                <div style={{ padding: '12px 16px', fontSize: 13.5, color: 'var(--color-foreground-secondary)', lineHeight: 1.5 }}>
+                <div style={{ padding: '10px 13px', fontSize: 12.5, color: 'var(--color-foreground-secondary)', lineHeight: 1.48 }}>
                   {selectedPos.entry_reason}
                 </div>
               </ListSection>
             )}
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <Button
                 tone="secondary"
                 fullWidth
@@ -555,6 +640,43 @@ export function HomeScreen({
                 Close 100%
               </Button>
             </div>
+          </>
+        )}
+      </Sheet>
+
+      {/* Isolated Paper Position Detail Sheet */}
+      <Sheet
+        open={!!selectedLabPos}
+        onClose={() => setSelectedLabPos(null)}
+        title={selectedLabPos?._bot_id || 'Paper Position'}
+      >
+        {selectedLabPos && (
+          <>
+            <ListSection title="Isolated paper contract">
+              <div style={{ padding: '10px 13px', fontSize: 13.5, fontWeight: 600, lineHeight: 1.38 }}>
+                {selectedLabPos.symbol}
+              </div>
+              <ListRow title="Side" detail={String(selectedLabPos.side || 'LONG')} />
+              <ListRow title="Notional" detail={`$${Number(selectedLabPos.notional_usd || 0).toFixed(2)}`} />
+              <ListRow title="Entry → Current" detail={`${selectedLabPos.entry_price} → ${selectedLabPos.current_price}`} />
+              <ListRow title="Stop Loss" detail={String(selectedLabPos.stop_loss ?? '—')} />
+              <ListRow title="TP1 / TP2" detail={`${selectedLabPos.take_profit_1 ?? '—'} / ${selectedLabPos.take_profit_2 ?? '—'}`} />
+              <ListRow
+                title="Unrealized P&L"
+                detail={`${fmtSignedUsd(selectedLabPos.unrealized_pnl_usd)} (${Number(selectedLabPos.unrealized_pnl_pct ?? 0).toFixed(1)}%)`}
+              />
+              <ListRow title="Opened" detail={fmtAge(selectedLabPos.opened_at, nowMs)} />
+            </ListSection>
+            <Button
+              tone="secondary"
+              fullWidth
+              onClick={() => {
+                setSelectedLabPos(null);
+                onOpenBots();
+              }}
+            >
+              Manage Bot in Bots Lab
+            </Button>
           </>
         )}
       </Sheet>
@@ -578,13 +700,78 @@ export function HomeScreen({
             </ListSection>
             {selectedClosed.entry_reason && (
               <ListSection title="Entry thesis">
-                <div style={{ padding: '12px 16px', fontSize: 13.5, color: 'var(--color-foreground-secondary)', lineHeight: 1.5 }}>
+                <div style={{ padding: '10px 13px', fontSize: 12.5, color: 'var(--color-foreground-secondary)', lineHeight: 1.48 }}>
                   {selectedClosed.entry_reason}
                 </div>
               </ListSection>
             )}
           </>
         )}
+      </Sheet>
+
+      {/* Economic Event Detail Sheet */}
+      <Sheet
+        open={!!selectedNewsEv}
+        onClose={() => setSelectedNewsEv(null)}
+        title={selectedNewsEv ? `${selectedNewsEv.currency} Macro Event` : ''}
+      >
+        {selectedNewsEv && (
+          <>
+            <ListSection title="Release details">
+              <div style={{ padding: '10px 13px', fontSize: 13.5, fontWeight: 600 }}>{selectedNewsEv.title}</div>
+              <ListRow title="Impact" detail={String(selectedNewsEv.impact || '—')} />
+              <ListRow title="Time until" detail={selectedNewsEv.minutes_until != null ? `${Math.round(selectedNewsEv.minutes_until)} min` : '—'} />
+              <ListRow title="Scheduled UTC" detail={String(selectedNewsEv.scheduled_utc || '—').replace('T', ' ').replace('Z', ' UTC')} />
+              <ListRow title="Forecast" detail={String(selectedNewsEv.forecast || '—')} />
+              <ListRow title="Previous" detail={String(selectedNewsEv.previous || '—')} />
+            </ListSection>
+            <Button
+              tone="primary"
+              fullWidth
+              onClick={() => {
+                const ev = selectedNewsEv;
+                setSelectedNewsEv(null);
+                onOpenCopilotPrompt(`How could ${ev.currency} ${ev.title} (forecast ${ev.forecast || 'N/A'}, previous ${ev.previous || 'N/A'}) impact my open positions?`);
+              }}
+            >
+              Ask Copilot Impact Analysis
+            </Button>
+          </>
+        )}
+      </Sheet>
+
+      {/* Safe Emergency Flatten Confirmation Sheet */}
+      <Sheet open={flattenOpen} onClose={() => { setFlattenOpen(false); setFlattenPhrase(''); }} title="Emergency Flatten All">
+        <div className="t3-notice t3-notice-danger">
+          Closes ALL open MT5 positions immediately and pauses new entries. Type FLATTEN below to confirm.
+        </div>
+        <input
+          className="t3-standalone-input t3-mono"
+          placeholder="Type FLATTEN to confirm"
+          value={flattenPhrase}
+          onChange={(e) => setFlattenPhrase(e.target.value)}
+        />
+        <Button
+          tone="danger"
+          fullWidth
+          disabled={busy || flattenPhrase.trim().toUpperCase() !== 'FLATTEN'}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await api.emergencyFlatten('FLATTEN', 'Mobile Emergency Flatten');
+              onToast('Emergency flatten executed');
+              setFlattenOpen(false);
+              setFlattenPhrase('');
+              onRefresh();
+            } catch (e: any) {
+              onToast(e.message || 'Flatten failed');
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          Confirm Emergency Flatten
+        </Button>
       </Sheet>
     </>
   );

@@ -1812,6 +1812,63 @@ def create_app(
         )
         return {"ok": True, "count": len(items), "headlines": items}
 
+    @app.get("/api/terminal/news/read")
+    def api_terminal_news_read(url: str = Query(..., min_length=8, max_length=1024)) -> dict[str, Any]:
+        """Fetch and extract clean readable paragraphs from a financial news article URL for in-app mobile reading."""
+        import html as html_lib
+        import re as re_lib
+        import urllib.parse
+        import urllib.request
+
+        parsed = urllib.parse.urlparse(url.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise HTTPException(status_code=400, detail="Valid http/https article URL required")
+        host_l = (parsed.hostname or "").lower()
+        if host_l in {"localhost", "127.0.0.1", "::1"} or host_l.startswith(("10.", "192.168.", "169.254.")):
+            raise HTTPException(status_code=400, detail="Private network URLs are blocked")
+
+        try:
+            req = urllib.request.Request(
+                url.strip(),
+                headers={
+                    "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1",
+                    "Accept": "text/html,application/xhtml+xml",
+                },
+            )
+            with urllib.request.urlopen(req, timeout=7.0) as resp:
+                raw_html = resp.read(350_000).decode("utf-8", errors="ignore")
+        except Exception as exc:
+            return {"ok": True, "extracted": False, "url": url.strip(), "paragraphs": [], "error": str(exc)[:140]}
+
+        cleaned = re_lib.sub(r"(?is)<(script|style|noscript|svg|nav|header|footer|aside|form)[^>]*>.*?</\1>", " ", raw_html)
+        meta_desc = ""
+        m_desc = re_lib.search(r'(?is)<meta[^>]+(?:name|property)=["\'](?:description|og:description)["\'][^>]+content=["\']([^"\']+)["\']', raw_html)
+        if m_desc:
+            meta_desc = html_lib.unescape(m_desc.group(1)).strip()
+
+        raw_ps = re_lib.findall(r"(?is)<p[^>]*>(.*?)</p>", cleaned)
+        paragraphs: list[str] = []
+        seen: set[str] = set()
+        for p_html in raw_ps:
+            txt = re_lib.sub(r"(?is)<[^>]+>", " ", p_html)
+            txt = html_lib.unescape(re_lib.sub(r"\s+", " ", txt)).strip()
+            if len(txt) < 45 or txt.lower() in seen:
+                continue
+            if any(junk in txt.lower() for junk in ("cookie", "subscribe to continue", "all rights reserved", "sign up for our newsletter")):
+                continue
+            seen.add(txt.lower())
+            paragraphs.append(txt)
+            if len(paragraphs) >= 14:
+                break
+
+        return {
+            "ok": True,
+            "extracted": len(paragraphs) > 0 or bool(meta_desc),
+            "url": url.strip(),
+            "description": meta_desc,
+            "paragraphs": paragraphs,
+        }
+
     @app.get("/api/terminal/port")
     def api_terminal_port() -> dict[str, Any]:
         port = supervisor.port_engine.evaluate_portfolio(
