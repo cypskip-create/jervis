@@ -71,13 +71,25 @@ def build_connect_gateway_router(
         """Lightweight unauthenticated latency & reachability probe for mobile auto-route failover."""
         ident = gateway.get_host_identity()
         state = supervisor.get_dashboard_state()
+        positions = state.get("positions") or state.get("open_positions") or []
+        fleet = state.get("fleet") or []
+        mt5_live = sum(
+            1
+            for b in fleet
+            if isinstance(b, dict) and b.get("venue") == "mt5_primary" and b.get("heartbeat")
+        )
+        acct = state.get("account") or {}
         return {
             "ok": True,
             "service": "jervis_connect",
             "host_id": ident["host_id"],
             "host_name": ident["host_name"],
             "mode": state["system"]["mode"],
-            "open_positions": len(state.get("open_positions") or []),
+            "open_positions": len(positions),
+            "mt5_live_bots": mt5_live,
+            "equity": acct.get("equity"),
+            "floating_pnl": acct.get("floating_pnl"),
+            "timestamp": state.get("timestamp"),
             "client_host": request.client.host if request.client else "",
         }
 

@@ -32,6 +32,7 @@ export class JervisApiClient {
     const resp = await fetch(`${this.baseUrl()}${path}`, {
       ...init,
       headers,
+      cache: 'no-store',
       credentials: 'same-origin',
     });
     if (resp.status === 401) {
@@ -57,15 +58,22 @@ export class JervisApiClient {
     return `${base}/api/stream${q}`;
   }
 
-  // --- Core Terminal & Observatory ---
+  // --- Core Live State, Trades & Analytics ---
   getState = () => this.request('/api/state');
-  getObservatory = () => this.request('/api/terminal/observatory');
+  forceSync = () => this.request('/api/sync', { method: 'POST' });
+  getClosedTrades = (limit = 25) => this.request(`/api/observatory/trades?limit=${limit}`);
+  getAnalytics = () => this.request('/api/observatory/analytics');
+
+  // --- Terminal Markets, Charts, Predictions, News & Copilot ---
+  getMarkets = () => this.request('/api/terminal/markets');
+  getNews = (limit = 25) => this.request(`/api/terminal/news?limit=${limit}`);
+  getPredictions = () => this.request('/api/terminal/predictions');
   getHistoricalBars = (symbol: string, timeframe = 'H1', count = 60) =>
-    this.request(`/api/terminal/bars/${encodeURIComponent(symbol)}?timeframe=${timeframe}&count=${count}`);
+    this.request(`/api/terminal/chart/${encodeURIComponent(symbol)}?timeframe=${timeframe}&count=${count}`);
   runCommand = (command: string) =>
     this.request('/api/terminal/command', { method: 'POST', body: JSON.stringify({ command }) });
   askCopilot = (question: string) =>
-    this.request('/api/terminal/askb', { method: 'POST', body: JSON.stringify({ question, use_llm: false }) });
+    this.request('/api/terminal/askb/query', { method: 'POST', body: JSON.stringify({ question, use_llm: false }) });
 
   // --- System & MT5 Controls ---
   pauseSystem = () =>

@@ -41,7 +41,11 @@ export function ComposerSheet({
       let out = '';
       if (mode === 'copilot') {
         const r = await api.askCopilot(text);
-        out = r.answer || r.response || JSON.stringify(r, null, 2);
+        const ans = r?.answer ?? r?.response ?? r;
+        out =
+          typeof ans === 'string'
+            ? ans
+            : ans?.markdown || ans?.summary || ans?.text || ans?.body || JSON.stringify(ans, null, 2);
       } else {
         const up = text.toUpperCase();
         if (up === 'MORN' || up === 'MORNING') {

@@ -69,7 +69,7 @@ def main() -> None:
         from .desktop import run_desktop_app
 
         run_desktop_app(
-            host=args.host,
+            host="0.0.0.0" if args.lan else args.host,
             port=args.port,
             mode=args.mode,
             bridge_mode=args.bridge_mode,

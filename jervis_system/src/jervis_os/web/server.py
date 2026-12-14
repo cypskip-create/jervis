@@ -544,7 +544,11 @@ def create_app(
     @app.middleware("http")
     async def no_stale_static_cache(request: Request, call_next: Any) -> Any:
         response = await call_next(request)
-        if request.url.path == "/" or request.url.path.startswith("/static/") or request.url.path.startswith("/mobile"):
+        path = request.url.path
+        if path.startswith("/api/") and path != "/api/stream":
+            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+            response.headers["Pragma"] = "no-cache"
+        elif path == "/" or path.startswith("/static/") or path.startswith("/mobile"):
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response
 
@@ -704,11 +708,12 @@ def create_app(
                     except TimeoutError:
                         idle_ticks += 1
                         quote_ticks += 1
-                        # Sub-second / 1s real-time tick stream (live bid/ask + open position PnL!)
+                        # Sub-second / 1s real-time tick stream (live bid/ask + open position PnL + account!)
                         q_snap = await asyncio.to_thread(supervisor.market_hub.get_live_tick_snapshot)
                         open_pos_raw = await asyncio.to_thread(supervisor._all_open_positions)
                         open_pos_live = [p.to_dict() for p in open_pos_raw]
-                        yield f"event: quotes_tick\ndata: {json.dumps({'quotes': q_snap, 'open_positions': open_pos_live})}\n\n"
+                        acct_snap = supervisor._last_account.to_dict()
+                        yield f"event: quotes_tick\ndata: {json.dumps({'quotes': q_snap, 'open_positions': open_pos_live, 'positions': open_pos_live, 'account': acct_snap, 'timestamp': datetime.now(UTC).isoformat().replace('+00:00', 'Z')})}\n\n"
                         if quote_ticks >= 4:
                             quote_ticks = 0
                             top_h = await asyncio.to_thread(supervisor.news_wire.query, limit=1)

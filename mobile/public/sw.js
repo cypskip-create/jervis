@@ -1,9 +1,9 @@
-// Lightweight Jervis Mobile Service Worker (caches app shell only, never caches live trading API calls)
-const CACHE = 'jervis-mobile-shell-v2';
+// Lightweight Jervis Mobile Service Worker (network-first app shell, never caches live API calls)
+const CACHE = 'jervis-mobile-shell-v3';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((c) => c.addAll(['/mobile/', '/mobile/manifest.webmanifest', '/mobile/icon.svg']).catch(() => {}))
+    caches.open(CACHE).then((c) => c.addAll(['/mobile/manifest.webmanifest', '/mobile/icon.svg']).catch(() => {}))
   );
   self.skipWaiting();
 });
@@ -17,8 +17,10 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/')) return; // Always live network for market/bot/connect APIs
+  if (url.pathname.startsWith('/api/') || event.request.method !== 'GET') return;
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request).then((r) => r || caches.match('/mobile/')))
+    fetch(event.request, { cache: 'no-store' }).catch(() =>
+      caches.match(event.request).then((r) => r || caches.match('/mobile/'))
+    )
   );
 });

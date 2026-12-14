@@ -482,7 +482,8 @@ def run_desktop_app(
         Path(__file__).resolve().parent / "web" / "static" / "jervis_icon.ico"
     )
     actual_port = _pick_available_port(host, port)
-    base_url = f"http://{host}:{actual_port}"
+    client_host = "127.0.0.1" if host in {"0.0.0.0", "::", ""} else host
+    base_url = f"http://{client_host}:{actual_port}"
 
     try:
         cfg = SystemConfig(

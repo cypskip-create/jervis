@@ -20,6 +20,13 @@ import { MarketsScreen } from './screens/MarketsScreen';
 import { QuantScreen } from './screens/QuantScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
 
+export interface MarketFeedBundle {
+  markets: any;
+  news: any[];
+  predictions: any;
+  liveTicks: Record<string, any>;
+}
+
 export function App() {
   const [session, setSession] = useState<ConnectSession>(() => loadConnectSession());
   const sessionRef = useRef(session);
@@ -36,10 +43,20 @@ export function App() {
   const [autoPairing, setAutoPairing] = useState(false);
 
   const [state, setState] = useState<any>(null);
-  const [observatory, setObservatory] = useState<any>(null);
+  const [marketBundle, setMarketBundle] = useState<MarketFeedBundle>({
+    markets: null,
+    news: [],
+    predictions: null,
+    liveTicks: {},
+  });
+  const [closedTrades, setClosedTrades] = useState<any[]>([]);
+  const [analytics, setAnalytics] = useState<any>(null);
   const [labStatus, setLabStatus] = useState<any>(null);
   const [wallStatus, setWallStatus] = useState<any>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [streamLive, setStreamLive] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [streamEpoch, setStreamEpoch] = useState(0);
 
   const [envOpen, setEnvOpen] = useState(false);
   const [composeOpen, setComposeOpen] = useState(false);
@@ -62,30 +79,62 @@ export function App() {
     if (meta) meta.setAttribute('content', theme === 'dark' ? '#0a0a0a' : '#fcfcfc');
   }, [theme]);
 
-  const refreshAll = useCallback(async () => {
-    setRefreshing(true);
-    try {
-      const [st, obs, lab, wall] = await Promise.all([
-        api.getState(),
-        api.getObservatory().catch(() => null),
-        api.getBotsLabStatus().catch(() => null),
-        api.getWallStatus().catch(() => null),
-      ]);
-      setState(st);
-      if (obs) setObservatory(obs);
-      if (lab) setLabStatus(lab);
-      if (wall) setWallStatus(wall);
-      setAuthNeeded(false);
-      setAuthNotice('');
-    } catch (err: any) {
-      if (err instanceof JervisAuthError) {
-        setAuthNeeded(true);
-        setAuthNotice(err.reason === 'DEVICE_REVOKED' ? 'This device was revoked on the host. Pair again to reconnect.' : '');
+  const refreshAll = useCallback(
+    async (opts?: { forceMt5Sync?: boolean }) => {
+      setRefreshing(true);
+      try {
+        if (opts?.forceMt5Sync) {
+          await api.forceSync().catch(() => null);
+        }
+        const [st, lab, wall, mkts, newsRes, predRes, tradesRes, analyticsRes] = await Promise.all([
+          api.getState(),
+          api.getBotsLabStatus().catch(() => null),
+          api.getWallStatus().catch(() => null),
+          api.getMarkets().catch(() => null),
+          api.getNews(25).catch(() => null),
+          api.getPredictions().catch(() => null),
+          api.getClosedTrades(20).catch(() => null),
+          api.getAnalytics().catch(() => null),
+        ]);
+        setState(st);
+        setLastSyncedAt(Date.now());
+        if (lab) setLabStatus(lab);
+        if (wall) setWallStatus(wall);
+        if (tradesRes?.trades) setClosedTrades(tradesRes.trades);
+        if (analyticsRes?.analytics) setAnalytics(analyticsRes.analytics);
+        setMarketBundle((prev) => ({
+          markets: mkts?.markets ?? prev.markets,
+          news: Array.isArray(newsRes?.headlines) ? newsRes.headlines : prev.news,
+          predictions: predRes?.predictions ?? prev.predictions,
+          liveTicks: prev.liveTicks,
+        }));
+        setAuthNeeded(false);
+        setAuthNotice('');
+        if (sessionRef.current.status === 'OFFLINE') {
+          const recovered: ConnectSession = {
+            ...sessionRef.current,
+            status: sessionRef.current.deviceToken ? 'ACTIVE' : 'LOCAL',
+          };
+          sessionRef.current = recovered;
+          setSession(recovered);
+          saveConnectSession(recovered);
+        }
+      } catch (err: any) {
+        if (err instanceof JervisAuthError) {
+          setAuthNeeded(true);
+          setStreamLive(false);
+          setAuthNotice(
+            err.reason === 'DEVICE_REVOKED'
+              ? 'This device was revoked on the host. Pair again to reconnect.'
+              : ''
+          );
+        }
+      } finally {
+        setRefreshing(false);
       }
-    } finally {
-      setRefreshing(false);
-    }
-  }, [api]);
+    },
+    [api]
+  );
 
   // Boot: 1) Auto-redeem QR / 1-tap `/m/<code>` link if present; 2) Probe best route; 3) Load data
   useEffect(() => {
@@ -94,7 +143,6 @@ export function App() {
       const pair = extractPairFromLocation();
       if (pair) {
         setAutoPairing(true);
-        // Immediately clean URL bar so code never lingers in history
         window.history.replaceState({}, document.title, window.location.pathname);
         try {
           const paired = await redeemPairingCode({
@@ -130,33 +178,165 @@ export function App() {
     };
   }, [refreshAll, showToast]);
 
-  // Live SSE updates when paired & online
+  // iOS Safari / PWA foreground wake-up handler:
+  // When returning to the app after sleep/background, immediately re-probe route, reconnect SSE, and sync!
   useEffect(() => {
-    if (authNeeded || session.status === 'OFFLINE') return;
-    let es: EventSource | null = null;
-    try {
-      es = new EventSource(api.streamUrl());
-      es.onmessage = (ev) => {
-        try {
-          const payload = JSON.parse(ev.data);
-          if (payload?.account || payload?.system) {
-            setState((prev: any) => ({ ...(prev || {}), ...payload }));
-          }
-        } catch {
-          // ignore keepalive frames
-        }
-      };
-    } catch {
-      // ignore SSE fallback
-    }
-    const poll = window.setInterval(() => {
-      refreshAll();
-    }, 15000);
+    const wakeUp = async () => {
+      if (document.visibilityState === 'hidden') return;
+      const probed = await probeAndSelectBestRoute(sessionRef.current);
+      sessionRef.current = probed;
+      setSession(probed);
+      setStreamEpoch((n) => n + 1);
+      await refreshAll();
+    };
+    const onVis = () => {
+      if (document.visibilityState === 'visible') {
+        void wakeUp();
+      }
+    };
+    const onOnline = () => {
+      void wakeUp();
+    };
+    const onPageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted) void wakeUp();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', onOnline);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('pageshow', onPageShow);
     return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', onOnline);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, [refreshAll]);
+
+  // Real-time SSE stream listening to ALL named events (`state`, `quotes_tick`, `news_tick`) + auto-reconnect
+  useEffect(() => {
+    if (authNeeded || session.status === 'OFFLINE') {
+      setStreamLive(false);
+      return;
+    }
+    let es: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+    let closed = false;
+
+    const applyFullState = (payload: any) => {
+      if (!payload || typeof payload !== 'object') return;
+      if (payload.account || payload.system || Array.isArray(payload.fleet) || Array.isArray(payload.positions)) {
+        setState((prev: any) => ({ ...(prev || {}), ...payload }));
+        setLastSyncedAt(Date.now());
+      }
+    };
+
+    const connectStream = () => {
+      if (closed) return;
+      try {
+        es = new EventSource(api.streamUrl());
+
+        es.onopen = () => {
+          setStreamLive(true);
+        };
+
+        // Named `state` events from Jervis /api/stream (full dashboard state: account, positions, fleet heartbeats, alerts)
+        es.addEventListener('state', (ev: MessageEvent) => {
+          try {
+            setStreamLive(true);
+            applyFullState(JSON.parse(ev.data));
+          } catch {
+            // ignore malformed frame
+          }
+        });
+
+        // Named 1-second `quotes_tick` events (live bid/ask + open positions PnL + live account equity)
+        es.addEventListener('quotes_tick', (ev: MessageEvent) => {
+          try {
+            setStreamLive(true);
+            const payload = JSON.parse(ev.data);
+            setLastSyncedAt(Date.now());
+            const livePositions = payload?.positions ?? payload?.open_positions;
+            if (Array.isArray(livePositions) || payload?.account) {
+              setState((prev: any) => {
+                if (!prev) return prev;
+                const next = { ...prev };
+                if (Array.isArray(livePositions)) {
+                  next.positions = livePositions;
+                }
+                if (payload?.account && typeof payload.account === 'object') {
+                  next.account = { ...(prev.account || {}), ...payload.account };
+                }
+                if (payload?.timestamp) {
+                  next.timestamp = payload.timestamp;
+                }
+                return next;
+              });
+            }
+            if (payload?.quotes && typeof payload.quotes === 'object') {
+              setMarketBundle((prev) => ({
+                ...prev,
+                liveTicks: { ...prev.liveTicks, ...payload.quotes },
+              }));
+            }
+          } catch {
+            // ignore
+          }
+        });
+
+        // Named `news_tick` events
+        es.addEventListener('news_tick', (ev: MessageEvent) => {
+          try {
+            const payload = JSON.parse(ev.data);
+            if (Array.isArray(payload?.headlines)) {
+              setMarketBundle((prev) => ({ ...prev, news: payload.headlines }));
+            }
+          } catch {
+            // ignore
+          }
+        });
+
+        // Unnamed message fallback
+        es.onmessage = (ev) => {
+          try {
+            setStreamLive(true);
+            applyFullState(JSON.parse(ev.data));
+          } catch {
+            // ignore keepalive frames
+          }
+        };
+
+        es.onerror = () => {
+          setStreamLive(false);
+          es?.close();
+          es = null;
+          if (!closed && reconnectTimer === null) {
+            reconnectTimer = window.setTimeout(() => {
+              reconnectTimer = null;
+              connectStream();
+            }, 3500);
+          }
+        };
+      } catch {
+        setStreamLive(false);
+      }
+    };
+
+    connectStream();
+
+    // Backup full sync every 10s (covers Bots Lab, Wall, Closed Trades & Heartbeats even if SSE drops on cellular)
+    const poll = window.setInterval(() => {
+      if (document.visibilityState !== 'hidden') {
+        void refreshAll();
+      }
+    }, 10000);
+
+    return () => {
+      closed = true;
       es?.close();
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       window.clearInterval(poll);
     };
-  }, [api, authNeeded, session.activeBaseUrl, session.deviceToken, session.status, refreshAll]);
+  }, [api, authNeeded, session.activeBaseUrl, session.deviceToken, session.status, streamEpoch, refreshAll]);
 
   const handleSessionChange = useCallback(
     (next: ConnectSession) => {
@@ -165,9 +345,11 @@ export function App() {
       saveConnectSession(next);
       if (next.status === 'UNPAIRED') {
         setAuthNeeded(true);
+        setStreamLive(false);
       } else {
         setAuthNeeded(false);
-        refreshAll();
+        setStreamEpoch((n) => n + 1);
+        void refreshAll();
       }
     },
     [refreshAll]
@@ -195,15 +377,20 @@ export function App() {
           setSession(next);
           setAuthNeeded(false);
           setAuthNotice('');
+          setStreamEpoch((n) => n + 1);
           showToast(`Connected to ${next.hostName}`);
-          refreshAll();
+          void refreshAll();
         }}
       />
     );
   }
 
   const dotState: DotState =
-    session.status === 'OFFLINE' ? 'offline' : session.status === 'PENDING_APPROVAL' ? 'connecting' : 'connected';
+    session.status === 'OFFLINE'
+      ? 'offline'
+      : session.status === 'PENDING_APPROVAL' || !streamLive
+        ? 'connecting'
+        : 'connected';
 
   return (
     <div className="t3-app">
@@ -221,8 +408,11 @@ export function App() {
           <button
             type="button"
             className="t3-icon-circle"
-            onClick={() => refreshAll()}
-            aria-label="Refresh"
+            onClick={() => {
+              void refreshAll({ forceMt5Sync: true });
+              showToast('Syncing live MT5 & bots…');
+            }}
+            aria-label="Sync now"
           >
             <RefreshCw
               size={16}
@@ -241,7 +431,11 @@ export function App() {
             state={state}
             labStatus={labStatus}
             wallStatus={wallStatus}
-            onRefresh={refreshAll}
+            closedTrades={closedTrades}
+            analytics={analytics}
+            streamLive={streamLive}
+            lastSyncedAt={lastSyncedAt}
+            onRefresh={() => refreshAll({ forceMt5Sync: true })}
             onToast={showToast}
             onOpenBots={() => setTab('bots')}
           />
@@ -251,13 +445,13 @@ export function App() {
             api={api}
             state={state}
             labStatus={labStatus}
-            onRefresh={refreshAll}
+            onRefresh={() => refreshAll({ forceMt5Sync: true })}
             onToast={showToast}
           />
         )}
-        {tab === 'markets' && <MarketsScreen api={api} observatory={observatory} />}
+        {tab === 'markets' && <MarketsScreen api={api} bundle={marketBundle} />}
         {tab === 'quant' && (
-          <QuantScreen api={api} wallStatus={wallStatus} onRefresh={refreshAll} onToast={showToast} />
+          <QuantScreen api={api} wallStatus={wallStatus} onRefresh={() => refreshAll()} onToast={showToast} />
         )}
         {tab === 'settings' && (
           <SettingsScreen
