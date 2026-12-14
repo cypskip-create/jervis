@@ -15,6 +15,7 @@ import uvicorn
 from .config import SystemConfig
 from .domain.models import BridgeIsolationMode, VenueMode
 from .engine.supervisor import JervisSupervisor
+from .ops.connect_gateway import render_qr_terminal
 from .web.server import create_app
 
 
@@ -35,6 +36,8 @@ class _JervisServer(uvicorn.Server):
 def main() -> None:
     parser = argparse.ArgumentParser(description="Jervis Autonomous Trading System")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host (default 127.0.0.1)")
+    parser.add_argument("--lan", action="store_true", help="Bind 0.0.0.0 for Jervis Connect LAN mobile access (like t3 serve --lan)")
+    parser.add_argument("--tunnel", action="store_true", help="Start Cloudflare Quick Tunnel & print live mobile pairing code")
     parser.add_argument("--port", type=int, default=8790, help="Local port (default 8790)")
     parser.add_argument(
         "--mode",
@@ -84,20 +87,46 @@ def main() -> None:
     supervisor = JervisSupervisor(cfg)
     app = create_app(supervisor, start_background_loop=True)
 
+    bind_host = "0.0.0.0" if args.lan else args.host
     uv_config = uvicorn.Config(
         app,
-        host=args.host,
+        host=bind_host,
         port=args.port,
         log_level="warning",
         timeout_graceful_shutdown=2,
     )
     server = _JervisServer(uv_config, supervisor)
 
-    url = f"http://{args.host}:{args.port}"
+    url = f"http://{bind_host if bind_host != '0.0.0.0' else '127.0.0.1'}:{args.port}"
     acct = supervisor._last_account
     acct_label = f"{acct.broker_server} (#{acct.account_login})" if acct.broker_server else acct.account_id
     print(f"Jervis Trading System running at {url}", flush=True)
     print(f"  MT5 Account: {acct_label}", flush=True)
+
+    gw = getattr(app.state, "connect_gateway", None)
+    if gw is not None:
+        gw.port = args.port
+        if args.tunnel:
+            t_res = gw.start_cloudflare_quick_tunnel()
+            if t_res.get("url"):
+                print(f"  Jervis Connect Tunnel: {t_res['url']}/mobile/", flush=True)
+            else:
+                print(f"  Jervis Connect Tunnel Note: {t_res.get('error', 'Not started')}", flush=True)
+        if args.lan or args.tunnel:
+            ticket = gw.create_pairing_ticket()
+            print("", flush=True)
+            print("  === Jervis Connect (Scan QR with iPhone Camera, or enter 6-digit code) ===", flush=True)
+            qr_ascii = render_qr_terminal(ticket["mobile_web_url"])
+            if qr_ascii:
+                for line in qr_ascii.splitlines():
+                    print(f"  {line}", flush=True)
+            print(f"  Pair Code:   {ticket['display_code']}  (valid 10 min)", flush=True)
+            print(f"  1-Tap Link:  {ticket['mobile_web_url']}", flush=True)
+            print(f"  Mobile App:  {ticket['primary_url']}/mobile/", flush=True)
+            if ticket["primary_url"].startswith("http://"):
+                print("  Tip: On local Wi-Fi use http:// (not https://) in Safari.", flush=True)
+            print("", flush=True)
+
     print("  Press Ctrl+C to stop.", flush=True)
 
     if not args.no_browser:

@@ -1,0 +1,722 @@
+"""Jervis Connect Gateway — T3 Connect-Inspired Remote Host Bridge & Simple Device Pairing.
+
+Clean, effortless pairing modeled directly on T3 Code + T3 Connect:
+  1. Simple 6-digit numeric pairing code (e.g. `482 913`, 10-minute TTL) — no long secrets to type.
+  2. Short 1-tap auto-pair URL (`http://<host>:<port>/m/482913`) & scannable QR code.
+  3. Zero-code Host Approval flow (`request_device_access` -> host clicks Approve -> phone auto-connects).
+  4. Multi-Route Hybrid Reachability:
+       - Priority 1: Direct Wi-Fi LAN (`http://<lan-ip>:<port>`)
+       - Priority 2: Tailscale / WireGuard Mesh (`http://100.x.y.z:<port>`)
+       - Priority 3: Cloudflare Zero-Port Tunnel (`https://<slug>.trycloudflare.com` or custom domain)
+       - Priority 4: Self-Hostable Jervis Connect Relay (`mobile/relay/relay_server.py`)
+  5. Cryptographic Security:
+       - SHA-256 hashed device bearer tokens (raw tokens never persisted)
+       - 30-day rolling inactivity expiry + instant remote revocation
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import subprocess
+import threading
+import time
+import urllib.parse
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from ..domain.models import utc_now_iso
+
+_TRYCLOUDFLARE_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
+_SIX_DIGIT_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
+_LEGACY_CODE_RE = re.compile(r"(JRV-[A-Z0-9]{4})", re.IGNORECASE)
+
+
+def _sha256_hex(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def normalize_pairing_code(raw: str) -> str:
+    """Extract a clean pairing code from raw digits, spaced digits (`482 913`), legacy `JRV-XXXX`, or a full URL."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    # Strip query/hash wrappers if a user pasted a full URL or query fragment
+    if "://" in text or "/m/" in text or "code=" in text or "token=" in text:
+        try:
+            parsed = urllib.parse.urlparse(text if "://" in text else f"http://local/?{text.lstrip('?#')}")
+            qs = urllib.parse.parse_qs(parsed.query)
+            frag = urllib.parse.parse_qs(parsed.fragment)
+            for key in ("code", "token", "pair"):
+                val = (qs.get(key) or frag.get(key) or [""])[0].strip()
+                if val:
+                    text = val
+                    break
+            else:
+                # Check /m/<code> path
+                m_path = re.search(r"/m/([A-Za-z0-9-]+)", parsed.path)
+                if m_path:
+                    text = m_path.group(1)
+        except Exception:
+            pass
+    # Handle accidental trailing `&secret=...`
+    if "&" in text:
+        text = text.split("&", 1)[0].strip()
+    compact = re.sub(r"[\s\-]+", "", text).upper()
+    if re.fullmatch(r"\d{6}", compact):
+        return compact
+    m_legacy = _LEGACY_CODE_RE.search(text.upper())
+    if m_legacy:
+        return m_legacy.group(1).upper()
+    m_digits = _SIX_DIGIT_RE.search(compact)
+    if m_digits:
+        return m_digits.group(1)
+    return text.strip().upper()
+
+
+def format_pairing_code(code: str) -> str:
+    """Format a 6-digit code as `482 913` for easy reading."""
+    clean = re.sub(r"\s+", "", code or "")
+    if len(clean) == 6 and clean.isdigit():
+        return f"{clean[:3]} {clean[3:]}"
+    return clean
+
+
+def render_qr_svg(content: str) -> str | None:
+    """Render a crisp SVG QR code using optional pure-Python `segno`."""
+    try:
+        import segno  # type: ignore[import-untyped]
+
+        qr = segno.make(content, error="m")
+        buf = io.BytesIO()
+        qr.save(buf, kind="svg", scale=6, border=2, xmldecl=False, dark="#0a0a0a", light="#ffffff")
+        return buf.getvalue().decode("utf-8")
+    except Exception:
+        return None
+
+
+def render_qr_terminal(content: str) -> str:
+    """Render a compact Unicode half-block QR code for PowerShell/terminal display."""
+    try:
+        import segno  # type: ignore[import-untyped]
+
+        qr = segno.make(content, error="l")
+        buf = io.StringIO()
+        qr.terminal(out=buf, compact=True, border=2)
+        return buf.getvalue()
+    except Exception:
+        return ""
+
+
+def _detect_lan_ipv4() -> str:
+    """Detect primary LAN IPv4 address without transmitting any external packets."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            ip = str(s.getsockname()[0])
+            if ip and not ip.startswith("127."):
+                return ip
+    except Exception:
+        pass
+    try:
+        host_ip = socket.gethostbyname(socket.gethostname())
+        if host_ip and not host_ip.startswith("127."):
+            return host_ip
+    except Exception:
+        pass
+    return "127.0.0.1"
+
+
+def _detect_tailscale_ip() -> str | None:
+    """Detect a local Tailscale CGNAT IPv4 (100.64.0.0/10) if active on the host."""
+    try:
+        infos = socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)
+        for info in infos:
+            ip = str(info[4][0])
+            parts = ip.split(".")
+            if len(parts) == 4 and parts[0] == "100":
+                second = int(parts[1])
+                if 64 <= second <= 127:
+                    return ip
+    except Exception:
+        pass
+    return None
+
+
+class JervisConnectGateway:
+    """Persistent device-pairing, zero-code approval queue, token verification & tunnel manager."""
+
+    PAIRING_TTL_SECONDS = 600  # 10 minutes (matches T3 Connect)
+    ACCESS_REQUEST_TTL_SECONDS = 300  # 5 minutes for tap-to-approve requests
+    SESSION_IDLE_DAYS = 30  # 30-day rolling inactivity expiry
+
+    def __init__(self, db_path: Path, *, port: int = 8790) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.port = int(port)
+        self._lock = threading.RLock()
+        self._tunnel_proc: subprocess.Popen[str] | None = None
+        self._tunnel_live_url: str = os.getenv("JERVIS_TUNNEL_URL", "").strip()
+        self._tunnel_error: str = ""
+        # Short-lived in-memory claimable tokens for zero-code host-approved access requests
+        self._pending_claims: dict[str, dict[str, Any]] = {}
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=5.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_db(self) -> None:
+        with self._lock, self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS connect_meta (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS pairing_tickets (
+                    code TEXT PRIMARY KEY,
+                    secret_hash TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_at REAL NOT NULL,
+                    auto_approve INTEGER NOT NULL DEFAULT 1,
+                    used_at TEXT,
+                    used_by_device_id TEXT
+                );
+                CREATE TABLE IF NOT EXISTS paired_devices (
+                    device_id TEXT PRIMARY KEY,
+                    device_name TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    token_hash TEXT NOT NULL UNIQUE,
+                    status TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    last_seen_at TEXT NOT NULL,
+                    last_ip TEXT NOT NULL DEFAULT '',
+                    expires_at REAL NOT NULL
+                );
+                """
+            )
+            if not self._get_meta(conn, "host_id"):
+                self._set_meta(conn, "host_id", f"jrv-host-{uuid.uuid4().hex[:10]}")
+            if not self._get_meta(conn, "host_name"):
+                self._set_meta(conn, "host_name", socket.gethostname() or "Jervis-Host")
+            if not self._get_meta(conn, "require_device_approval"):
+                self._set_meta(conn, "require_device_approval", "0")
+            if not self._get_meta(conn, "custom_tunnel_url"):
+                self._set_meta(conn, "custom_tunnel_url", os.getenv("JERVIS_TUNNEL_URL", "").strip())
+            if not self._get_meta(conn, "custom_relay_url"):
+                self._set_meta(conn, "custom_relay_url", os.getenv("JERVIS_RELAY_URL", "").strip())
+            conn.commit()
+
+    @staticmethod
+    def _get_meta(conn: sqlite3.Connection, key: str, default: str = "") -> str:
+        row = conn.execute("SELECT value FROM connect_meta WHERE key = ?", (key,)).fetchone()
+        return str(row["value"]) if row else default
+
+    @staticmethod
+    def _set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+        conn.execute(
+            "INSERT INTO connect_meta(key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+    def get_host_identity(self) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            return {
+                "host_id": self._get_meta(conn, "host_id"),
+                "host_name": self._get_meta(conn, "host_name"),
+                "require_device_approval": self._get_meta(conn, "require_device_approval") == "1",
+                "custom_tunnel_url": self._get_meta(conn, "custom_tunnel_url"),
+                "custom_relay_url": self._get_meta(conn, "custom_relay_url"),
+            }
+
+    def update_settings(
+        self,
+        *,
+        host_name: str | None = None,
+        require_device_approval: bool | None = None,
+        custom_tunnel_url: str | None = None,
+        custom_relay_url: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock, self._connect() as conn:
+            if host_name is not None and host_name.strip():
+                self._set_meta(conn, "host_name", host_name.strip()[:64])
+            if require_device_approval is not None:
+                self._set_meta(conn, "require_device_approval", "1" if require_device_approval else "0")
+            if custom_tunnel_url is not None:
+                self._set_meta(conn, "custom_tunnel_url", custom_tunnel_url.strip().rstrip("/"))
+            if custom_relay_url is not None:
+                self._set_meta(conn, "custom_relay_url", custom_relay_url.strip().rstrip("/"))
+            conn.commit()
+        return self.get_host_identity()
+
+    def discover_routes(self, *, request_base_url: str | None = None) -> list[dict[str, Any]]:
+        """Return prioritized T3-Connect-style multi-route table for the phone client."""
+        ident = self.get_host_identity()
+        lan_ip = _detect_lan_ipv4()
+        ts_ip = _detect_tailscale_ip()
+        routes: list[dict[str, Any]] = []
+
+        if lan_ip != "127.0.0.1":
+            routes.append(
+                {
+                    "id": "lan",
+                    "kind": "DIRECT_LAN",
+                    "label": "Wi-Fi (Local Network)",
+                    "url": f"http://{lan_ip}:{self.port}",
+                    "priority": 1,
+                    "encrypted": False,
+                    "active": True,
+                }
+            )
+        if ts_ip:
+            routes.append(
+                {
+                    "id": "tailscale",
+                    "kind": "TAILSCALE_MESH",
+                    "label": "Tailscale",
+                    "url": f"http://{ts_ip}:{self.port}",
+                    "priority": 2,
+                    "encrypted": True,
+                    "active": True,
+                }
+            )
+
+        live_tunnel = self._tunnel_live_url or ident["custom_tunnel_url"]
+        if live_tunnel:
+            routes.append(
+                {
+                    "id": "cloudflare_tunnel",
+                    "kind": "CLOUDFLARE_TUNNEL",
+                    "label": "Cloudflare Tunnel",
+                    "url": live_tunnel.rstrip("/"),
+                    "priority": 3,
+                    "encrypted": True,
+                    "active": True,
+                }
+            )
+
+        if ident["custom_relay_url"]:
+            routes.append(
+                {
+                    "id": "jervis_relay",
+                    "kind": "JERVIS_RELAY",
+                    "label": "Jervis Relay",
+                    "url": ident["custom_relay_url"].rstrip("/"),
+                    "priority": 4,
+                    "encrypted": True,
+                    "active": True,
+                }
+            )
+
+        if not routes and request_base_url:
+            routes.append(
+                {
+                    "id": "local",
+                    "kind": "LOOPBACK",
+                    "label": "Local Host",
+                    "url": request_base_url.rstrip("/"),
+                    "priority": 5,
+                    "encrypted": False,
+                    "active": True,
+                }
+            )
+        return routes
+
+    def create_pairing_ticket(
+        self,
+        *,
+        preferred_base_url: str | None = None,
+        auto_approve: bool | None = None,
+    ) -> dict[str, Any]:
+        """Generate a simple 6-digit pairing code (e.g. `482 913`) + short 1-tap `/m/<code>` URL."""
+        ident = self.get_host_identity()
+        now_ts = time.time()
+        expires_ts = now_ts + self.PAIRING_TTL_SECONDS
+        approve_flag = (not ident["require_device_approval"]) if auto_approve is None else bool(auto_approve)
+
+        with self._lock, self._connect() as conn:
+            # Prune expired tickets to keep codes clean
+            conn.execute("DELETE FROM pairing_tickets WHERE expires_at < ?", (now_ts,))
+            # Generate collision-free 6-digit code
+            code = ""
+            for _ in range(12):
+                candidate = f"{secrets.randbelow(900000) + 100000}"
+                exists = conn.execute("SELECT 1 FROM pairing_tickets WHERE code = ?", (candidate,)).fetchone()
+                if exists is None:
+                    code = candidate
+                    break
+            if not code:
+                code = f"{secrets.randbelow(900000) + 100000}"
+
+            conn.execute(
+                "INSERT INTO pairing_tickets(code, secret_hash, created_at, expires_at, auto_approve) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (code, "", utc_now_iso(), expires_ts, 1 if approve_flag else 0),
+            )
+            conn.commit()
+
+        routes = self.discover_routes(request_base_url=preferred_base_url)
+        # Prefer HTTPS remote tunnel if active, otherwise LAN URL
+        remote_first = next(
+            (r["url"] for r in routes if r["kind"] in {"CLOUDFLARE_TUNNEL", "JERVIS_RELAY", "TAILSCALE_MESH"}),
+            None,
+        )
+        primary_url = (preferred_base_url.rstrip("/") if preferred_base_url else None) or remote_first or (
+            routes[0]["url"] if routes else f"http://127.0.0.1:{self.port}"
+        )
+
+        short_url = f"{primary_url}/m/{code}"
+        deep_link = f"jervis://pair?{urllib.parse.urlencode({'url': short_url})}"
+
+        return {
+            "code": code,
+            "display_code": format_pairing_code(code),
+            "host_id": ident["host_id"],
+            "host_name": ident["host_name"],
+            "primary_url": primary_url,
+            "routes": routes,
+            "deep_link": deep_link,
+            "mobile_web_url": short_url,
+            "qr_svg_url": f"/api/connect/pair/qr.svg?code={code}",
+            "auto_approve": approve_flag,
+            "expires_in_seconds": self.PAIRING_TTL_SECONDS,
+            "expires_at": datetime.fromtimestamp(expires_ts, tz=UTC).isoformat(),
+        }
+
+    def redeem_pairing_ticket(
+        self,
+        *,
+        code: str,
+        device_name: str,
+        platform: str = "mobile",
+        fingerprint: str = "",
+        secret: str = "",
+        client_ip: str = "",
+    ) -> dict[str, Any]:
+        """Exchange a valid 6-digit pairing code for a device-bound bearer token."""
+        norm_code = normalize_pairing_code(code)
+        if not norm_code:
+            raise ValueError("Enter the 6-digit pairing code shown on your computer.")
+        now_ts = time.time()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM pairing_tickets WHERE code = ?", (norm_code,)).fetchone()
+            if row is None:
+                raise ValueError("Invalid pairing code. Check the 6-digit code on your computer.")
+            if row["used_at"] is not None:
+                raise ValueError("This pairing code was already used. Generate a new code on your computer.")
+            if float(row["expires_at"]) < now_ts:
+                raise ValueError("Pairing code expired (10-minute limit). Generate a new one on your computer.")
+            stored_secret_hash = str(row["secret_hash"] or "")
+            if stored_secret_hash and secret and _sha256_hex(secret.strip()) != stored_secret_hash:
+                raise ValueError("Pairing secret mismatch.")
+
+            device_id = f"dev_{uuid.uuid4().hex[:12]}"
+            raw_token = f"jrv_dev_{secrets.token_urlsafe(32)}"
+            token_hash = _sha256_hex(raw_token)
+            fp = fingerprint.strip()[:128] or _sha256_hex(f"{device_id}:{device_name}:{platform}")[:24]
+            auto_ok = int(row["auto_approve"]) == 1
+            status = "ACTIVE" if auto_ok else "PENDING_APPROVAL"
+            now_iso = utc_now_iso()
+            exp_ts = (datetime.now(UTC) + timedelta(days=self.SESSION_IDLE_DAYS)).timestamp()
+
+            conn.execute(
+                "INSERT INTO paired_devices(device_id, device_name, platform, fingerprint, token_hash, status, created_at, last_seen_at, last_ip, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    device_id,
+                    device_name.strip()[:64] or "iPhone",
+                    platform.strip().lower()[:24] or "mobile",
+                    fp,
+                    token_hash,
+                    status,
+                    now_iso,
+                    now_iso,
+                    client_ip[:64],
+                    exp_ts,
+                ),
+            )
+            conn.execute(
+                "UPDATE pairing_tickets SET used_at = ?, used_by_device_id = ? WHERE code = ?",
+                (now_iso, device_id, norm_code),
+            )
+            conn.commit()
+
+        ident = self.get_host_identity()
+        return {
+            "device_id": device_id,
+            "device_name": device_name.strip()[:64] or "iPhone",
+            "status": status,
+            "requires_host_approval": status == "PENDING_APPROVAL",
+            "device_token": raw_token,
+            "fingerprint": fp,
+            "host_id": ident["host_id"],
+            "host_name": ident["host_name"],
+            "routes": self.discover_routes(),
+        }
+
+    def request_device_access(
+        self,
+        *,
+        device_name: str,
+        platform: str = "mobile",
+        fingerprint: str = "",
+        client_ip: str = "",
+    ) -> dict[str, Any]:
+        """Zero-code T3-Connect-style tap-to-approve flow: phone requests access, host clicks Approve."""
+        now_ts = time.time()
+        device_id = f"dev_{uuid.uuid4().hex[:12]}"
+        request_id = f"req_{secrets.token_urlsafe(16)}"
+        verify_digits = f"{secrets.randbelow(9000) + 1000}"
+        raw_token = f"jrv_dev_{secrets.token_urlsafe(32)}"
+        token_hash = _sha256_hex(raw_token)
+        clean_name = (device_name.strip()[:56] or "iPhone")
+        label = f"{clean_name} (#{verify_digits})"
+        fp = fingerprint.strip()[:128] or _sha256_hex(f"{device_id}:{clean_name}:{platform}")[:24]
+        now_iso = utc_now_iso()
+        exp_ts = (datetime.now(UTC) + timedelta(days=self.SESSION_IDLE_DAYS)).timestamp()
+
+        with self._lock, self._connect() as conn:
+            # Prune expired in-memory pending claims
+            stale = [k for k, v in self._pending_claims.items() if float(v["expires_at"]) < now_ts]
+            for k in stale:
+                self._pending_claims.pop(k, None)
+
+            conn.execute(
+                "INSERT INTO paired_devices(device_id, device_name, platform, fingerprint, token_hash, status, created_at, last_seen_at, last_ip, expires_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    device_id,
+                    label,
+                    platform.strip().lower()[:24] or "mobile",
+                    fp,
+                    token_hash,
+                    "PENDING_APPROVAL",
+                    now_iso,
+                    now_iso,
+                    client_ip[:64],
+                    exp_ts,
+                ),
+            )
+            conn.commit()
+            self._pending_claims[request_id] = {
+                "device_id": device_id,
+                "device_name": label,
+                "raw_token": raw_token,
+                "fingerprint": fp,
+                "verify_code": verify_digits,
+                "expires_at": now_ts + self.ACCESS_REQUEST_TTL_SECONDS,
+            }
+
+        ident = self.get_host_identity()
+        return {
+            "request_id": request_id,
+            "device_id": device_id,
+            "device_name": label,
+            "verify_code": verify_digits,
+            "status": "PENDING_APPROVAL",
+            "host_id": ident["host_id"],
+            "host_name": ident["host_name"],
+            "expires_in_seconds": self.ACCESS_REQUEST_TTL_SECONDS,
+        }
+
+    def poll_device_access(self, request_id: str) -> dict[str, Any]:
+        """Poll a zero-code access request; delivers the device token once after host approves."""
+        now_ts = time.time()
+        with self._lock:
+            claim = self._pending_claims.get(request_id)
+            if claim is None:
+                raise KeyError("Access request expired or not found. Tap Request Access again.")
+            if float(claim["expires_at"]) < now_ts:
+                self._pending_claims.pop(request_id, None)
+                raise KeyError("Access request timed out. Tap Request Access again.")
+
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT status, device_name FROM paired_devices WHERE device_id = ?",
+                    (claim["device_id"],),
+                ).fetchone()
+            if row is None:
+                self._pending_claims.pop(request_id, None)
+                raise KeyError("Device request was removed on host.")
+
+            status = str(row["status"])
+            if status == "PENDING_APPROVAL":
+                return {
+                    "status": "PENDING_APPROVAL",
+                    "device_id": claim["device_id"],
+                    "verify_code": claim["verify_code"],
+                }
+            if status == "REVOKED":
+                self._pending_claims.pop(request_id, None)
+                return {"status": "REVOKED", "device_id": claim["device_id"]}
+
+            # Approved! Consume the claim and hand over the token once.
+            self._pending_claims.pop(request_id, None)
+            ident = self.get_host_identity()
+            return {
+                "status": "ACTIVE",
+                "device_id": claim["device_id"],
+                "device_name": str(row["device_name"]),
+                "device_token": claim["raw_token"],
+                "fingerprint": claim["fingerprint"],
+                "host_id": ident["host_id"],
+                "host_name": ident["host_name"],
+                "routes": self.discover_routes(),
+            }
+
+    def verify_device_token(self, raw_token: str, *, client_ip: str = "") -> tuple[bool, str, dict[str, Any] | None]:
+        """Validate bearer/cookie token against SQLite hashes, rolling 30-day TTL & revocation state."""
+        tok = raw_token.strip()
+        if not tok:
+            return False, "MISSING_TOKEN", None
+        th = _sha256_hex(tok)
+        now_ts = time.time()
+        with self._lock, self._connect() as conn:
+            row = conn.execute("SELECT * FROM paired_devices WHERE token_hash = ?", (th,)).fetchone()
+            if row is None:
+                return False, "INVALID_TOKEN", None
+            status = str(row["status"])
+            if status == "REVOKED":
+                return False, "DEVICE_REVOKED", None
+            if status == "PENDING_APPROVAL":
+                return False, "PENDING_HOST_APPROVAL", None
+            if float(row["expires_at"]) < now_ts:
+                return False, "SESSION_EXPIRED_REPAIR_REQUIRED", None
+            new_exp = (datetime.now(UTC) + timedelta(days=self.SESSION_IDLE_DAYS)).timestamp()
+            conn.execute(
+                "UPDATE paired_devices SET last_seen_at = ?, last_ip = ?, expires_at = ? WHERE device_id = ?",
+                (utc_now_iso(), client_ip[:64], new_exp, row["device_id"]),
+            )
+            conn.commit()
+            return True, "OK", {
+                "device_id": row["device_id"],
+                "device_name": row["device_name"],
+                "platform": row["platform"],
+                "fingerprint": row["fingerprint"],
+            }
+
+    def list_devices(self) -> list[dict[str, Any]]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT device_id, device_name, platform, fingerprint, status, created_at, last_seen_at, last_ip, expires_at "
+                "FROM paired_devices ORDER BY created_at DESC"
+            ).fetchall()
+            return [
+                {
+                    "device_id": r["device_id"],
+                    "device_name": r["device_name"],
+                    "platform": r["platform"],
+                    "fingerprint": r["fingerprint"],
+                    "status": r["status"],
+                    "created_at": r["created_at"],
+                    "last_seen_at": r["last_seen_at"],
+                    "last_ip": r["last_ip"],
+                    "expires_at": datetime.fromtimestamp(float(r["expires_at"]), tz=UTC).isoformat(),
+                }
+                for r in rows
+            ]
+
+    def set_device_status(self, device_id: str, status: str) -> dict[str, Any]:
+        if status not in {"ACTIVE", "REVOKED"}:
+            raise ValueError("Status must be ACTIVE or REVOKED")
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE paired_devices SET status = ? WHERE device_id = ?",
+                (status, device_id),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(f"Unknown device_id: {device_id}")
+            conn.commit()
+        return next(d for d in self.list_devices() if d["device_id"] == device_id)
+
+    def start_cloudflare_quick_tunnel(self) -> dict[str, Any]:
+        """Spawn a zero-config outbound `cloudflared` tunnel to expose localhost securely anywhere."""
+        with self._lock:
+            if self._tunnel_proc is not None and self._tunnel_proc.poll() is None and self._tunnel_live_url:
+                return {"running": True, "url": self._tunnel_live_url, "provider": "cloudflared"}
+            exe = shutil.which("cloudflared")
+            if not exe:
+                self._tunnel_error = "cloudflared CLI not installed. Install with: winget install Cloudflare.cloudflared"
+                return {
+                    "running": False,
+                    "installed": False,
+                    "url": "",
+                    "error": self._tunnel_error,
+                    "install_hint": "winget install Cloudflare.cloudflared",
+                }
+            self._tunnel_error = ""
+            self._tunnel_live_url = ""
+            proc = subprocess.Popen(
+                [exe, "tunnel", "--url", f"http://127.0.0.1:{self.port}", "--no-autoupdate"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            self._tunnel_proc = proc
+
+            def _watch_stdout() -> None:
+                if proc.stdout is None:
+                    return
+                for line in proc.stdout:
+                    m = _TRYCLOUDFLARE_RE.search(line)
+                    if m:
+                        with self._lock:
+                            self._tunnel_live_url = m.group(0)
+
+            threading.Thread(target=_watch_stdout, daemon=True).start()
+
+        deadline = time.monotonic() + 6.0
+        while time.monotonic() < deadline:
+            if self._tunnel_live_url:
+                break
+            time.sleep(0.2)
+        return {
+            "running": self._tunnel_proc is not None and self._tunnel_proc.poll() is None,
+            "installed": True,
+            "url": self._tunnel_live_url,
+            "provider": "cloudflared",
+        }
+
+    def stop_cloudflare_quick_tunnel(self) -> dict[str, Any]:
+        with self._lock:
+            if self._tunnel_proc is not None and self._tunnel_proc.poll() is None:
+                self._tunnel_proc.terminate()
+                try:
+                    self._tunnel_proc.wait(timeout=3.0)
+                except Exception:
+                    self._tunnel_proc.kill()
+            self._tunnel_proc = None
+            self._tunnel_live_url = ""
+        return {"running": False, "url": ""}
+
+    def get_status(self, *, request_base_url: str | None = None) -> dict[str, Any]:
+        ident = self.get_host_identity()
+        devices = self.list_devices()
+        tunnel_running = self._tunnel_proc is not None and self._tunnel_proc.poll() is None
+        return {
+            **ident,
+            "port": self.port,
+            "routes": self.discover_routes(request_base_url=request_base_url),
+            "cloudflared_installed": shutil.which("cloudflared") is not None,
+            "tunnel_running": tunnel_running,
+            "tunnel_url": self._tunnel_live_url or ident["custom_tunnel_url"],
+            "tunnel_error": self._tunnel_error,
+            "devices_total": len(devices),
+            "devices_active": sum(1 for d in devices if d["status"] == "ACTIVE"),
+            "devices_pending": sum(1 for d in devices if d["status"] == "PENDING_APPROVAL"),
+            "devices": devices,
+            "updated_at": utc_now_iso(),
+        }

@@ -1,0 +1,1073 @@
+/* ============================================================================
+ * T3 Code iOS Mobile Design System — Exact Token & Layout Fidelity
+ * Derived directly from pingdotgg/t3code apps/mobile:
+ *   - generated-uniwind-default-theme-variables.json
+ *   - global.css (DM Sans + iOS typography scale)
+ *   - designTokens.ts (group: 24px, toast: 26px, glass: 32px)
+ *   - T3SidebarTabBarView.swift (iOS 26 floating glass tab bar + circular compose)
+ * ============================================================================ */
+
+:root,
+[data-theme='dark'] {
+  color-scheme: dark;
+  --color-screen: #0a0a0a;
+  --color-sheet: rgba(10, 10, 10, 0.98);
+  --color-sheet-solid: #0a0a0a;
+  --color-card: #111111;
+  --color-grouped-card: #1a1b1b;
+  --color-row-hover: #222324;
+  --color-composer-panel: rgba(10, 10, 10, 0.94);
+  --color-composer-surface: rgba(26, 27, 27, 0.94);
+  --color-composer-border: rgba(42, 42, 46, 0.85);
+
+  --color-foreground: #f5f5f5;
+  --color-foreground-secondary: #a1a1aa;
+  --color-foreground-muted: #838383;
+  --color-foreground-tertiary: #6e6e73;
+
+  --color-border: #191919;
+  --color-border-subtle: rgba(255, 255, 255, 0.07);
+  --color-separator: rgba(255, 255, 255, 0.08);
+
+  --color-primary: #346bf1;
+  --color-primary-foreground: #ffffff;
+  --color-primary-text: #4b7cf3;
+  --color-prominent-action: #f5f5f5;
+  --color-prominent-action-foreground: #0a0a0a;
+  --color-secondary: #161617;
+  --color-secondary-foreground: #f5f5f5;
+  --color-secondary-border: #242426;
+
+  --color-connected: #34d399;
+  --color-connected-bg: rgba(52, 211, 153, 0.14);
+  --color-warning: #312108;
+  --color-warning-border: rgba(254, 154, 0, 0.32);
+  --color-warning-foreground: #ffb900;
+  --color-danger: #301214;
+  --color-danger-border: rgba(251, 65, 74, 0.32);
+  --color-danger-foreground: #ff6467;
+  --color-update: #121b34;
+  --color-update-foreground: #51a2ff;
+
+  --color-input: #111111;
+  --color-input-border: #242426;
+  --color-placeholder: #727278;
+
+  --color-header: rgba(10, 10, 10, 0.84);
+  --color-header-border: rgba(255, 255, 255, 0.07);
+  --color-glass-surface: rgba(24, 24, 27, 0.8);
+  --color-glass-border: rgba(255, 255, 255, 0.11);
+  --color-glass-active: rgba(255, 255, 255, 0.12);
+  --color-backdrop: rgba(0, 0, 0, 0.56);
+
+  --color-icon: #f5f5f5;
+  --color-icon-muted: #8a8a90;
+  --color-chevron: rgba(142, 142, 147, 0.5);
+
+  --color-switch-on: #346bf1;
+  --color-switch-off: #2c2c2e;
+
+  --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
+  --font-mono: ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --color-screen: #fcfcfc;
+  --color-sheet: rgba(252, 252, 252, 0.98);
+  --color-sheet-solid: #fcfcfc;
+  --color-card: #ffffff;
+  --color-grouped-card: #f4f4f5;
+  --color-row-hover: #ebebee;
+  --color-composer-panel: rgba(252, 252, 252, 0.92);
+  --color-composer-surface: rgba(244, 244, 245, 0.96);
+  --color-composer-border: rgba(228, 228, 231, 0.9);
+
+  --color-foreground: #18181b;
+  --color-foreground-secondary: #52525b;
+  --color-foreground-muted: #6f6f79;
+  --color-foreground-tertiary: #71717b;
+
+  --color-border: #e4e4e7;
+  --color-border-subtle: rgba(228, 228, 231, 0.85);
+  --color-separator: rgba(0, 0, 0, 0.08);
+
+  --color-primary: #1b4ed8;
+  --color-primary-foreground: #ffffff;
+  --color-primary-text: #1b4ed8;
+  --color-prominent-action: #18181b;
+  --color-prominent-action-foreground: #fcfcfc;
+  --color-secondary: #ffffff;
+  --color-secondary-foreground: #18181b;
+  --color-secondary-border: #e4e4e7;
+
+  --color-connected: #059669;
+  --color-connected-bg: rgba(5, 150, 105, 0.12);
+  --color-warning: #fcf4e8;
+  --color-warning-border: rgba(254, 154, 0, 0.32);
+  --color-warning-foreground: #bb4d00;
+  --color-danger: #fcebec;
+  --color-danger-border: rgba(251, 44, 54, 0.32);
+  --color-danger-foreground: #c10007;
+  --color-update: #e0e6f7;
+  --color-update-foreground: #1b4ed8;
+
+  --color-input: #ffffff;
+  --color-input-border: #d4d4d8;
+  --color-placeholder: #8a8a93;
+
+  --color-header: rgba(252, 252, 252, 0.86);
+  --color-header-border: rgba(0, 0, 0, 0.07);
+  --color-glass-surface: rgba(255, 255, 255, 0.82);
+  --color-glass-border: rgba(0, 0, 0, 0.09);
+  --color-glass-active: rgba(0, 0, 0, 0.07);
+  --color-backdrop: rgba(0, 0, 0, 0.36);
+
+  --color-icon: #18181b;
+  --color-icon-muted: #71717b;
+  --color-chevron: rgba(113, 113, 123, 0.5);
+
+  --color-switch-on: #1b4ed8;
+  --color-switch-off: #d4d4d8;
+}
+
+/* ── Base Reset ──────────────────────────────────────────────────────────── */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  min-height: 100dvh;
+  background: var(--color-screen);
+  color: var(--color-foreground);
+  font-family: var(--font-sans);
+  font-size: 16px;
+  line-height: 1.4;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overscroll-behavior-y: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+}
+
+.t3-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── App Shell ───────────────────────────────────────────────────────────── */
+.t3-app {
+  max-width: 520px;
+  margin: 0 auto;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  background: var(--color-screen);
+  position: relative;
+}
+
+/* ── Translucent iOS AppBar (WorkspaceBrandTitle) ────────────────────────── */
+.t3-appbar {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
+  background: var(--color-header);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border-bottom: 0.5px solid var(--color-header-border);
+}
+
+.t3-brand-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 5px 10px 5px 6px;
+  border-radius: 9999px;
+  transition: background 140ms ease;
+}
+
+.t3-brand-btn:active {
+  background: var(--color-grouped-card);
+}
+
+.t3-wordmark {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--color-foreground);
+  line-height: 1;
+}
+
+.t3-env-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px 4px 7px;
+  border-radius: 9999px;
+  background: var(--color-grouped-card);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--color-foreground-secondary);
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t3-appbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.t3-icon-circle {
+  width: 36px;
+  height: 36px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-grouped-card);
+  color: var(--color-icon);
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.t3-icon-circle:active {
+  opacity: 0.7;
+  transform: scale(0.95);
+}
+
+/* ── ConnectionStatusDot (Exact T3 Halo Dot) ─────────────────────────────── */
+.t3-dot-wrap {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.t3-dot-halo {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  opacity: 0.28;
+}
+
+.t3-dot-core {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  position: relative;
+  z-index: 1;
+}
+
+.t3-dot-connected .t3-dot-core,
+.t3-dot-connected .t3-dot-halo {
+  background: var(--color-connected);
+}
+
+.t3-dot-connecting .t3-dot-core,
+.t3-dot-connecting .t3-dot-halo {
+  background: var(--color-warning-foreground);
+}
+
+.t3-dot-offline .t3-dot-core,
+.t3-dot-offline .t3-dot-halo {
+  background: var(--color-danger-foreground);
+}
+
+/* ── Main Content Scroll Area ────────────────────────────────────────────── */
+.t3-main {
+  flex: 1;
+  padding: 16px 16px calc(108px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* ── Page Heading (iOS Large Title Feel) ─────────────────────────────────── */
+.t3-page-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 4px 0;
+}
+
+.t3-page-title {
+  margin: 0;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+}
+
+.t3-page-sub {
+  font-size: 13px;
+  color: var(--color-foreground-muted);
+  margin-top: 2px;
+}
+
+/* ── Grouped ListSection (MOBILE_SHAPE.group.ios = 24px) ─────────────────── */
+.t3-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.t3-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+}
+
+.t3-section-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-foreground-muted);
+  letter-spacing: -0.005em;
+}
+
+.t3-section-card {
+  background: var(--color-grouped-card);
+  border-radius: 24px;
+  overflow: hidden;
+}
+
+.t3-section-footer {
+  padding: 0 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--color-foreground-muted);
+}
+
+/* ── ListRow (44px+ iOS grouped row + hairline divider) ──────────────────── */
+.t3-row {
+  width: 100%;
+  min-height: 52px;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  position: relative;
+  transition: background 120ms ease;
+}
+
+.t3-row-clickable:active {
+  background: var(--color-row-hover);
+}
+
+.t3-row + .t3-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 0;
+  height: 0.5px;
+  background: var(--color-separator);
+}
+
+.t3-row-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: var(--color-card);
+  color: var(--color-icon);
+}
+
+.t3-row-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.t3-row-title {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--color-foreground);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t3-row-desc {
+  font-size: 13px;
+  color: var(--color-foreground-muted);
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t3-row-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.t3-row-detail {
+  font-size: 14px;
+  color: var(--color-foreground-muted);
+  font-weight: 500;
+}
+
+.t3-chevron {
+  color: var(--color-chevron);
+  flex-shrink: 0;
+}
+
+/* ── Pill Buttons (Exact T3 Button.tsx) ──────────────────────────────────── */
+.t3-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 20px;
+  border-radius: 9999px;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+.t3-btn:active:not(:disabled) {
+  opacity: 0.75;
+  transform: scale(0.985);
+}
+
+.t3-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.t3-btn-compact {
+  min-height: 36px;
+  padding: 0 14px;
+  font-size: 13.5px;
+}
+
+.t3-btn-full {
+  width: 100%;
+}
+
+.t3-btn-primary {
+  background: var(--color-primary);
+  color: var(--color-primary-foreground);
+}
+
+.t3-btn-contrast {
+  background: var(--color-prominent-action);
+  color: var(--color-prominent-action-foreground);
+}
+
+.t3-btn-secondary {
+  background: var(--color-grouped-card);
+  color: var(--color-foreground);
+}
+
+.t3-btn-danger {
+  background: var(--color-danger);
+  color: var(--color-danger-foreground);
+  border: 1px solid var(--color-danger-border);
+}
+
+.t3-btn-text {
+  background: transparent;
+  color: var(--color-primary-text);
+  padding: 0 8px;
+}
+
+/* ── iOS Toggle Switch ───────────────────────────────────────────────────── */
+.t3-switch {
+  width: 50px;
+  height: 30px;
+  border-radius: 9999px;
+  padding: 2px;
+  background: var(--color-switch-off);
+  position: relative;
+  transition: background 180ms ease;
+  flex-shrink: 0;
+}
+
+.t3-switch-on {
+  background: var(--color-switch-on);
+}
+
+.t3-switch-thumb {
+  display: block;
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.t3-switch-on .t3-switch-thumb {
+  transform: translateX(20px);
+}
+
+/* ── Badges / Status Pills ───────────────────────────────────────────────── */
+.t3-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.t3-pill-pos {
+  background: var(--color-connected-bg);
+  color: var(--color-connected);
+}
+
+.t3-pill-neg {
+  background: var(--color-danger);
+  color: var(--color-danger-foreground);
+}
+
+.t3-pill-warn {
+  background: var(--color-warning);
+  color: var(--color-warning-foreground);
+}
+
+.t3-pill-info {
+  background: var(--color-update);
+  color: var(--color-update-foreground);
+}
+
+.t3-pill-neutral {
+  background: var(--color-card);
+  color: var(--color-foreground-muted);
+}
+
+/* ── Segmented Control (iOS Pill Segmented Control) ──────────────────────── */
+.t3-segmented {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9999px;
+  background: var(--color-grouped-card);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.t3-segmented::-webkit-scrollbar {
+  display: none;
+}
+
+.t3-seg-item {
+  flex: 1;
+  min-width: max-content;
+  padding: 7px 12px;
+  border-radius: 9999px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-foreground-muted);
+  text-align: center;
+  transition: background 150ms ease, color 150ms ease;
+}
+
+.t3-seg-active {
+  background: var(--color-card);
+  color: var(--color-foreground);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+}
+
+/* ── Grouped Form Input Rows (Exact T3 ConnectionsNewRouteScreen) ────────── */
+.t3-input-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 8px 16px;
+  position: relative;
+}
+
+.t3-input-row + .t3-input-row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 16px;
+  right: 0;
+  height: 0.5px;
+  background: var(--color-separator);
+}
+
+.t3-input-label {
+  width: 78px;
+  flex-shrink: 0;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--color-foreground);
+}
+
+.t3-input-field {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 15.5px;
+  color: var(--color-foreground);
+  padding: 6px 0;
+}
+
+.t3-input-field::placeholder {
+  color: var(--color-placeholder);
+}
+
+.t3-standalone-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--color-input);
+  border: 1px solid var(--color-input-border);
+  font-size: 15px;
+  color: var(--color-foreground);
+  outline: none;
+}
+
+.t3-standalone-input:focus {
+  border-color: var(--color-primary);
+}
+
+/* ── Metric Hero Card (Calm T3 Balance Card) ─────────────────────────────── */
+.t3-hero-card {
+  background: var(--color-grouped-card);
+  border-radius: 24px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.t3-hero-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-foreground-muted);
+}
+
+.t3-hero-value {
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+
+.t3-hero-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 0.5px solid var(--color-separator);
+}
+
+.t3-stat-k {
+  font-size: 12px;
+  color: var(--color-foreground-muted);
+}
+
+.t3-stat-v {
+  font-size: 15px;
+  font-weight: 600;
+  margin-top: 2px;
+}
+
+/* ── iOS 26 Floating Liquid-Glass Tab Dock + Compose Button ──────────────── */
+.t3-dock-shell {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  z-index: 40;
+  pointer-events: none;
+  display: flex;
+  justify-content: center;
+  padding: 0 16px;
+}
+
+.t3-dock-inner {
+  width: 100%;
+  max-width: 488px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.t3-dock-capsule {
+  flex: 1;
+  height: 56px;
+  padding: 5px;
+  border-radius: 9999px;
+  background: var(--color-glass-surface);
+  border: 1px solid var(--color-glass-border);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32);
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  align-items: center;
+  pointer-events: auto;
+}
+
+.t3-dock-tab {
+  height: 44px;
+  border-radius: 9999px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--color-icon-muted);
+  transition: background 150ms ease, color 150ms ease, transform 120ms ease;
+}
+
+.t3-dock-tab:active {
+  transform: scale(0.94);
+}
+
+.t3-dock-tab-active {
+  background: var(--color-glass-active);
+  color: var(--color-primary-text);
+}
+
+.t3-dock-tab-label {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.t3-compose-fab {
+  width: 56px;
+  height: 56px;
+  border-radius: 9999px;
+  background: var(--color-glass-surface);
+  border: 1px solid var(--color-glass-border);
+  backdrop-filter: blur(28px) saturate(180%);
+  -webkit-backdrop-filter: blur(28px) saturate(180%);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.32);
+  color: var(--color-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  pointer-events: auto;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+
+.t3-compose-fab:active {
+  transform: scale(0.93);
+  opacity: 0.8;
+}
+
+/* ── iOS Slide-Up Sheet & Modal ──────────────────────────────────────────── */
+.t3-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: var(--color-backdrop);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  animation: t3FadeIn 150ms ease;
+}
+
+.t3-sheet {
+  width: 100%;
+  max-width: 520px;
+  max-height: 92dvh;
+  background: var(--color-sheet-solid);
+  border-top-left-radius: 28px;
+  border-top-right-radius: 28px;
+  border-top: 0.5px solid var(--color-border-subtle);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  animation: t3SlideUp 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.t3-sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--color-chevron);
+  margin: 10px auto 4px;
+  flex-shrink: 0;
+}
+
+.t3-sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 16px 12px;
+  border-bottom: 0.5px solid var(--color-separator);
+  flex-shrink: 0;
+}
+
+.t3-sheet-title {
+  font-size: 16.5px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  text-align: center;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.t3-sheet-body {
+  flex: 1;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+/* ── Composer Bottom Bar (Exact T3 ThreadComposer feel) ──────────────────── */
+.t3-composer-bar {
+  padding: 10px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  background: var(--color-composer-panel);
+  border-top: 0.5px solid var(--color-separator);
+  flex-shrink: 0;
+}
+
+.t3-composer-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 24px;
+  background: var(--color-composer-surface);
+  border: 1px solid var(--color-composer-border);
+}
+
+.t3-composer-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 15px;
+  color: var(--color-foreground);
+  padding: 6px 0;
+}
+
+.t3-composer-send {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  background: var(--color-prominent-action);
+  color: var(--color-prominent-action-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.t3-composer-send:disabled {
+  opacity: 0.35;
+}
+
+/* ── Toast (MOBILE_SHAPE.toast = 26px) ───────────────────────────────────── */
+.t3-toast {
+  position: fixed;
+  top: calc(64px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 80;
+  max-width: calc(100vw - 32px);
+  padding: 10px 16px;
+  border-radius: 26px;
+  background: var(--color-prominent-action);
+  color: var(--color-prominent-action-foreground);
+  font-size: 13.5px;
+  font-weight: 500;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  animation: t3FadeIn 150ms ease;
+}
+
+/* ── Preformatted Code / Morning Sheet / Terminal Output ─────────────────── */
+.t3-pre {
+  margin: 0;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--color-card);
+  border: 0.5px solid var(--color-border-subtle);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--color-foreground);
+}
+
+/* ── Notice Banner ───────────────────────────────────────────────────────── */
+.t3-notice {
+  padding: 12px 14px;
+  border-radius: 18px;
+  font-size: 13.5px;
+  line-height: 1.4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.t3-notice-warn {
+  background: var(--color-warning);
+  border: 1px solid var(--color-warning-border);
+  color: var(--color-warning-foreground);
+}
+
+.t3-notice-danger {
+  background: var(--color-danger);
+  border: 1px solid var(--color-danger-border);
+  color: var(--color-danger-foreground);
+}
+
+.t3-notice-info {
+  background: var(--color-update);
+  color: var(--color-update-foreground);
+}
+
+/* ── Welcome / Pairing Screen ────────────────────────────────────────────── */
+.t3-welcome {
+  min-height: 100dvh;
+  max-width: 520px;
+  margin: 0 auto;
+  padding: calc(28px + env(safe-area-inset-top, 0px)) 20px calc(28px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 22px;
+}
+
+.t3-welcome-mark {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: var(--color-grouped-card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+  font-weight: 700;
+  color: var(--color-foreground);
+  position: relative;
+}
+
+.t3-welcome-dot {
+  position: absolute;
+  right: 11px;
+  bottom: 11px;
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--color-primary);
+}
+
+.t3-code-digits {
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+}
+
+/* ── Chip Scroll Row ─────────────────────────────────────────────────────── */
+.t3-chips {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding-bottom: 2px;
+}
+
+.t3-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.t3-chip {
+  flex-shrink: 0;
+  padding: 7px 12px;
+  border-radius: 9999px;
+  background: var(--color-grouped-card);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--color-foreground);
+}
+
+.t3-chip:active {
+  background: var(--color-row-hover);
+}
+
+@keyframes t3FadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes t3SlideUp {
+  from {
+    transform: translateY(28px);
+    opacity: 0.85;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}

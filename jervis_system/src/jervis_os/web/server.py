@@ -12,8 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -21,6 +22,7 @@ from ..accounts.manager import AccountProfile, AccountType, PropDrawdownType, Pr
 from ..domain.models import AlertSeverity, AssetClass, Direction, OrderIntent
 from ..engine.supervisor import JervisSupervisor
 from ..intelligence.drift import TradeOutcome
+from ..ops.connect_gateway import JervisConnectGateway
 from ..ops.news_hub import NewsEvent
 from ..ops.telegram_gateway import TelegramCommandGateway
 from ..terminal.market_hub import compute_chart_studies, world_market_clocks
@@ -32,9 +34,11 @@ from .analytics import (
     export_trades_csv,
 )
 from .routes.bots_lab import build_bots_lab_router
+from .routes.connect_gateway import build_connect_gateway_router
 from .routes.quant_upgrades import build_quant_upgrades_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+MOBILE_DIST_DIR = Path(__file__).resolve().parents[4] / "mobile" / "dist"
 
 
 class ModeChangePayload(BaseModel):
@@ -415,6 +419,8 @@ def create_app(
     *,
     start_background_loop: bool = True,
 ) -> FastAPI:
+    connect_gateway = JervisConnectGateway(supervisor.config.data_dir / "connect_gateway.db")
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # Silence harmless Windows ProactorEventLoop WinError 10054 browser disconnect noise
@@ -460,6 +466,7 @@ def create_app(
         finally:
             if feed_task is not None:
                 feed_task.cancel()
+            connect_gateway.stop_cloudflare_quick_tunnel()
             supervisor.stop()
 
     app = FastAPI(
@@ -467,12 +474,77 @@ def create_app(
         version="1.0.0",
         lifespan=lifespan,
     )
+    app.state.connect_gateway = connect_gateway
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+    _PUBLIC_REMOTE_PATHS = frozenset({
+        "/api/health",
+        "/api/connect/ping",
+        "/api/connect/pair/redeem",
+        "/api/connect/pair/request",
+    })
+
+    @app.middleware("http")
+    async def jervis_connect_remote_guard(request: Request, call_next: Any) -> Any:
+        """T3-Connect-style Remote Auth Guard: zero friction on localhost, strict token/cookie gate on remote/LAN/tunnels."""
+        path = request.url.path
+        if (
+            request.method == "OPTIONS"
+            or not path.startswith("/api/")
+            or path in _PUBLIC_REMOTE_PATHS
+            or path.startswith("/api/connect/pair/poll/")
+        ):
+            return await call_next(request)
+
+        client_host = request.client.host if request.client else ""
+        has_proxy_hdr = bool(
+            request.headers.get("cf-connecting-ip")
+            or request.headers.get("x-forwarded-for")
+            or request.headers.get("x-jervis-remote")
+        )
+        is_local = client_host in {"127.0.0.1", "::1", "localhost", "testclient"} and not has_proxy_hdr
+        if is_local:
+            return await call_next(request)
+
+        auth_hdr = request.headers.get("authorization", "")
+        token = (
+            auth_hdr[7:].strip()
+            if auth_hdr.lower().startswith("bearer ")
+            else (
+                request.query_params.get("device_token", "").strip()
+                or request.cookies.get("jervis_device_token", "").strip()
+            )
+        )
+        remote_ip = (
+            request.headers.get("cf-connecting-ip")
+            or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+            or client_host
+        )
+        ok, reason, dev = connect_gateway.verify_device_token(token, client_ip=remote_ip)
+        if not ok:
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "ok": False,
+                    "error": "JERVIS_CONNECT_AUTH_REQUIRED",
+                    "reason": reason,
+                    "detail": "Pair this device with the 6-digit code or tap Request Access.",
+                },
+            )
+        request.state.connected_device = dev
+        return await call_next(request)
 
     @app.middleware("http")
     async def no_stale_static_cache(request: Request, call_next: Any) -> Any:
         response = await call_next(request)
-        if request.url.path == "/" or request.url.path.startswith("/static/"):
+        if request.url.path == "/" or request.url.path.startswith("/static/") or request.url.path.startswith("/mobile"):
             response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response
 
@@ -482,6 +554,28 @@ def create_app(
     @app.get("/")
     def serve_index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/m/{pair_code}")
+    def serve_mobile_short_pair(pair_code: str) -> RedirectResponse:
+        """Short 1-tap auto-pair redirect: `/m/482913` -> `/mobile/#code=482913`."""
+        clean = "".join(ch for ch in pair_code if ch.isalnum() or ch == "-")[:24]
+        return RedirectResponse(url=f"/mobile/#code={clean}", status_code=302)
+
+    @app.get("/mobile")
+    @app.get("/mobile/")
+    @app.get("/mobile/{full_path:path}")
+    def serve_mobile_app(full_path: str = "") -> FileResponse:
+        """Serve the built mobile/ PWA bundle directly from the Jervis host (LAN, Tailscale, or Tunnel)."""
+        if not MOBILE_DIST_DIR.is_dir():
+            raise HTTPException(
+                status_code=503,
+                detail="Jervis Mobile bundle not built yet. Run: cd mobile && npm install && npm run build",
+            )
+        if full_path:
+            candidate = (MOBILE_DIST_DIR / full_path).resolve()
+            if str(candidate).startswith(str(MOBILE_DIST_DIR.resolve())) and candidate.is_file():
+                return FileResponse(candidate)
+        return FileResponse(MOBILE_DIST_DIR / "index.html")
 
     @app.get("/api/terminal/autocomplete")
     def api_terminal_autocomplete(q: str = Query(default="")) -> dict[str, Any]:
@@ -2115,5 +2209,6 @@ def create_app(
 
     app.include_router(build_quant_upgrades_router(supervisor))
     app.include_router(build_bots_lab_router(supervisor))
+    app.include_router(build_connect_gateway_router(supervisor, connect_gateway))
 
     return app

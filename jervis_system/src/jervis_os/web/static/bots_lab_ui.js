@@ -325,6 +325,54 @@
       showDeploymentBlueprint(false);
       return true;
     }
+    if (fn === 'CONNECT' || fn === 'PAIR' || fn === 'MOBILE') {
+      showTerminalOut('<div class="mono muted">Generating Jervis Connect mobile pairing ticket…</div>');
+      try {
+        const [st, tk] = await Promise.all([
+          api('/api/connect/status'),
+          api('/api/connect/pair/create', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }),
+        ]);
+        const routes = (st.routes || []).map((r) => `<li><b>${esc(r.label)}</b>: <code>${esc(r.url)}/mobile/</code></li>`).join('');
+        const devs = (st.devices || []).map((d) => {
+          const act = d.status === 'PENDING_APPROVAL'
+            ? `<button class="btn-chip" data-connect-approve="${esc(d.device_id)}" style="background:#346bf1;color:#fff;padding:2px 8px;border-radius:999px;border:none;cursor:pointer">Approve</button>`
+            : d.status === 'ACTIVE'
+              ? `<button class="btn-chip" data-connect-revoke="${esc(d.device_id)}" style="background:#301214;color:#ff6467;padding:2px 8px;border-radius:999px;border:1px solid rgba(251,65,74,0.32);cursor:pointer">Revoke</button>`
+              : '—';
+          return `<tr><td>${esc(d.device_name)}</td><td>${esc(d.platform)}</td><td><b>${esc(d.status)}</b></td><td>${esc(d.last_ip || '—')}</td><td>${act}</td></tr>`;
+        }).join('');
+        showTerminalOut(
+          `<div class="mono"><b>Jervis Connect — Mobile Remote Gateway</b> · Host: <b>${esc(st.host_name)}</b>
+            <div style="display:flex;gap:14px;align-items:center;margin:8px 0;padding:10px;border:1px solid var(--border);border-radius:10px">
+              <img src="${esc(tk.qr_svg_url)}" alt="Scan QR" style="width:120px;height:120px;background:#fff;border-radius:8px;padding:4px" onerror="this.style.display='none'" />
+              <div>
+                <div style="font-size:11px;opacity:.7">6-DIGIT PAIR CODE (10 MIN)</div>
+                <div style="font-size:24px;font-weight:700;letter-spacing:3px;color:#4b7cf3;margin:2px 0 6px">${esc(tk.display_code || tk.code)}</div>
+                <div style="font-size:12px">1-Tap Link: <a href="${esc(tk.mobile_web_url)}" target="_blank">${esc(tk.mobile_web_url)}</a></div>
+                <div style="font-size:11px;opacity:.7;margin-top:4px">Scan QR with iPhone Camera to connect instantly, or type the 6 digits.</div>
+              </div>
+            </div>
+            <ul style="margin:4px 0 8px 18px">${routes}</ul>
+            <table class="tbl-compact" style="width:100%"><thead><tr><th>Device</th><th>Platform</th><th>Status</th><th>Last IP</th><th>Action</th></tr></thead><tbody>${devs || '<tr><td colspan="5">No paired phones yet — scan QR or tap Request Access on your phone.</td></tr>'}</tbody></table>
+          </div>`
+        );
+        document.querySelectorAll('[data-connect-approve]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            await api(`/api/connect/devices/${encodeURIComponent(btn.dataset.connectApprove)}/approve`, { method: 'POST' });
+            handleTerminalCommand('CONNECT');
+          });
+        });
+        document.querySelectorAll('[data-connect-revoke]').forEach((btn) => {
+          btn.addEventListener('click', async () => {
+            await api(`/api/connect/devices/${encodeURIComponent(btn.dataset.connectRevoke)}/revoke`, { method: 'POST' });
+            handleTerminalCommand('CONNECT');
+          });
+        });
+      } catch (err) {
+        showTerminalOut(`<div class="mono" style="color:#f87171">${esc(err.message)}</div>`);
+      }
+      return true;
+    }
     if (fn === 'VELA') {
       if (window.switchView) window.switchView('charts');
       setTimeout(() => {
@@ -503,7 +551,7 @@
           const val = document.getElementById('terminal-cmd-input')?.value || '';
           const first = val.trim().toUpperCase().split(/\s+/)[0];
           const second = val.trim().toUpperCase().split(/\s+/)[1] || '';
-          const known = ['BOTSLAB', 'LAB', 'MAJORS', 'CRYPTOBOT', 'FUNDARB', 'PMBOT', 'POLYBOT', 'WHALES', 'MEME', 'MEMEBOT', 'PUMP', 'PUMPSTREAM', 'DEPLOY', 'BLUEPRINT', 'COT', 'VIXC', 'VRP', 'FUND', 'FUNDING', '13F', 'WALL', 'MORN', 'MORNING', 'VELA'];
+          const known = ['BOTSLAB', 'LAB', 'MAJORS', 'CRYPTOBOT', 'FUNDARB', 'PMBOT', 'POLYBOT', 'WHALES', 'MEME', 'MEMEBOT', 'PUMP', 'PUMPSTREAM', 'DEPLOY', 'BLUEPRINT', 'CONNECT', 'PAIR', 'MOBILE', 'COT', 'VIXC', 'VRP', 'FUND', 'FUNDING', '13F', 'WALL', 'MORN', 'MORNING', 'VELA'];
           if (known.includes(first) || ['FIB', 'RENKO', 'ATM', 'TEACH', 'EXAM'].includes(second)) {
             ev.preventDefault();
             ev.stopImmediatePropagation();
@@ -515,7 +563,7 @@
     }
     document.querySelectorAll('#terminal-cmd-chips .cmd-chip').forEach((chip) => {
       const cmd = (chip.dataset.cmd || '').toUpperCase();
-      if (['BOTSLAB', 'MAJORS', 'PMBOT', 'MEME', 'PUMP', 'DEPLOY', 'COT', 'VIXC', 'FUND', 'WALL', 'MORN', 'VELA'].includes(cmd)) {
+      if (['BOTSLAB', 'MAJORS', 'PMBOT', 'MEME', 'PUMP', 'DEPLOY', 'CONNECT', 'COT', 'VIXC', 'FUND', 'WALL', 'MORN', 'VELA'].includes(cmd)) {
         chip.addEventListener(
           'click',
           (ev) => {

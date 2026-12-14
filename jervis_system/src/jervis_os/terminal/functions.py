@@ -589,6 +589,9 @@ class TerminalFunctionsEngine:
             "FUNDARB": "MAJORS",
             "DEPLOY": "DEPLOY",
             "BLUEPRINT": "DEPLOY",
+            "CONNECT": "CONNECT",
+            "PAIR": "CONNECT",
+            "MOBILE": "CONNECT",
             "COT": "COT",
             "VIXC": "VIXC",
             "VRP": "VIXC",
@@ -1174,8 +1177,9 @@ class TerminalFunctionsEngine:
         elif fn == "QMIND":
             payload = self.quant_mind.query_knowledge()
             title = "QuantMind Financial Knowledge Graph & Wall St Playbook Vault (QMIND)"
-        elif fn in {"BOTSLAB", "PMBOT", "MEME", "PUMP", "MAJORS", "DEPLOY", "COT", "VIXC", "FUND", "13F", "WALL", "MORN", "VELA"}:
+        elif fn in {"BOTSLAB", "PMBOT", "MEME", "PUMP", "MAJORS", "DEPLOY", "CONNECT", "COT", "VIXC", "FUND", "13F", "WALL", "MORN", "VELA"}:
             from ..bots.manager import BotLabManager
+            from ..ops.connect_gateway import JervisConnectGateway
             from ..risk.wall import DeterministicWall
             from .institutional_feeds import InstitutionalDataHub
 
@@ -1195,6 +1199,9 @@ class TerminalFunctionsEngine:
             elif fn == "WALL":
                 payload = DeterministicWall(self.supervisor.config.data_dir / "wall").get_status()
                 title = "Deterministic Risk Wall & 5-Rung Ladder (WALL)"
+            elif fn == "CONNECT":
+                payload = JervisConnectGateway(self.supervisor.config.data_dir / "connect_gateway.db").get_status()
+                title = "Jervis Connect — Mobile Remote Gateway & Device Pairing (CONNECT)"
             elif fn == "DEPLOY":
                 payload = BotLabManager(supervisor=self.supervisor).get_deployment_blueprint()
                 title = "Multi-Venue Bot Deployment Blueprint (MT5 · Hyperliquid · Polygon · Solana)"

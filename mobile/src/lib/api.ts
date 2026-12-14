@@ -1,0 +1,122 @@
+import { ConnectSession } from './connectClient';
+
+export class JervisAuthError extends Error {
+  reason: string;
+  constructor(reason: string, message: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
+export class JervisApiClient {
+  private getSession: () => ConnectSession;
+
+  constructor(getSession: () => ConnectSession) {
+    this.getSession = getSession;
+  }
+
+  private baseUrl(): string {
+    const s = this.getSession();
+    return (s.activeBaseUrl || '').replace(/\/+$/, '');
+  }
+
+  async request<T = any>(path: string, init?: RequestInit): Promise<T> {
+    const s = this.getSession();
+    const headers = new Headers(init?.headers || {});
+    if (s.deviceToken) {
+      headers.set('Authorization', `Bearer ${s.deviceToken}`);
+    }
+    if (init?.body && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const resp = await fetch(`${this.baseUrl()}${path}`, {
+      ...init,
+      headers,
+      credentials: 'same-origin',
+    });
+    if (resp.status === 401) {
+      let body: any = {};
+      try {
+        body = await resp.json();
+      } catch {
+        // ignore
+      }
+      throw new JervisAuthError(body.reason || 'AUTH_REQUIRED', body.detail || 'Pair this device to connect.');
+    }
+    if (!resp.ok) {
+      const txt = await resp.text();
+      throw new Error(`HTTP ${resp.status}: ${txt.slice(0, 180)}`);
+    }
+    return resp.json() as Promise<T>;
+  }
+
+  streamUrl(): string {
+    const s = this.getSession();
+    const base = this.baseUrl();
+    const q = s.deviceToken ? `?device_token=${encodeURIComponent(s.deviceToken)}` : '';
+    return `${base}/api/stream${q}`;
+  }
+
+  // --- Core Terminal & Observatory ---
+  getState = () => this.request('/api/state');
+  getObservatory = () => this.request('/api/terminal/observatory');
+  getHistoricalBars = (symbol: string, timeframe = 'H1', count = 60) =>
+    this.request(`/api/terminal/bars/${encodeURIComponent(symbol)}?timeframe=${timeframe}&count=${count}`);
+  runCommand = (command: string) =>
+    this.request('/api/terminal/command', { method: 'POST', body: JSON.stringify({ command }) });
+  askCopilot = (question: string) =>
+    this.request('/api/terminal/askb', { method: 'POST', body: JSON.stringify({ question, use_llm: false }) });
+
+  // --- System & MT5 Controls ---
+  pauseSystem = () =>
+    this.request('/api/system/pause', { method: 'POST', body: JSON.stringify({ reason: 'Mobile operator pause', actor: 'mobile' }) });
+  resumeSystem = () =>
+    this.request('/api/system/resume', { method: 'POST', body: JSON.stringify({ reason: 'Mobile operator resume', actor: 'mobile' }) });
+  patchMt5Bot = (botId: string, enabled: boolean) =>
+    this.request(`/api/bots/${encodeURIComponent(botId)}`, { method: 'PATCH', body: JSON.stringify({ enabled }) });
+  closePosition = (positionId: string, percent = 100) =>
+    this.request(`/api/positions/${encodeURIComponent(positionId)}/close`, {
+      method: 'POST',
+      body: JSON.stringify({ percent }),
+    });
+
+  // --- Isolated Bots Lab ---
+  getBotsLabStatus = () => this.request('/api/bots-lab/status');
+  startAllLab = () => this.request('/api/bots-lab/start-all', { method: 'POST' });
+  stopAllLab = () => this.request('/api/bots-lab/stop-all', { method: 'POST' });
+  runLabBot = (botId: string) => this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/run-once`, { method: 'POST' });
+  startLabBot = (botId: string) => this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/start`, { method: 'POST' });
+  stopLabBot = (botId: string) => this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/stop`, { method: 'POST' });
+  getLabBot = (botId: string) => this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}`);
+
+  // --- Pro Bot Scanners & Forensics ---
+  scanCryptoMajors = () => this.request('/api/bots-lab/crypto-majors/scan');
+  getPolyLeaderboard = (limit = 10) => this.request(`/api/bots-lab/polymarket/leaderboard?limit=${limit}`);
+  classifyPolyWallet = (wallet: string) => this.request(`/api/bots-lab/polymarket/classify/${encodeURIComponent(wallet)}`);
+  followPolyWallet = (wallet: string) =>
+    this.request('/api/bots-lab/polymarket/follow-wallet', { method: 'POST', body: JSON.stringify({ wallet }) });
+  scanMemecoins = (limit = 10) => this.request(`/api/bots-lab/memecoin/scan?limit=${limit}`);
+  capturePumpStream = () => this.request('/api/bots-lab/memecoin/pump-stream?max_seconds=3&max_events=6');
+  auditMemecoin = (chain: string, address: string) =>
+    this.request(`/api/bots-lab/memecoin/audit/${encodeURIComponent(chain)}/${encodeURIComponent(address)}`);
+  getDeploymentBlueprint = () => this.request('/api/bots-lab/deployment-blueprint');
+
+  // --- Quant OS & Risk Wall ---
+  getInstitutionalSnapshot = () => this.request('/api/quant-os/institutional/snapshot');
+  getMorningSheet = () => this.request('/api/quant-os/morning-sheet');
+  getWallStatus = () => this.request('/api/quant-os/wall/status');
+  triggerWallKill = (reason = 'Mobile Risk Wall KILL') =>
+    this.request('/api/quant-os/wall/kill', { method: 'POST', body: JSON.stringify({ reason }) });
+  clearWallKill = () =>
+    this.request('/api/quant-os/wall/clear', { method: 'POST', body: JSON.stringify({ confirm_phrase: 'RESTART' }) });
+
+  // --- Jervis Connect Gateway ---
+  getConnectStatus = () => this.request('/api/connect/status');
+  createPairingTicket = () => this.request('/api/connect/pair/create', { method: 'POST', body: '{}' });
+  approveDevice = (deviceId: string) => this.request(`/api/connect/devices/${encodeURIComponent(deviceId)}/approve`, { method: 'POST' });
+  revokeDevice = (deviceId: string) => this.request(`/api/connect/devices/${encodeURIComponent(deviceId)}/revoke`, { method: 'POST' });
+  updateConnectSettings = (patch: Record<string, any>) =>
+    this.request('/api/connect/settings', { method: 'PATCH', body: JSON.stringify(patch) });
+  startTunnel = () => this.request('/api/connect/tunnel/start', { method: 'POST' });
+  stopTunnel = () => this.request('/api/connect/tunnel/stop', { method: 'POST' });
+}
