@@ -466,7 +466,7 @@ def create_app(
         finally:
             if feed_task is not None:
                 feed_task.cancel()
-            connect_gateway.stop_cloudflare_quick_tunnel()
+            connect_gateway.stop_background_connect()
             supervisor.stop()
 
     app = FastAPI(

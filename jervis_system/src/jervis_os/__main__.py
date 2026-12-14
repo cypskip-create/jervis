@@ -68,8 +68,10 @@ def main() -> None:
     if args.desktop:
         from .desktop import run_desktop_app
 
+        # Native desktop app always binds 0.0.0.0 so phone auto-connects with zero terminal commands
+        desktop_host = "0.0.0.0" if (args.lan or args.host == "127.0.0.1") else args.host
         run_desktop_app(
-            host="0.0.0.0" if args.lan else args.host,
+            host=desktop_host,
             port=args.port,
             mode=args.mode,
             bridge_mode=args.bridge_mode,

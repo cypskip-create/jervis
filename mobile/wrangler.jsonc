@@ -1,9 +1,26 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "jervis-mobile",
+  "main": "worker/index.ts",
   "compatibility_date": "2026-04-01",
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
-  }
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/_connect/*"]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "HOST_REGISTRY",
+        "class_name": "HostRegistry"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["HostRegistry"]
+    }
+  ]
 }

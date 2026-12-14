@@ -137,6 +137,12 @@ export function App() {
               ? 'This device was revoked on the host. Pair again to reconnect.'
               : ''
           );
+        } else if (sessionRef.current.status !== 'OFFLINE') {
+          // Network/host unreachable (laptop closed or asleep) -> enter seamless auto-reconnect mode!
+          const offline: ConnectSession = { ...sessionRef.current, status: 'OFFLINE', latencyMs: null };
+          sessionRef.current = offline;
+          setSession(offline);
+          setStreamLive(false);
         }
       } finally {
         setRefreshing(false);
@@ -226,6 +232,40 @@ export function App() {
     };
   }, [refreshAll]);
 
+  // Automatic T3-Connect-style background reconnect loop:
+  // When laptop is closed/asleep (OFFLINE), silently checks discovery + routes every 4s while visible.
+  // The instant you open Jervis Terminal on your laptop, your phone reconnects automatically!
+  useEffect(() => {
+    if (authNeeded || session.status !== 'OFFLINE') return;
+    let cancelled = false;
+    let inFlight = false;
+
+    const checkHost = async () => {
+      if (cancelled || inFlight || document.visibilityState === 'hidden') return;
+      inFlight = true;
+      try {
+        const probed = await probeAndSelectBestRoute(sessionRef.current);
+        if (!cancelled && probed.status !== 'OFFLINE') {
+          sessionRef.current = probed;
+          setSession(probed);
+          setStreamEpoch((n) => n + 1);
+          showToast(`Reconnected to ${probed.hostName}`);
+          await refreshAll();
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const timer = window.setInterval(() => {
+      void checkHost();
+    }, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [authNeeded, session.status, refreshAll, showToast]);
+
   // Real-time SSE stream listening to ALL named events (`state`, `quotes_tick`, `news_tick`) + auto-reconnect
   useEffect(() => {
     if (authNeeded || session.status === 'OFFLINE') {
@@ -235,6 +275,7 @@ export function App() {
     let es: EventSource | null = null;
     let reconnectTimer: number | null = null;
     let closed = false;
+    let consecutiveErrors = 0;
 
     const applyFullState = (payload: any) => {
       if (!payload || typeof payload !== 'object') return;
@@ -250,6 +291,7 @@ export function App() {
         es = new EventSource(api.streamUrl());
 
         es.onopen = () => {
+          consecutiveErrors = 0;
           setStreamLive(true);
         };
 
@@ -320,14 +362,22 @@ export function App() {
         };
 
         es.onerror = () => {
+          consecutiveErrors += 1;
           setStreamLive(false);
           es?.close();
           es = null;
+          if (!closed && consecutiveErrors >= 2) {
+            // Host likely went offline or tunnel rotated -> trigger discovery + auto-reconnect!
+            const offline: ConnectSession = { ...sessionRef.current, status: 'OFFLINE', latencyMs: null };
+            sessionRef.current = offline;
+            setSession(offline);
+            return;
+          }
           if (!closed && reconnectTimer === null) {
             reconnectTimer = window.setTimeout(() => {
               reconnectTimer = null;
               connectStream();
-            }, 3500);
+            }, 3000);
           }
         };
       } catch {
@@ -439,6 +489,34 @@ export function App() {
 
       {/* Main Screen Content */}
       <main className="t3-main">
+        {session.status === 'OFFLINE' && (
+          <div className="t3-notice t3-notice-warn">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+              <ConnectionStatusDot state="connecting" />
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                Waiting for <b>{session.hostName}</b> to come online…
+              </span>
+            </div>
+            <button
+              type="button"
+              className="t3-btn t3-btn-secondary t3-btn-compact"
+              onClick={async () => {
+                const probed = await probeAndSelectBestRoute(sessionRef.current);
+                sessionRef.current = probed;
+                setSession(probed);
+                if (probed.status !== 'OFFLINE') {
+                  setStreamEpoch((n) => n + 1);
+                  showToast(`Reconnected to ${probed.hostName}`);
+                  void refreshAll();
+                } else {
+                  showToast(`${probed.hostName} still offline`);
+                }
+              }}
+            >
+              Check now
+            </button>
+          </div>
+        )}
         {tab === 'home' && (
           <HomeScreen
             api={api}

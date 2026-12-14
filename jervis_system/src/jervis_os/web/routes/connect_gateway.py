@@ -24,12 +24,14 @@ class PairRedeemPayload(BaseModel):
     platform: str = Field(default="mobile", max_length=24)
     fingerprint: str = Field(default="", max_length=128)
     secret: str = Field(default="", max_length=128)
+    discovery_url: str = Field(default="", max_length=256)
 
 
 class AccessRequestPayload(BaseModel):
     device_name: str = Field(default="iPhone", min_length=1, max_length=64)
     platform: str = Field(default="mobile", max_length=24)
     fingerprint: str = Field(default="", max_length=128)
+    discovery_url: str = Field(default="", max_length=256)
 
 
 class ConnectSettingsPatch(BaseModel):
@@ -37,6 +39,7 @@ class ConnectSettingsPatch(BaseModel):
     require_device_approval: bool | None = None
     custom_tunnel_url: str | None = Field(default=None, max_length=256)
     custom_relay_url: str | None = Field(default=None, max_length=256)
+    discovery_worker_url: str | None = Field(default=None, max_length=256)
 
 
 def _client_ip(request: Request) -> str:
@@ -105,6 +108,7 @@ def build_connect_gateway_router(
             require_device_approval=body.require_device_approval,
             custom_tunnel_url=body.custom_tunnel_url,
             custom_relay_url=body.custom_relay_url,
+            discovery_worker_url=body.discovery_worker_url,
         )
         return {"ok": True, **updated}
 
@@ -142,6 +146,9 @@ def build_connect_gateway_router(
     @router.post("/pair/redeem")
     def api_connect_pair_redeem(request: Request, response: Response, body: PairRedeemPayload) -> dict[str, Any]:
         try:
+            disc = body.discovery_url or request.headers.get("origin", "")
+            if disc:
+                gateway.register_discovery_worker(disc)
             res = gateway.redeem_pairing_ticket(
                 code=body.code,
                 device_name=body.device_name,
@@ -159,6 +166,9 @@ def build_connect_gateway_router(
     @router.post("/pair/request")
     def api_connect_pair_request(request: Request, body: AccessRequestPayload) -> dict[str, Any]:
         """Zero-code tap-to-approve flow: phone requests access, host approves in 1 click."""
+        disc = body.discovery_url or request.headers.get("origin", "")
+        if disc:
+            gateway.register_discovery_worker(disc)
         res = gateway.request_device_access(
             device_name=body.device_name,
             platform=body.platform,

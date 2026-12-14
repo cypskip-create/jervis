@@ -436,15 +436,27 @@
               : '—';
           return `<tr><td>${esc(d.device_name)}</td><td>${esc(d.platform)}</td><td><b>${esc(d.status)}</b></td><td>${esc(d.last_ip || '—')}</td><td>${act}</td></tr>`;
         }).join('');
+        const tunnelStatus = st.tunnel_url
+          ? `<span style="color:#22c55e"><b>LIVE</b></span> · <code>${esc(st.tunnel_url)}</code>`
+          : st.cloudflared_installed
+            ? '<span style="color:#f59e0b">Starting automatic tunnel…</span>'
+            : '<span style="color:#94a3b8">Installing cloudflared…</span>';
+        const discStatus = st.discovery_worker_url
+          ? `<span style="color:#22c55e"><b>AUTO-RECONNECT ACTIVE</b></span> · <code>${esc(st.discovery_worker_url)}</code>`
+          : '<span style="color:#94a3b8">Auto-registers on first pair from your Cloudflare mobile app</span>';
         showTerminalOut(
-          `<div class="mono"><b>Jervis Connect — Mobile Remote Gateway</b> · Host: <b>${esc(st.host_name)}</b>
+          `<div class="mono"><b>Jervis Connect — Automatic Mobile Remote Gateway</b> · Host: <b>${esc(st.host_name)}</b>
+            <div style="font-size:11.5px;margin:6px 0;padding:8px 10px;border:1px solid var(--border);border-radius:8px;display:flex;flex-direction:column;gap:4px">
+              <div>Remote Tunnel: ${tunnelStatus}</div>
+              <div>Phone Auto-Reconnect: ${discStatus}</div>
+            </div>
             <div style="display:flex;gap:14px;align-items:center;margin:8px 0;padding:10px;border:1px solid var(--border);border-radius:10px">
               <img src="${esc(tk.qr_svg_url)}" alt="Scan QR" style="width:120px;height:120px;background:#fff;border-radius:8px;padding:4px" onerror="this.style.display='none'" />
               <div>
                 <div style="font-size:11px;opacity:.7">6-DIGIT PAIR CODE (10 MIN)</div>
                 <div style="font-size:24px;font-weight:700;letter-spacing:3px;color:#4b7cf3;margin:2px 0 6px">${esc(tk.display_code || tk.code)}</div>
                 <div style="font-size:12px">1-Tap Link: <a href="${esc(tk.mobile_web_url)}" target="_blank">${esc(tk.mobile_web_url)}</a></div>
-                <div style="font-size:11px;opacity:.7;margin-top:4px">Scan QR with iPhone Camera to connect instantly, or type the 6 digits.</div>
+                <div style="font-size:11px;opacity:.7;margin-top:4px">Scan QR with iPhone Camera, or paste the Remote Tunnel address + 6 digits in your Cloudflare mobile app.</div>
               </div>
             </div>
             <ul style="margin:4px 0 8px 18px">${routes}</ul>
@@ -454,13 +466,13 @@
         document.querySelectorAll('[data-connect-approve]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             await api(`/api/connect/devices/${encodeURIComponent(btn.dataset.connectApprove)}/approve`, { method: 'POST' });
-            handleTerminalCommand('CONNECT');
+            handleCustomTerminalCommand('CONNECT');
           });
         });
         document.querySelectorAll('[data-connect-revoke]').forEach((btn) => {
           btn.addEventListener('click', async () => {
             await api(`/api/connect/devices/${encodeURIComponent(btn.dataset.connectRevoke)}/revoke`, { method: 'POST' });
-            handleTerminalCommand('CONNECT');
+            handleCustomTerminalCommand('CONNECT');
           });
         });
       } catch (err) {

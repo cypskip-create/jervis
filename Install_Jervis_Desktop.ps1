@@ -29,6 +29,19 @@ if (-not (Test-Path $VenvPyw)) {
 $env:PYTHONPATH = $SrcDir
 & $VenvPy -c "from pathlib import Path; from jervis_os.desktop import ensure_app_icon; ensure_app_icon(Path(r'$IconSrc'))"
 
+# 1b. Install official cloudflared binary into %LOCALAPPDATA%\JervisTerminal\bin\ for zero-terminal mobile auto-connect
+$BinDir = Join-Path $env:LOCALAPPDATA "JervisTerminal\bin"
+New-Item -ItemType Directory -Path $BinDir -Force | Out-Null
+$CloudflaredExe = Join-Path $BinDir "cloudflared.exe"
+if (-not (Test-Path $CloudflaredExe)) {
+    Write-Host "Installing cloudflared for automatic remote mobile connect..." -ForegroundColor Cyan
+    try {
+        Invoke-WebRequest -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $CloudflaredExe -UseBasicParsing
+    } catch {
+        Write-Host "Note: Could not download cloudflared during install (Jervis Desktop will retry automatically at launch)." -ForegroundColor Yellow
+    }
+}
+
 # 2. Locate Windows .NET C# compiler
 $Csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if (-not (Test-Path $Csc)) {

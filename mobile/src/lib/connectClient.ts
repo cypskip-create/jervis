@@ -24,6 +24,7 @@ export interface ConnectSession {
   routes: HostRoute[];
   activeRouteKind: string;
   latencyMs: number | null;
+  discoveryUrl?: string;
 }
 
 const STORAGE_KEY = 'jervis_connect_session_v2';
@@ -140,7 +141,19 @@ export function defaultBaseUrl(): string {
   return 'http://127.0.0.1:8790';
 }
 
+export function detectDiscoveryOrigin(): string {
+  if (typeof window === 'undefined') return '';
+  const origin = window.location.origin || '';
+  if (!origin.startsWith('https://')) return '';
+  const lower = origin.toLowerCase();
+  if (lower.includes('trycloudflare.com') || lower.includes('localhost') || lower.includes('127.0.0.1')) {
+    return '';
+  }
+  return origin.replace(/\/+$/, '');
+}
+
 export function loadConnectSession(): ConnectSession {
+  const autoDisc = detectDiscoveryOrigin();
   try {
     const raw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem('jervis_connect_session_v1');
     if (raw) {
@@ -156,6 +169,7 @@ export function loadConnectSession(): ConnectSession {
         routes: Array.isArray(parsed.routes) ? parsed.routes : [],
         activeRouteKind: parsed.activeRouteKind || 'DIRECT_LAN',
         latencyMs: null,
+        discoveryUrl: parsed.discoveryUrl || autoDisc,
       };
     }
   } catch {
@@ -182,6 +196,7 @@ export function loadConnectSession(): ConnectSession {
     ],
     activeRouteKind: origin.startsWith('https') ? 'CLOUDFLARE_TUNNEL' : 'DIRECT_LAN',
     latencyMs: null,
+    discoveryUrl: autoDisc,
   };
 }
 
@@ -227,22 +242,114 @@ export async function probeRoute(url: string, timeoutMs = 3500): Promise<{
   }
 }
 
+/**
+ * Query our Cloudflare Worker discovery beacon (`/_connect/resolve/:hostId`) to learn
+ * whether the laptop's Jervis Desktop App just came online with a fresh tunnel URL.
+ */
+export async function resolveHostFromDiscovery(session: ConnectSession): Promise<ConnectSession> {
+  const disc = (session.discoveryUrl || detectDiscoveryOrigin() || '').replace(/\/+$/, '');
+  if (!disc || !session.hostId || session.hostId === 'local-host') {
+    return session;
+  }
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 3500);
+  try {
+    const res = await fetch(`${disc}/_connect/resolve/${encodeURIComponent(session.hostId)}`, {
+      signal: ctrl.signal,
+      cache: 'no-store',
+    });
+    if (!res.ok) return session;
+    const data = await res.json();
+    if (!data?.ok || !data?.found) return session;
+
+    const merged: HostRoute[] = [];
+    const seen = new Set<string>();
+    const pushRoute = (r: HostRoute) => {
+      const norm = normalizeHostUrl(r.url);
+      if (!norm || seen.has(norm)) return;
+      seen.add(norm);
+      merged.push({ ...r, url: norm });
+    };
+
+    if (data.online && data.tunnel_url) {
+      pushRoute({
+        id: 'cloudflare_tunnel',
+        kind: 'CLOUDFLARE_TUNNEL',
+        label: 'Cloudflare Tunnel',
+        url: data.tunnel_url,
+        priority: 1,
+        encrypted: true,
+      });
+    }
+    if (data.lan_url) {
+      pushRoute({
+        id: 'lan',
+        kind: 'DIRECT_LAN',
+        label: 'Wi-Fi (Local Network)',
+        url: data.lan_url,
+        priority: 2,
+        encrypted: false,
+      });
+    }
+    if (data.tailscale_url) {
+      pushRoute({
+        id: 'tailscale',
+        kind: 'TAILSCALE_MESH',
+        label: 'Tailscale',
+        url: data.tailscale_url,
+        priority: 3,
+        encrypted: true,
+      });
+    }
+    for (const r of session.routes || []) {
+      // Drop old dead trycloudflare URLs when discovery gave us a fresh one
+      if (data.tunnel_url && r.url.includes('trycloudflare.com') && normalizeHostUrl(r.url) !== normalizeHostUrl(data.tunnel_url)) {
+        continue;
+      }
+      pushRoute(r);
+    }
+
+    const next: ConnectSession = {
+      ...session,
+      hostName: data.host_name || session.hostName,
+      discoveryUrl: disc,
+      routes: merged.length ? merged : session.routes,
+    };
+    saveConnectSession(next);
+    return next;
+  } catch {
+    return session;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function probeAndSelectBestRoute(session: ConnectSession): Promise<ConnectSession> {
-  const candidates = session.routes.length
-    ? session.routes
+  // First consult Cloudflare discovery registry (if configured) to pick up any fresh tunnel URL from Desktop App
+  const hydrated = await resolveHostFromDiscovery(session);
+  const pageIsHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
+
+  const rawCandidates = hydrated.routes.length
+    ? hydrated.routes
     : [
         {
           id: 'origin',
           kind: 'DIRECT_LAN',
           label: 'Wi-Fi (Local Network)',
-          url: session.activeBaseUrl || defaultBaseUrl(),
+          url: hydrated.activeBaseUrl || defaultBaseUrl(),
           priority: 1,
-          encrypted: (session.activeBaseUrl || defaultBaseUrl()).startsWith('https'),
+          encrypted: (hydrated.activeBaseUrl || defaultBaseUrl()).startsWith('https'),
         },
       ];
 
+  // On an HTTPS page (Cloudflare Workers), skip plain http:// routes which iOS Safari blocks as mixed content
+  const candidates = pageIsHttps
+    ? rawCandidates.filter((r) => r.url.startsWith('https://'))
+    : rawCandidates;
+  const toProbe = candidates.length ? candidates : rawCandidates;
+
   const probed = await Promise.all(
-    candidates.map(async (r) => {
+    toProbe.map(async (r) => {
       const p = await probeRoute(r.url);
       return {
         ...r,
@@ -260,14 +367,25 @@ export async function probeAndSelectBestRoute(session: ConnectSession): Promise<
 
   const best = healthy[0];
   const next: ConnectSession = {
-    ...session,
-    routes: probed.map(({ _hostId: _a, _hostName: _b, ...rest }) => rest),
-    activeBaseUrl: best ? best.url : session.activeBaseUrl,
+    ...hydrated,
+    routes: hydrated.routes.map((orig) => {
+      const match = probed.find((p) => normalizeHostUrl(p.url) === normalizeHostUrl(orig.url));
+      if (!match) return orig;
+      const { _hostId: _a, _hostName: _b, ...rest } = match;
+      return rest;
+    }),
+    activeBaseUrl: best ? best.url : hydrated.activeBaseUrl,
     activeRouteKind: best ? best.kind : 'OFFLINE',
     latencyMs: best ? best.latencyMs ?? null : null,
-    hostId: best?._hostId || session.hostId,
-    hostName: best?._hostName || session.hostName,
-    status: best ? (session.status === 'OFFLINE' ? (session.deviceToken ? 'ACTIVE' : 'LOCAL') : session.status) : 'OFFLINE',
+    hostId: best?._hostId || hydrated.hostId,
+    hostName: best?._hostName || hydrated.hostName,
+    status: best
+      ? hydrated.status === 'OFFLINE'
+        ? hydrated.deviceToken
+          ? 'ACTIVE'
+          : 'LOCAL'
+        : hydrated.status
+      : 'OFFLINE',
   };
   saveConnectSession(next);
   return next;
@@ -290,6 +408,7 @@ export async function redeemPairingCode(params: {
       device_name: params.deviceName || defaultDeviceName(),
       platform,
       fingerprint: getOrCreateFingerprint(),
+      discovery_url: detectDiscoveryOrigin(),
     }),
   });
   let data: any = {};
@@ -323,6 +442,7 @@ export async function requestHostAccess(params: {
       device_name: params.deviceName || defaultDeviceName(),
       platform: detectPlatform(),
       fingerprint: getOrCreateFingerprint(),
+      discovery_url: detectDiscoveryOrigin(),
     }),
   });
   const data = await res.json();
@@ -380,6 +500,7 @@ function buildPairedSession(cleanBaseUrl: string, data: any): ConnectSession {
     routes,
     activeRouteKind: cleanBaseUrl.startsWith('https') ? 'CLOUDFLARE_TUNNEL' : 'DIRECT_LAN',
     latencyMs: null,
+    discoveryUrl: detectDiscoveryOrigin(),
   };
   saveConnectSession(session);
   return session;

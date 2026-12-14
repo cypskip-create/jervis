@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import re
 import secrets
@@ -25,9 +26,11 @@ import shutil
 import socket
 import sqlite3
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -38,6 +41,56 @@ from ..domain.models import utc_now_iso
 _TRYCLOUDFLARE_RE = re.compile(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com")
 _SIX_DIGIT_RE = re.compile(r"(?<!\d)(\d{6})(?!\d)")
 _LEGACY_CODE_RE = re.compile(r"(JRV-[A-Z0-9]{4})", re.IGNORECASE)
+_CLOUDFLARED_WIN_URL = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+
+
+def _local_cloudflared_bin_path() -> Path:
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "JervisTerminal" / "bin"
+        return base / "cloudflared.exe"
+    return Path.home() / ".local" / "bin" / "cloudflared"
+
+
+def find_cloudflared_exe() -> str | None:
+    """Locate `cloudflared` in PATH, Jervis local bin, or standard Windows install paths."""
+    found = shutil.which("cloudflared")
+    if found:
+        return found
+    candidates = [_local_cloudflared_bin_path()]
+    if sys.platform == "win32":
+        candidates.extend(
+            [
+                Path(r"C:\Program Files (x86)\cloudflared\cloudflared.exe"),
+                Path(r"C:\Program Files\cloudflared\cloudflared.exe"),
+            ]
+        )
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+    return None
+
+
+def ensure_cloudflared_installed() -> str | None:
+    """Return path to `cloudflared`, automatically downloading official binary if missing on Windows."""
+    existing = find_cloudflared_exe()
+    if existing:
+        return existing
+    if sys.platform != "win32":
+        return None
+    dest = _local_cloudflared_bin_path()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".exe.part")
+    try:
+        req = urllib.request.Request(_CLOUDFLARED_WIN_URL, headers={"User-Agent": "JervisConnect/2.0"})
+        with urllib.request.urlopen(req, timeout=45.0) as resp, open(tmp, "wb") as fh:
+            shutil.copyfileobj(resp, fh)
+        if tmp.stat().st_size > 1_000_000:
+            tmp.replace(dest)
+            return str(dest)
+        tmp.unlink(missing_ok=True)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+    return None
 
 
 def _sha256_hex(raw: str) -> str:
@@ -166,6 +219,10 @@ class JervisConnectGateway:
         self._tunnel_proc: subprocess.Popen[str] | None = None
         self._tunnel_live_url: str = os.getenv("JERVIS_TUNNEL_URL", "").strip()
         self._tunnel_error: str = ""
+        self._beacon_stop = threading.Event()
+        self._beacon_thread: threading.Thread | None = None
+        self._beacon_last_ok_at: str = ""
+        self._beacon_last_error: str = ""
         # Short-lived in-memory claimable tokens for zero-code host-approved access requests
         self._pending_claims: dict[str, dict[str, Any]] = {}
         self._init_db()
@@ -216,6 +273,10 @@ class JervisConnectGateway:
                 self._set_meta(conn, "custom_tunnel_url", os.getenv("JERVIS_TUNNEL_URL", "").strip())
             if not self._get_meta(conn, "custom_relay_url"):
                 self._set_meta(conn, "custom_relay_url", os.getenv("JERVIS_RELAY_URL", "").strip())
+            if not self._get_meta(conn, "discovery_worker_url"):
+                self._set_meta(conn, "discovery_worker_url", os.getenv("JERVIS_DISCOVERY_URL", "").strip().rstrip("/"))
+            if not self._get_meta(conn, "beacon_secret"):
+                self._set_meta(conn, "beacon_secret", secrets.token_urlsafe(24))
             conn.commit()
 
     @staticmethod
@@ -239,7 +300,26 @@ class JervisConnectGateway:
                 "require_device_approval": self._get_meta(conn, "require_device_approval") == "1",
                 "custom_tunnel_url": self._get_meta(conn, "custom_tunnel_url"),
                 "custom_relay_url": self._get_meta(conn, "custom_relay_url"),
+                "discovery_worker_url": self._get_meta(conn, "discovery_worker_url"),
             }
+
+    def _get_beacon_secret(self) -> str:
+        with self._lock, self._connect() as conn:
+            return self._get_meta(conn, "beacon_secret")
+
+    def register_discovery_worker(self, url: str) -> None:
+        """Auto-save the Cloudflare Worker origin when a remote phone pairs from it."""
+        clean = (url or "").strip().rstrip("/")
+        if not clean.startswith("https://"):
+            return
+        # Never register ephemeral trycloudflare tunnel URLs or localhost as the persistent discovery worker
+        lower = clean.lower()
+        if "trycloudflare.com" in lower or "localhost" in lower or "127.0.0.1" in lower:
+            return
+        with self._lock, self._connect() as conn:
+            self._set_meta(conn, "discovery_worker_url", clean)
+            conn.commit()
+        threading.Thread(target=self.push_discovery_heartbeat, daemon=True).start()
 
     def update_settings(
         self,
@@ -248,6 +328,7 @@ class JervisConnectGateway:
         require_device_approval: bool | None = None,
         custom_tunnel_url: str | None = None,
         custom_relay_url: str | None = None,
+        discovery_worker_url: str | None = None,
     ) -> dict[str, Any]:
         with self._lock, self._connect() as conn:
             if host_name is not None and host_name.strip():
@@ -258,7 +339,11 @@ class JervisConnectGateway:
                 self._set_meta(conn, "custom_tunnel_url", custom_tunnel_url.strip().rstrip("/"))
             if custom_relay_url is not None:
                 self._set_meta(conn, "custom_relay_url", custom_relay_url.strip().rstrip("/"))
+            if discovery_worker_url is not None:
+                self._set_meta(conn, "discovery_worker_url", discovery_worker_url.strip().rstrip("/"))
             conn.commit()
+        if discovery_worker_url:
+            threading.Thread(target=self.push_discovery_heartbeat, daemon=True).start()
         return self.get_host_identity()
 
     def discover_routes(self, *, request_base_url: str | None = None) -> list[dict[str, Any]]:
@@ -641,12 +726,20 @@ class JervisConnectGateway:
             conn.commit()
         return next(d for d in self.list_devices() if d["device_id"] == device_id)
 
-    def start_cloudflare_quick_tunnel(self) -> dict[str, Any]:
+    def start_cloudflare_quick_tunnel(self, *, auto_install: bool = True) -> dict[str, Any]:
         """Spawn a zero-config outbound `cloudflared` tunnel to expose localhost securely anywhere."""
         with self._lock:
             if self._tunnel_proc is not None and self._tunnel_proc.poll() is None and self._tunnel_live_url:
-                return {"running": True, "url": self._tunnel_live_url, "provider": "cloudflared"}
-            exe = shutil.which("cloudflared")
+                return {"running": True, "installed": True, "url": self._tunnel_live_url, "provider": "cloudflared"}
+            # Reap any dead/stale child process cleanly before spawning a fresh tunnel
+            if self._tunnel_proc is not None:
+                try:
+                    self._tunnel_proc.terminate()
+                except Exception:
+                    pass
+                self._tunnel_proc = None
+
+            exe = ensure_cloudflared_installed() if auto_install else find_cloudflared_exe()
             if not exe:
                 self._tunnel_error = "cloudflared CLI not installed. Install with: winget install Cloudflare.cloudflared"
                 return {
@@ -658,12 +751,18 @@ class JervisConnectGateway:
                 }
             self._tunnel_error = ""
             self._tunnel_live_url = ""
+            popen_kwargs: dict[str, Any] = {
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.STDOUT,
+                "text": True,
+                "bufsize": 1,
+            }
+            if sys.platform == "win32":
+                popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
             proc = subprocess.Popen(
                 [exe, "tunnel", "--url", f"http://127.0.0.1:{self.port}", "--no-autoupdate"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
+                **popen_kwargs,
             )
             self._tunnel_proc = proc
 
@@ -673,16 +772,24 @@ class JervisConnectGateway:
                 for line in proc.stdout:
                     m = _TRYCLOUDFLARE_RE.search(line)
                     if m:
+                        new_url = m.group(0)
+                        changed = False
                         with self._lock:
-                            self._tunnel_live_url = m.group(0)
+                            if self._tunnel_live_url != new_url:
+                                self._tunnel_live_url = new_url
+                                changed = True
+                        if changed:
+                            self.push_discovery_heartbeat()
 
-            threading.Thread(target=_watch_stdout, daemon=True).start()
+            threading.Thread(target=_watch_stdout, name="jervis-cloudflared-watch", daemon=True).start()
 
-        deadline = time.monotonic() + 6.0
+        deadline = time.monotonic() + 8.0
         while time.monotonic() < deadline:
             if self._tunnel_live_url:
                 break
             time.sleep(0.2)
+        if self._tunnel_live_url:
+            self.push_discovery_heartbeat()
         return {
             "running": self._tunnel_proc is not None and self._tunnel_proc.poll() is None,
             "installed": True,
@@ -702,6 +809,76 @@ class JervisConnectGateway:
             self._tunnel_live_url = ""
         return {"running": False, "url": ""}
 
+    def push_discovery_heartbeat(self, *, online: bool = True) -> bool:
+        """Beacon live host routes (tunnel + LAN) to the Cloudflare Worker discovery registry."""
+        ident = self.get_host_identity()
+        worker_url = (ident.get("discovery_worker_url") or "").strip().rstrip("/")
+        if not worker_url.startswith("https://"):
+            return False
+        secret = self._get_beacon_secret()
+        lan_ip = _detect_lan_ipv4()
+        ts_ip = _detect_tailscale_ip()
+        tunnel_url = self._tunnel_live_url or ident.get("custom_tunnel_url") or ""
+        payload = {
+            "host_id": ident["host_id"],
+            "host_name": ident["host_name"],
+            "beacon_secret": secret,
+            "online": online,
+            "tunnel_url": tunnel_url,
+            "lan_url": f"http://{lan_ip}:{self.port}" if lan_ip != "127.0.0.1" else "",
+            "tailscale_url": f"http://{ts_ip}:{self.port}" if ts_ip else "",
+            "port": self.port,
+            "updated_at": utc_now_iso(),
+        }
+        endpoint = f"{worker_url}/_connect/{'heartbeat' if online else 'offline'}"
+        try:
+            data = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                endpoint,
+                data=data,
+                method="POST",
+                headers={"Content-Type": "application/json", "User-Agent": "JervisConnect/2.0"},
+            )
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                ok = 200 <= resp.status < 300
+                if ok:
+                    self._beacon_last_ok_at = utc_now_iso()
+                    self._beacon_last_error = ""
+                return ok
+        except Exception as exc:
+            self._beacon_last_error = str(exc)[:140]
+            return False
+
+    def start_background_connect(self, *, auto_tunnel: bool = True) -> None:
+        """Auto-manage outbound cloudflared tunnel + Cloudflare discovery heartbeat (zero terminal needed)."""
+        if self._beacon_thread is not None and self._beacon_thread.is_alive():
+            return
+        self._beacon_stop.clear()
+
+        def _loop() -> None:
+            while not self._beacon_stop.is_set():
+                try:
+                    if auto_tunnel:
+                        proc_dead = self._tunnel_proc is None or self._tunnel_proc.poll() is not None
+                        if proc_dead:
+                            self.start_cloudflare_quick_tunnel(auto_install=True)
+                    self.push_discovery_heartbeat(online=True)
+                except Exception:
+                    pass
+                self._beacon_stop.wait(20.0)
+
+        self._beacon_thread = threading.Thread(target=_loop, name="jervis-connect-beacon", daemon=True)
+        self._beacon_thread.start()
+
+    def stop_background_connect(self) -> None:
+        """Gracefully notify discovery worker offline and terminate managed cloudflared tunnel."""
+        self._beacon_stop.set()
+        try:
+            self.push_discovery_heartbeat(online=False)
+        except Exception:
+            pass
+        self.stop_cloudflare_quick_tunnel()
+
     def get_status(self, *, request_base_url: str | None = None) -> dict[str, Any]:
         ident = self.get_host_identity()
         devices = self.list_devices()
@@ -710,10 +887,12 @@ class JervisConnectGateway:
             **ident,
             "port": self.port,
             "routes": self.discover_routes(request_base_url=request_base_url),
-            "cloudflared_installed": shutil.which("cloudflared") is not None,
+            "cloudflared_installed": find_cloudflared_exe() is not None,
             "tunnel_running": tunnel_running,
             "tunnel_url": self._tunnel_live_url or ident["custom_tunnel_url"],
             "tunnel_error": self._tunnel_error,
+            "beacon_last_ok_at": self._beacon_last_ok_at,
+            "beacon_last_error": self._beacon_last_error,
             "devices_total": len(devices),
             "devices_active": sum(1 for d in devices if d["status"] == "ACTIVE"),
             "devices_pending": sum(1 for d in devices if d["status"] == "PENDING_APPROVAL"),

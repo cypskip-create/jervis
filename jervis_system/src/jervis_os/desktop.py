@@ -465,13 +465,14 @@ def _show_error_dialog(title: str, message: str) -> None:
 # ---------------------------------------------------------------------- Main Desktop Entrypoint
 def run_desktop_app(
     *,
-    host: str = "127.0.0.1",
+    host: str = "0.0.0.0",
     port: int = 8790,
     mode: str = "mt5_armed",
     bridge_mode: str = "live_mt5_common",
     data_dir: Path | None = None,
     terminal_path: str | None = None,
     initial_view: str = "dashboard",
+    auto_connect_mobile: bool = True,
 ) -> None:
     """Start Jervis engine in-process and open the native Windows WebView2 Desktop App."""
     _set_windows_app_id()
@@ -494,6 +495,9 @@ def run_desktop_app(
         )
         supervisor = JervisSupervisor(cfg)
         app = create_app(supervisor, start_background_loop=True)
+        gw = getattr(app.state, "connect_gateway", None)
+        if gw is not None:
+            gw.port = actual_port
         uv_config = uvicorn.Config(
             app,
             host=host,
@@ -525,6 +529,11 @@ def run_desktop_app(
     print(f"Jervis Terminal Desktop starting at {base_url} ({acct_label})", flush=True)
     if not _wait_for_server(base_url, timeout_s=20.0):
         print(f"[Jervis Desktop] Local server did not respond within 20s at {base_url}", flush=True)
+
+    # Zero-terminal T3 Connect behavior: opening Jervis Desktop automatically exposes LAN
+    # + starts a silent managed Cloudflare tunnel + beacons live routes to your mobile app!
+    if auto_connect_mobile and gw is not None:
+        gw.start_background_connect(auto_tunnel=True)
 
     win_title = f"Jervis Terminal — {acct_label}"
     frame = load_window_frame(resolved_data)
@@ -604,6 +613,8 @@ def run_desktop_app(
         print(f"[Jervis Desktop] WebView2 fallback ({exc}); launching Chromium app window...", flush=True)
         _launch_chromium_app_fallback(base_url, resolved_data)
     finally:
+        if gw is not None:
+            gw.stop_background_connect()
         server.should_exit = True
         supervisor.request_shutdown()
         supervisor.stop()

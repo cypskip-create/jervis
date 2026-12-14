@@ -1,5 +1,5 @@
-// Lightweight Jervis Mobile Service Worker (network-first app shell, never caches live API calls)
-const CACHE = 'jervis-mobile-shell-v5';
+// Lightweight Jervis Mobile Service Worker (network-first app shell, never caches live API/connect calls)
+const CACHE = 'jervis-mobile-shell-v6';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -17,7 +17,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/') || event.request.method !== 'GET') return;
+  if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/_connect/') || event.request.method !== 'GET') return;
   event.respondWith(
     fetch(event.request, { cache: 'no-store' }).catch(() => caches.match(event.request))
   );
