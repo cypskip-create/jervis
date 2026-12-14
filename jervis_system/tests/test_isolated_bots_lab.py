@@ -18,6 +18,12 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from jervis_os.bots.base import BotLabStore, compute_graduation_scorecard
+from jervis_os.bots.crypto_majors_autobot import (
+    CryptoMajorsAutoBot,
+    CryptoMajorsConfig,
+    compute_funding_arb_pnl,
+    evaluate_dual_regime_signal,
+)
 from jervis_os.bots.manager import BotLabManager
 from jervis_os.bots.memecoin_autobot import (
     MemecoinAutoBot,
@@ -349,6 +355,203 @@ def test_memecoin_v5_anti_rug_guardrails_exits_and_reset(tmp_path: Path) -> None
     assert store.list_trades(bot.bot_id) == []
     assert store.has_seen(bot.bot_id, "rug_symbol:base:AU79") is True
     assert store.has_seen(bot.bot_id, "entry:solana:abc123") is False
+
+
+def test_crypto_majors_v5_delta_neutral_funding_symmetric_short_and_fail_closed(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from jervis_os.bots.base import BotPaperPosition
+
+    cfg = SystemConfig(
+        data_dir=tmp_path / "cm_v5_data",
+        venue_mode=VenueMode.SANDBOX,
+        bridge_mode=BridgeIsolationMode.ISOLATED_SANDBOX,
+    )
+    sup = JervisSupervisor(cfg)
+    sup.market_hub.allow_network = False
+    store = BotLabStore(tmp_path / "cm_v5.db")
+    wall = DeterministicWall(tmp_path / "cm_wall")
+    bot = CryptoMajorsAutoBot(market_hub=sup.market_hub, store=store, wall=wall, allow_network=False)
+
+    # 1. Pure delta-neutral funding math: price crash does NOT cause spot loss; carry + basis - fees only
+    arb = compute_funding_arb_pnl(
+        notional_usd=1000.0,
+        action="SHORT_HL_LONG_BINANCE",
+        entry_basis_pct=0.10,
+        current_basis_pct=0.02,  # HL premium converged 8 bps in our favor (+$0.80)
+        accrued_funding_usd=4.50,
+        roundtrip_fee_bps=10.0,  # -$1.00 roundtrip fee
+        include_exit_fee=True,
+    )
+    assert abs(arb["net_pnl_usd"] - 4.30) < 0.05
+
+    # 2. Fail-closed venue guard: when Hyperliquid is unavailable, NEVER mix fake baseline prices or close arb
+    bot.fetch_hyperliquid_contexts = lambda: ({}, "unavailable")  # type: ignore[method-assign]
+    scan_down = bot.scan_three_engines()
+    assert scan_down["venues_healthy"] is False
+    assert scan_down["funding_arb_opportunities"] == []
+
+    # 3. Delta-neutral Funding Arb survives a -50% spot crash with positive carry & exits cleanly when funding flips negative
+    old_ts = (datetime.now(UTC) - timedelta(hours=12)).isoformat()
+    arb_pos = BotPaperPosition(
+        position_id="cm_arb_test",
+        bot_id=bot.bot_id,
+        symbol="SOLUSDT [FUND_ARB]",
+        side="LONG",
+        entry_price=184.5,
+        current_price=184.5,
+        peak_price=184.5,
+        quantity=1000.0 / 184.5,
+        remaining_qty=1000.0 / 184.5,
+        notional_usd=1000.0,
+        stop_loss=181.0,
+        take_profit_1=190.0,
+        take_profit_2=200.0,
+        opened_at=old_ts,
+        metadata={
+            "engine": "FUNDING_ARB",
+            "hedged": True,
+            "coin": "SOL",
+            "action": "SHORT_HL_LONG_BINANCE",
+            "entry_basis_pct": 0.05,
+            "accrued_funding_usd": 3.80,
+            "last_accrual_at": utc_now_iso() if "utc_now_iso" in globals() else datetime.now(UTC).isoformat(),
+        },
+    )
+    store.upsert_position(arb_pos)
+
+    # Simulate live SOL spot crashing to $57 while HL funding flips to -5% (below Binance +2% -> -7% earned)
+    bot.scan_three_engines = lambda: {  # type: ignore[method-assign]
+        "sources": {"hyperliquid": "hyperliquid_live", "binance": "binance_live"},
+        "venues_healthy": True,
+        "funding_arb_opportunities": [
+            {
+                "coin": "SOL",
+                "mark_px": 57.0,
+                "binance_mark_px": 57.0,
+                "basis_pct": 0.0,
+                "hl_funding_ann_pct": -5.0,
+                "binance_funding_ann_pct": 2.0,
+                "spread_ann_pct": -7.0,
+                "net_after_fee_ann_pct": 4.0,
+                "hl_oi_usd": 250_000_000.0,
+                "hl_day_vol_usd": 100_000_000.0,
+                "action": "NONE",
+                "reject_reason": "",
+            }
+        ],
+        "directional_signals": [],
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+    res_arb = bot.run_once()
+    assert res_arb["closed_count"] == 1
+    arb_trade = res_arb["closed"][0]
+    assert "FUNDING_FLIP_NEGATIVE" in arb_trade["exit_reason"]
+    # Even though SOL fell from $184.5 -> $57, hedged PnL is positive carry (~+$3.30), NOT -$688!
+    assert arb_trade["realized_pnl_usd"] > 2.5
+
+    # 4. Dual-Regime Strategy Evaluator: BULL RS-Leader Long breakout vs Crowded Funding Veto & BEAR 4H Breakdown
+    cfg_m = CryptoMajorsConfig()
+    # Construct clean uptrending D1 (60 bars) breaking above prior 15-day high
+    d1_bull = [{"open": 100.0 + i * 0.5, "high": 101.0 + i * 0.5, "low": 99.0 + i * 0.5, "close": 100.5 + i * 0.5} for i in range(59)]
+    d1_bull.append({"open": 130.0, "high": 136.0, "low": 129.5, "close": 135.0})  # crisp breakout above 15d high!
+    h4_flat = [{"open": 134.0, "high": 135.0, "low": 133.0, "close": 134.5} for _ in range(65)]
+
+    sig_bull_ok = evaluate_dual_regime_signal(
+        coin="BTC", btc_regime="BULL", rs_rank=0, d1_closed=d1_bull, h4_closed=h4_flat,
+        live_mark_px=135.2, funding_ann_pct=12.0, cfg=cfg_m,
+    )
+    assert sig_bull_ok["direction"] == "LONG" and sig_bull_ok["engine"] == "BULL_RS_LEADER" and sig_bull_ok["init_sl_dist"] > 0
+
+    # Non-leader (rank #4) is skipped in BULL regime
+    sig_bull_lag = evaluate_dual_regime_signal(
+        coin="ETH", btc_regime="BULL", rs_rank=3, d1_closed=d1_bull, h4_closed=h4_flat,
+        live_mark_px=135.2, funding_ann_pct=12.0, cfg=cfg_m,
+    )
+    assert sig_bull_lag["direction"] == "FLAT" and "NOT_TOP2_RS_LEADER" in sig_bull_lag["reason"]
+
+    # Crowded funding (+60% ann) vetoes LONG breakout
+    sig_bull_crowd = evaluate_dual_regime_signal(
+        coin="BTC", btc_regime="BULL", rs_rank=0, d1_closed=d1_bull, h4_closed=h4_flat,
+        live_mark_px=135.2, funding_ann_pct=60.0, cfg=cfg_m,
+    )
+    assert sig_bull_crowd["direction"] == "FLAT" and "CROWDED_LONG_FUNDING" in sig_bull_crowd["reason"]
+
+    # Clean downtrending D1 (unanimous bear TSMOM, high ER) + 4H 55-bar breakdown -> SHORT!
+    d1_bear = [{"open": 200.0 - i * 1.2, "high": 201.0 - i * 1.2, "low": 198.5 - i * 1.2, "close": 199.0 - i * 1.2} for i in range(60)]
+    h4_bear = [{"open": 130.0 - i * 0.1, "high": 131.0 - i * 0.1, "low": 129.0 - i * 0.1, "close": 129.5 - i * 0.1} for i in range(64)]
+    h4_bear.append({"open": 123.0, "high": 123.2, "low": 120.5, "close": 121.0})  # breaks below prior 55-bar low!
+    sig_bear_ok = evaluate_dual_regime_signal(
+        coin="SOL", btc_regime="BEAR", rs_rank=2, d1_closed=d1_bear, h4_closed=h4_bear,
+        live_mark_px=120.8, funding_ann_pct=-5.0, cfg=cfg_m,
+    )
+    assert sig_bear_ok["direction"] == "SHORT" and sig_bear_ok["engine"] == "BEAR_TSMOM_BREAKDOWN"
+
+    # 5. Uncapped SHORT Chandelier Trail & H4_DONCH28_EXIT management
+    short_pos = BotPaperPosition(
+        position_id="cm_short_btc",
+        bot_id=bot.bot_id,
+        symbol="BTCUSDT",
+        side="SHORT",
+        entry_price=50_000.0,
+        current_price=50_000.0,
+        peak_price=50_000.0,
+        quantity=0.02,
+        remaining_qty=0.02,
+        notional_usd=1000.0,
+        stop_loss=52_000.0,
+        take_profit_1=46_000.0,
+        take_profit_2=42_000.0,
+        metadata={"engine": "BEAR_TSMOM_BREAKDOWN", "init_r": 2000.0, "accrued_funding_usd": 0.0},
+    )
+    store.upsert_position(short_pos)
+
+    # Price drops to $46,000 (+2R) -> BE + Chandelier ratchets stop down below entry!
+    bot.scan_three_engines = lambda: {  # type: ignore[method-assign]
+        "strategy": "DUAL_REGIME_RS_LEADER_AND_BEAR_TSMOM_V6",
+        "btc_regime": "BEAR",
+        "sources": {"hyperliquid": "hyperliquid_live", "binance": "binance_live"},
+        "venues_healthy": True,
+        "funding_arb_opportunities": [],
+        "directional_signals": [
+            {
+                "symbol": "BTCUSDT", "coin": "BTC", "price": 46_000.0, "btc_regime": "BEAR", "rs_rank": 1,
+                "direction": "SHORT", "engine": "BEAR_TSMOM_BREAKDOWN", "reason": "OK",
+                "tsmom_blend": -1.0, "daily_er10": 0.4, "d1_close": 46_000.0, "d1_ema50": 55_000.0,
+                "d1_ema100": 60_000.0, "d1_atr14": 1800.0, "d1_don_hi15": 54_000.0, "d1_don_lo10": 45_000.0,
+                "h4_close": 46_000.0, "h4_atr14": 500.0, "h4_don_lo55": 46_500.0, "h4_don_hi28": 49_500.0,
+                "init_sl_dist": 1400.0, "vol_ann_pct": 55.0, "funding_ann_pct": 2.0, "hmm_state": "CALM", "hmm_stress_prob": 0.1,
+            }
+        ],
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+    bot.run_once()
+    updated_pos = store.list_positions(bot.bot_id)[0]
+    assert updated_pos.tp1_hit is True and updated_pos.stop_loss < 48_000.0  # Chandelier tightened well below $50k entry!
+
+    # Price bounces above ratcheted Chandelier SL ($48,200) -> locks clean green profit!
+    bot.scan_three_engines = lambda: {  # type: ignore[method-assign]
+        "strategy": "DUAL_REGIME_RS_LEADER_AND_BEAR_TSMOM_V6",
+        "btc_regime": "BEAR",
+        "sources": {"hyperliquid": "hyperliquid_live", "binance": "binance_live"},
+        "venues_healthy": True,
+        "funding_arb_opportunities": [],
+        "directional_signals": [
+            {
+                "symbol": "BTCUSDT", "coin": "BTC", "price": 48_200.0, "btc_regime": "BEAR", "rs_rank": 1,
+                "direction": "FLAT", "engine": "NONE", "reason": "BOUNCE",
+                "tsmom_blend": -1.0, "daily_er10": 0.4, "d1_close": 48_200.0, "d1_ema50": 55_000.0,
+                "d1_ema100": 60_000.0, "d1_atr14": 1800.0, "d1_don_hi15": 54_000.0, "d1_don_lo10": 45_000.0,
+                "h4_close": 48_200.0, "h4_atr14": 500.0, "h4_don_lo55": 46_500.0, "h4_don_hi28": 49_500.0,
+                "init_sl_dist": 0.0, "vol_ann_pct": 55.0, "funding_ann_pct": 2.0, "hmm_state": "CALM", "hmm_stress_prob": 0.1,
+            }
+        ],
+        "updated_at": datetime.now(UTC).isoformat(),
+    }
+    res_trail = bot.run_once()
+    assert res_trail["closed_count"] == 1
+    assert "CHANDELIER_TRAIL_SL" in res_trail["closed"][0]["exit_reason"]
+    assert res_trail["closed"][0]["realized_pnl_usd"] > 30.0
 
 
 def test_graduation_scorecard_manager_all_7_bots_and_blueprint(tmp_path: Path) -> None:
