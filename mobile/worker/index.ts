@@ -70,6 +70,49 @@ export class HostRegistry {
     const url = new URL(request.url);
     const action = url.pathname;
 
+    if (request.method === 'POST' && action === '/register-code') {
+      let body: any = {};
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResp({ ok: false, error: 'INVALID_JSON' }, 400);
+      }
+      const tunnelUrl = String(body.tunnel_url || '').trim().replace(/\/+$/, '');
+      const lanUrl = String(body.lan_url || '').trim().replace(/\/+$/, '');
+      if (!tunnelUrl && !lanUrl) {
+        return jsonResp({ ok: false, error: 'MISSING_ROUTE_URL' }, 400);
+      }
+      await this.storage.put('code_ticket', {
+        host_id: String(body.host_id || ''),
+        host_name: String(body.host_name || 'Jervis Host').slice(0, 64),
+        tunnel_url: tunnelUrl,
+        lan_url: lanUrl,
+        expires_at_ms: Date.now() + 10 * 60_000,
+      });
+      return jsonResp({ ok: true });
+    }
+
+    if (request.method === 'GET' && action === '/lookup') {
+      const tk = await this.storage.get<{
+        host_id: string;
+        host_name: string;
+        tunnel_url: string;
+        lan_url: string;
+        expires_at_ms: number;
+      }>('code_ticket');
+      if (!tk || Date.now() > Number(tk.expires_at_ms || 0)) {
+        return jsonResp({ ok: true, found: false });
+      }
+      return jsonResp({
+        ok: true,
+        found: true,
+        host_id: tk.host_id,
+        host_name: tk.host_name,
+        tunnel_url: tk.tunnel_url,
+        lan_url: tk.lan_url,
+      });
+    }
+
     if (request.method === 'POST' && (action === '/heartbeat' || action === '/offline')) {
       let body: any = {};
       try {
@@ -164,6 +207,34 @@ export default {
             body: raw,
           })
         );
+      }
+
+      if (request.method === 'POST' && url.pathname === '/_connect/register-code') {
+        const raw = await request.text();
+        let code = '';
+        try {
+          code = String(JSON.parse(raw).code || '').replace(/[\s-]+/g, '').toUpperCase();
+        } catch {
+          return jsonResp({ ok: false, error: 'INVALID_JSON' }, 400);
+        }
+        if (!code || code.length < 4 || code.length > 24) {
+          return jsonResp({ ok: false, error: 'INVALID_CODE' }, 400);
+        }
+        const stub = env.HOST_REGISTRY.get(env.HOST_REGISTRY.idFromName(`code:${code}`));
+        return stub.fetch(
+          new Request('https://registry.internal/register-code', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: raw,
+          })
+        );
+      }
+
+      const lookupMatch = url.pathname.match(/^\/_connect\/lookup\/([A-Za-z0-9-]+)$/);
+      if (request.method === 'GET' && lookupMatch) {
+        const cleanCode = lookupMatch[1].replace(/[\s-]+/g, '').toUpperCase();
+        const stub = env.HOST_REGISTRY.get(env.HOST_REGISTRY.idFromName(`code:${cleanCode}`));
+        return stub.fetch(new Request('https://registry.internal/lookup', { method: 'GET' }));
       }
 
       const resolveMatch = url.pathname.match(/^\/_connect\/resolve\/([A-Za-z0-9._-]+)$/);

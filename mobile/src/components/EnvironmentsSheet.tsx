@@ -7,6 +7,7 @@ import {
   ConnectSession,
   defaultBaseUrl,
   defaultDeviceName,
+  detectDiscoveryOrigin,
   formatHostDisplay,
   normalizeHostUrl,
   parsePairingInput,
@@ -33,7 +34,12 @@ export function WelcomeConnectScreen({
   onPaired: (next: ConnectSession) => void;
   initialNotice?: string;
 }) {
-  const [hostInput, setHostInput] = useState(formatHostDisplay(session.activeBaseUrl || defaultBaseUrl()));
+  const discOrigin = detectDiscoveryOrigin();
+  const initialAddr =
+    session.activeBaseUrl && (!discOrigin || normalizeHostUrl(session.activeBaseUrl) !== normalizeHostUrl(discOrigin))
+      ? formatHostDisplay(session.activeBaseUrl)
+      : '';
+  const [hostInput, setHostInput] = useState(initialAddr);
   const [codeInput, setCodeInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialNotice || '');
@@ -166,7 +172,11 @@ export function WelcomeConnectScreen({
       ) : (
         <form onSubmit={handleConnect} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <ListSection
-            footer="On local Wi-Fi, Jervis automatically connects over http:// — no prefix needed."
+            footer={
+              discOrigin
+                ? 'Paste the Remote Tunnel URL from Desktop -> Mobile Connect (or leave blank to auto-find from the 6-digit code).'
+                : 'On local Wi-Fi, Jervis automatically connects over http:// — no prefix needed.'
+            }
           >
             <label className="t3-input-row">
               <span className="t3-input-label">Address</span>
@@ -176,7 +186,7 @@ export function WelcomeConnectScreen({
                 inputMode="url"
                 autoCapitalize="off"
                 autoCorrect="off"
-                placeholder="192.168.1.100:8790"
+                placeholder={discOrigin ? 'Auto-found from code (or Tunnel URL)' : '192.168.1.100:8790'}
                 value={hostInput}
                 onChange={(e) => handleHostChange(e.target.value)}
               />
@@ -198,12 +208,14 @@ export function WelcomeConnectScreen({
           {error && <div className="t3-notice t3-notice-danger">{error}</div>}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <Button type="submit" tone="primary" fullWidth disabled={busy || !hostInput.trim()}>
+            <Button type="submit" tone="primary" fullWidth disabled={busy || (!codeInput.trim() && !hostInput.trim())}>
               {busy ? 'Connecting…' : 'Connect'}
             </Button>
-            <Button tone="secondary" fullWidth disabled={busy || !hostInput.trim()} onClick={handleRequestAccess}>
-              Request Access (No Code)
-            </Button>
+            {hostInput.trim() && (
+              <Button tone="secondary" fullWidth disabled={busy} onClick={handleRequestAccess}>
+                Request Access (No Code)
+              </Button>
+            )}
           </div>
         </form>
       )}

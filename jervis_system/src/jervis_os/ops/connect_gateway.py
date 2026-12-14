@@ -462,8 +462,20 @@ class JervisConnectGateway:
             routes[0]["url"] if routes else f"http://127.0.0.1:{self.port}"
         )
 
-        short_url = f"{primary_url}/m/{code}"
+        discovery_url = (ident.get("discovery_worker_url") or "").strip().rstrip("/")
+        if discovery_url.startswith("https://") and primary_url.startswith("https://"):
+            short_url = f"{discovery_url}/#code={code}&host={urllib.parse.quote(primary_url, safe='')}"
+        else:
+            short_url = f"{primary_url}/m/{code}"
         deep_link = f"jervis://pair?{urllib.parse.urlencode({'url': short_url})}"
+
+        # Publish short-lived 6-digit code -> live tunnel mapping so phone can pair with 6 digits ONLY!
+        if discovery_url.startswith("https://"):
+            threading.Thread(
+                target=self._publish_code_to_discovery,
+                args=(code, discovery_url, primary_url),
+                daemon=True,
+            ).start()
 
         return {
             "code": code,
@@ -808,6 +820,32 @@ class JervisConnectGateway:
             self._tunnel_proc = None
             self._tunnel_live_url = ""
         return {"running": False, "url": ""}
+
+    def _publish_code_to_discovery(self, code: str, discovery_url: str, primary_url: str) -> None:
+        """Publish ephemeral 6-digit code -> live tunnel route to Cloudflare Worker for code-only pairing."""
+        ident = self.get_host_identity()
+        lan_ip = _detect_lan_ipv4()
+        tunnel_url = self._tunnel_live_url or ident.get("custom_tunnel_url") or (
+            primary_url if primary_url.startswith("https://") else ""
+        )
+        payload = {
+            "code": code,
+            "host_id": ident["host_id"],
+            "host_name": ident["host_name"],
+            "tunnel_url": tunnel_url,
+            "lan_url": f"http://{lan_ip}:{self.port}" if lan_ip != "127.0.0.1" else "",
+        }
+        try:
+            req = urllib.request.Request(
+                f"{discovery_url.rstrip('/')}/_connect/register-code",
+                data=json.dumps(payload).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json", "User-Agent": "JervisConnect/2.0"},
+            )
+            with urllib.request.urlopen(req, timeout=4.0):
+                pass
+        except Exception:
+            pass
 
     def push_discovery_heartbeat(self, *, online: bool = True) -> bool:
         """Beacon live host routes (tunnel + LAN) to the Cloudflare Worker discovery registry."""

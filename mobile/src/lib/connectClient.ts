@@ -391,13 +391,50 @@ export async function probeAndSelectBestRoute(session: ConnectSession): Promise<
   return next;
 }
 
+export async function lookupHostByCode(code: string): Promise<{ tunnelUrl: string; lanUrl: string; hostName: string } | null> {
+  const disc = detectDiscoveryOrigin();
+  const cleanCode = (code || '').replace(/[\s-]+/g, '').toUpperCase();
+  if (!disc || !cleanCode) return null;
+  try {
+    const res = await fetch(`${disc}/_connect/lookup/${encodeURIComponent(cleanCode)}`, { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = await res.json();
+    if (!data?.ok || !data?.found) return null;
+    return {
+      tunnelUrl: String(data.tunnel_url || ''),
+      lanUrl: String(data.lan_url || ''),
+      hostName: String(data.host_name || 'Jervis Host'),
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function redeemPairingCode(params: {
   baseUrl: string;
   code: string;
   deviceName?: string;
 }): Promise<ConnectSession> {
   const parsed = parsePairingInput(params.code);
-  const clean = normalizeHostUrl(parsed.host || params.baseUrl);
+  const discOrigin = detectDiscoveryOrigin();
+  let targetUrl = (parsed.host || params.baseUrl || '').trim();
+
+  // If user is on Cloudflare Workers (`*.workers.dev`) and left Address empty or pointing at the frontend itself,
+  // automatically look up the laptop's live Remote Tunnel URL from the 6-digit code!
+  const normTarget = targetUrl ? normalizeHostUrl(targetUrl) : '';
+  const isPointingAtFrontend = !normTarget || (discOrigin && normTarget === normalizeHostUrl(discOrigin));
+  if (isPointingAtFrontend && discOrigin) {
+    const looked = await lookupHostByCode(parsed.code);
+    if (looked?.tunnelUrl) {
+      targetUrl = looked.tunnelUrl;
+    } else {
+      throw new Error(
+        'Enter the Remote Tunnel URL shown in Desktop -> Mobile Connect (https://....trycloudflare.com), or save this Cloudflare URL in Desktop -> Mobile Connect once to pair with 6 digits only.'
+      );
+    }
+  }
+
+  const clean = normalizeHostUrl(targetUrl);
   const platform = detectPlatform();
   const res = await fetch(`${clean}/api/connect/pair/redeem`, {
     method: 'POST',
@@ -408,7 +445,7 @@ export async function redeemPairingCode(params: {
       device_name: params.deviceName || defaultDeviceName(),
       platform,
       fingerprint: getOrCreateFingerprint(),
-      discovery_url: detectDiscoveryOrigin(),
+      discovery_url: discOrigin,
     }),
   });
   let data: any = {};
