@@ -159,6 +159,37 @@
       document.getElementById('cfg-mm-tps').value = `${mm.tp1_pct},${mm.tp2_pct}`;
       document.getElementById('cfg-mm-stops').value = `${mm.trailing_stop_from_peak_pct},${mm.hard_stop_loss_pct},${mm.liquidity_pull_exit_pct}`;
     }
+    const bb = payload.bybit_demo || {};
+    const bbPill = document.getElementById('bybit-demo-status-pill');
+    if (bbPill) {
+      if (bb.active) {
+        bbPill.textContent = `BYBIT ${String(bb.environment || 'demo').toUpperCase()}: ACTIVE (${bb.leverage || 2}×)`;
+        bbPill.style.color = '#22c55e';
+      } else if (bb.configured) {
+        bbPill.textContent = `BYBIT ${String(bb.environment || 'demo').toUpperCase()}: SAVED (PAUSED)`;
+        bbPill.style.color = '#f59e0b';
+      } else {
+        bbPill.textContent = 'BYBIT DEMO: NOT CONFIGURED (LOCAL PAPER)';
+        bbPill.style.color = '';
+      }
+    }
+    if (document.getElementById('cfg-bybit-env') && bb.environment) {
+      document.getElementById('cfg-bybit-env').value = bb.environment;
+    }
+    if (document.getElementById('cfg-bybit-lev') && bb.leverage != null) {
+      document.getElementById('cfg-bybit-lev').value = bb.leverage;
+    }
+    if (document.getElementById('cfg-bybit-enabled') && bb.enabled != null) {
+      document.getElementById('cfg-bybit-enabled').checked = !!bb.enabled;
+    }
+    const bbKey = document.getElementById('cfg-bybit-key');
+    if (bbKey && !bbKey.value && bb.api_key_masked) {
+      bbKey.placeholder = `Saved: ${bb.api_key_masked} (leave blank to keep)`;
+    }
+    const bbSec = document.getElementById('cfg-bybit-secret');
+    if (bbSec && !bbSec.value && bb.has_secret) {
+      bbSec.placeholder = 'Secret saved securely locally (leave blank to keep)';
+    }
   }
 
   function renderBots(payload) {
@@ -730,6 +761,58 @@
       });
       const mm = res.memecoin_config || body;
       showOut(`<div class="mono" style="color:#22c55e">Saved Memecoin Pro Bot settings — Min Liq: <b>$${Number(mm.min_liquidity_usd || 0).toLocaleString()}</b> · Stake: <b>$${mm.stake_per_trade_usd}</b> · TP1/TP2: <b>+${mm.tp1_pct}% / +${mm.tp2_pct}%</b> · Trail/SL/LiqPull: <b>${mm.trailing_stop_from_peak_pct}% / ${mm.hard_stop_loss_pct}% / ${mm.liquidity_pull_exit_pct}%</b></div>`);
+    });
+    document.getElementById('btn-save-bybit-demo')?.addEventListener('click', async () => {
+      try {
+        const body = {
+          environment: document.getElementById('cfg-bybit-env')?.value || 'demo',
+          leverage: Number(document.getElementById('cfg-bybit-lev')?.value || 2),
+          enabled: !!document.getElementById('cfg-bybit-enabled')?.checked,
+        };
+        const k = (document.getElementById('cfg-bybit-key')?.value || '').trim();
+        const s = (document.getElementById('cfg-bybit-secret')?.value || '').trim();
+        if (k) body.api_key = k;
+        if (s) body.api_secret = s;
+        const res = await api('/api/bots-lab/crypto-majors/bybit-demo/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const bb = res.bybit_demo || {};
+        if (document.getElementById('cfg-bybit-key')) document.getElementById('cfg-bybit-key').value = '';
+        if (document.getElementById('cfg-bybit-secret')) document.getElementById('cfg-bybit-secret').value = '';
+        syncSettingsInputs({ bybit_demo: bb });
+        showOut(`<div class="mono" style="color:#22c55e">Saved Bybit ${esc(String(bb.environment || 'demo').toUpperCase())} config (${esc(bb.base_url || '')}) · Key: <b>${esc(bb.api_key_masked || 'none')}</b> · Auto-Execution: <b>${bb.active ? 'ENABLED' : 'PAUSED'}</b> · Leverage: <b>${bb.leverage || 2}×</b></div>`);
+      } catch (err) {
+        showOut(`<div class="mono" style="color:#f87171">Bybit Demo save failed: ${esc(err.message)}</div>`);
+      }
+    });
+    document.getElementById('btn-test-bybit-demo')?.addEventListener('click', async () => {
+      showOut('<div class="mono muted">Testing Bybit Demo V5 authentication &amp; fetching Unified USDT Demo balance…</div>');
+      try {
+        const res = await api('/api/bots-lab/crypto-majors/bybit-demo/test', { method: 'POST' });
+        if (!res.ok) {
+          showOut(`<div class="mono" style="color:#f87171"><b>Bybit Demo Connection Failed:</b> ${esc(res.error || 'Unknown error')}</div>`);
+          return;
+        }
+        const b = res.balance || {};
+        const posRows = (res.open_positions || [])
+          .map((p) => `<tr><td><b>${esc(p.symbol)}</b></td><td>${esc(p.side)}</td><td>${p.size}</td><td>$${Number(p.entry_price || 0).toLocaleString()}</td><td>$${Number(p.stop_loss || 0).toLocaleString()}</td><td style="color:${p.unrealized_pnl_usd >= 0 ? '#22c55e' : '#ef4444'}">$${Number(p.unrealized_pnl_usd || 0).toFixed(2)}</td></tr>`)
+          .join('');
+        showOut(
+          `<div class="mono"><b style="color:#22c55e">Bybit ${esc(String(res.environment || 'demo').toUpperCase())} Connected!</b> (${esc(res.base_url || '')})<br/>` +
+            `Demo Equity: <b>$${Number(b.total_equity_usd || 0).toLocaleString()}</b> · Available: <b>$${Number(b.available_balance_usd || 0).toLocaleString()}</b> · Open Positions: <b>${res.open_positions_count || 0}</b>` +
+            (posRows ? `<table class="tbl-compact" style="margin-top:6px;width:100%"><thead><tr><th>Symbol</th><th>Side</th><th>Size</th><th>Entry</th><th>Stop Loss</th><th>Unrl PnL</th></tr></thead><tbody>${posRows}</tbody></table>` : '') +
+            `</div>`
+        );
+      } catch (err) {
+        showOut(`<div class="mono" style="color:#f87171">${esc(err.message)}</div>`);
+      }
+    });
+    document.getElementById('btn-clear-bybit-demo')?.addEventListener('click', async () => {
+      const res = await api('/api/bots-lab/crypto-majors/bybit-demo', { method: 'DELETE' });
+      syncSettingsInputs({ bybit_demo: res.bybit_demo || {} });
+      showOut('<div class="mono">Cleared Bybit Demo credentials. Crypto Majors Pro Bot reverted to local PAPER mode.</div>');
     });
 
     const cmdForm = document.getElementById('terminal-cmd-form');

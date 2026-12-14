@@ -2286,12 +2286,44 @@
               <div class="card" style="padding:10px;margin:0;border:1px solid var(--border)">
                 <strong class="mono" style="font-size:12px">Memecoin Pro Bot Settings (1× Spot PAPER · Zero Liq)</strong>
                 <div class="settings-grid" style="margin-top:8px">
-                  <label class="mono">Min Liq ($)<input type="number" id="cfg-mm-liq" class="ctrl-input" step="5000" value="15000" /></label>
-                  <label class="mono">Stake ($)<input type="number" id="cfg-mm-stake" class="ctrl-input" step="5" value="40" /></label>
-                  <label class="mono">TP1 / TP2 (%)<input type="text" id="cfg-mm-tps" class="ctrl-input" value="80,250" /></label>
-                  <label class="mono">Trail / SL / LiqPull (%)<input type="text" id="cfg-mm-stops" class="ctrl-input" value="22,25,25" /></label>
+                  <label class="mono">Min Liq ($)<input type="number" id="cfg-mm-liq" class="ctrl-input" step="5000" value="25000" /></label>
+                  <label class="mono">Stake ($)<input type="number" id="cfg-mm-stake" class="ctrl-input" step="5" value="35" /></label>
+                  <label class="mono">TP1 / TP2 (%)<input type="text" id="cfg-mm-tps" class="ctrl-input" value="60,180" /></label>
+                  <label class="mono">Trail / SL / LiqPull (%)<input type="text" id="cfg-mm-stops" class="ctrl-input" value="20,18,20" /></label>
                 </div>
                 <button type="button" id="btn-save-mm-cfg" class="btn-primary" style="margin-top:8px;padding:4px 10px">Save Memecoin Settings</button>
+              </div>
+              <div class="card" style="padding:10px;margin:0;border:1px solid var(--border);grid-column:1 / -1">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                  <strong class="mono" style="font-size:12px">Bybit Demo Account — Crypto Majors Pro Bot v6 (Demo-Only Safety Lock)</strong>
+                  <span id="bybit-demo-status-pill" class="subtle-pill mono">BYBIT DEMO: NOT CONFIGURED</span>
+                </div>
+                <div class="settings-grid" style="margin-top:8px">
+                  <label class="mono">Environment
+                    <select id="cfg-bybit-env" class="ctrl-select">
+                      <option value="demo">Bybit Demo (api-demo.bybit.com)</option>
+                      <option value="testnet">Bybit Testnet (api-testnet.bybit.com)</option>
+                    </select>
+                  </label>
+                  <label class="mono">Leverage (1–5×)
+                    <input type="number" id="cfg-bybit-lev" class="ctrl-input" min="1" max="5" step="1" value="2" />
+                  </label>
+                  <label class="mono">API Key
+                    <input type="text" id="cfg-bybit-key" class="ctrl-input mono" autocomplete="off" placeholder="Paste Bybit Demo API Key…" />
+                  </label>
+                  <label class="mono">API Secret
+                    <input type="password" id="cfg-bybit-secret" class="ctrl-input mono" autocomplete="off" placeholder="Paste Bybit Demo API Secret…" />
+                  </label>
+                </div>
+                <div style="display:flex;align-items:center;gap:10px;margin-top:8px;flex-wrap:wrap">
+                  <label class="mono" style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+                    <input type="checkbox" id="cfg-bybit-enabled" />
+                    Enable Bybit Demo Auto-Execution (BTC, ETH, SOL, BNB, XRP)
+                  </label>
+                  <button type="button" id="btn-save-bybit-demo" class="btn-primary" style="padding:4px 10px">Save Bybit Demo</button>
+                  <button type="button" id="btn-test-bybit-demo" class="btn-secondary" style="padding:4px 10px">Test Connection &amp; Balance</button>
+                  <button type="button" id="btn-clear-bybit-demo" class="btn-secondary" style="padding:4px 10px">Clear Keys</button>
+                </div>
               </div>
             </div>
 

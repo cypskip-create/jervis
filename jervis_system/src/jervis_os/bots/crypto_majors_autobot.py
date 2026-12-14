@@ -52,6 +52,7 @@ from ..lab.quant_formulas import ewma_vol
 from ..lab.quant_math import fit_causal_hmm_regime
 from ..risk.wall import DeterministicWall
 from .base import BotLabStore, BotPaperPosition, IsolatedBotBase
+from .bybit_demo_client import BybitDemoClient
 
 if TYPE_CHECKING:
     from ..terminal.market_hub import MarketDataHub
@@ -307,6 +308,7 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
         store: BotLabStore,
         wall: DeterministicWall,
         config: CryptoMajorsConfig | None = None,
+        bybit_demo: BybitDemoClient | None = None,
         initial_capital: float = 5000.0,
         allow_network: bool = True,
     ) -> None:
@@ -322,6 +324,7 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
         )
         self.market_hub = market_hub
         self.config = config or CryptoMajorsConfig()
+        self.bybit_demo = bybit_demo or BybitDemoClient(allow_network=allow_network)
         self._kline_cache: dict[tuple[str, str], tuple[float, list[dict[str, float]]]] = {}
         self._sl_cooldowns: dict[str, float] = {}
 
@@ -582,7 +585,34 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
     def _mark_sl_cooldown(self, sym: str) -> None:
         self._sl_cooldowns[sym] = time.monotonic() + self.config.sl_cooldown_hours * 3600.0
 
-    def _close_directional(self, pos: BotPaperPosition, *, exit_px: float, reason: str) -> dict[str, Any]:
+    def _close_directional(
+        self,
+        pos: BotPaperPosition,
+        *,
+        exit_px: float,
+        reason: str,
+        send_exchange_close: bool = True,
+    ) -> dict[str, Any]:
+        bybit_close_meta: dict[str, Any] = {}
+        if (
+            send_exchange_close
+            and pos.metadata.get("execution_venue") == "bybit_demo"
+            and self.bybit_demo.is_active
+        ):
+            ex_res = self.bybit_demo.close_position(
+                symbol=pos.symbol,
+                position_side=pos.side,
+                qty=pos.remaining_qty,
+            )
+            bybit_close_meta = {"bybit_close": ex_res}
+            if not ex_res.get("ok"):
+                self.store.log_event(
+                    self.bot_id,
+                    "BYBIT_DEMO_CLOSE_WARN",
+                    f"Bybit Demo close warning on {pos.symbol}: {ex_res.get('error')}",
+                    ex_res,
+                )
+
         sign = -1.0 if pos.side == "SHORT" else 1.0
         gross = sign * (exit_px - pos.entry_price) * pos.remaining_qty
         fees = (pos.notional_usd + abs(pos.remaining_qty * exit_px)) * (self.config.roundtrip_fee_bps / 20_000.0)
@@ -601,7 +631,7 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
             return_pct=ret_pct,
             exit_reason=reason,
             opened_at=pos.opened_at,
-            metadata={**pos.metadata, "fee_usd": round(fees, 4), "funding_usd": round(funding_usd, 4)},
+            metadata={**pos.metadata, **bybit_close_meta, "fee_usd": round(fees, 4), "funding_usd": round(funding_usd, 4)},
         )
         self.store.delete_position(pos.position_id)
         self.store.log_event(self.bot_id, "MAJORS_EXIT", f"{pos.symbol} {reason} | Net ${realized:+.2f}", rec)
@@ -618,6 +648,16 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
         sig_lookup = {s["symbol"]: s for s in scan["directional_signals"]}
         opp_lookup = {o["coin"]: o for o in scan["funding_arb_opportunities"]}
         now_iso = utc_now_iso()
+
+        # Sync live Bybit Demo positions when Demo Execution is enabled
+        bybit_active = self.bybit_demo.is_active
+        bybit_open_map: dict[str, dict[str, Any]] = {}
+        bybit_sync_ok = False
+        if bybit_active:
+            bp = self.bybit_demo.get_open_positions()
+            if bp.get("ok"):
+                bybit_sync_ok = True
+                bybit_open_map = {p["symbol"]: p for p in (bp.get("positions") or [])}
 
         # 1. Manage open positions (Delta-Neutral Funding Arb + Dual-Regime Uncapped Chandelier/Donchian Exits)
         for sym, pos in list(open_positions.items()):
@@ -689,14 +729,34 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
                     self.store.upsert_position(pos)
                 continue
 
-            # --- Dual-Regime Directional Management (Exact Backtest Rules!) ---
+            # --- Dual-Regime Directional Management (Exact Backtest Rules + Live Bybit Demo Sync!) ---
             sig_now = sig_lookup.get(sym)
             if sig_now is None or float(sig_now["price"]) <= 0.0:
                 continue
             px = float(sig_now["price"])
+
+            # Reconcile if Bybit Demo already closed this position (exchange-side SL or manual close)
+            if (
+                bybit_active
+                and bybit_sync_ok
+                and pos.metadata.get("execution_venue") == "bybit_demo"
+                and sym not in bybit_open_map
+            ):
+                closed.append(
+                    self._close_directional(
+                        pos,
+                        exit_px=px,
+                        reason=f"BYBIT_DEMO_EXCHANGE_CLOSED ({pos.unrealized_pnl_pct:+.1f}%)",
+                        send_exchange_close=False,
+                    )
+                )
+                open_positions.pop(sym, None)
+                continue
+
             is_long = pos.side == "LONG"
             pos.current_price = px
             pos.peak_price = max(pos.peak_price, px) if is_long else min(pos.peak_price, px)
+            prev_sl = pos.stop_loss
 
             # Accrue live perp funding continuously on directional perp positions
             dt_hours = _parse_iso_age_hours(str(pos.metadata.get("last_funding_at") or pos.opened_at))
@@ -749,6 +809,15 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
                     open_positions.pop(sym, None)
                     continue
 
+            # Sync ratcheted Breakeven / Chandelier Stop-Loss directly onto Bybit Demo exchange!
+            if (
+                bybit_active
+                and pos.metadata.get("execution_venue") == "bybit_demo"
+                and abs(pos.stop_loss - prev_sl) / max(prev_sl, 1e-9) >= 0.0015
+            ):
+                sl_upd = self.bybit_demo.update_stop_loss(symbol=sym, new_stop_loss=pos.stop_loss)
+                pos.metadata["last_bybit_sl_sync"] = sl_upd
+
             self.store.upsert_position(pos)
 
         # 2. Open Auxiliary Delta-Neutral Funding Arbitrage ONLY when both live venues are healthy
@@ -798,8 +867,13 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
                 open_positions[sym_key] = pos
                 opened.append(pos.to_dict())
 
-        # 3. Open Dual-Regime Directional Positions (Fixed-R Risk Sizing + Gross Leverage Cap)
+        # 3. Open Dual-Regime Directional Positions (Fixed-R Risk Sizing + Gross Leverage Cap + Optional Bybit Demo Execution)
         cur_equity = self.get_status()["equity_usd"]
+        if bybit_active:
+            bal = self.bybit_demo.get_wallet_balance()
+            if bal.get("ok") and float(bal.get("total_equity_usd") or 0.0) > 50.0:
+                cur_equity = float(bal["total_equity_usd"])
+
         dir_positions = [p for p in open_positions.values() if p.metadata.get("engine") != "FUNDING_ARB"]
         cur_dir_notional = sum(p.notional_usd for p in dir_positions)
         max_dir_gross = cur_equity * self.config.max_gross_leverage
@@ -811,6 +885,8 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
                 break
             sym = sig["symbol"]
             if sym in open_positions or self._in_sl_cooldown(sym):
+                continue
+            if bybit_active and sym in bybit_open_map:
                 continue
             init_r = float(sig.get("init_sl_dist") or 0.0)
             px = float(sig["price"])
@@ -840,6 +916,29 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
 
             side = sig["direction"]
             sl_px = (px - init_r) if side == "LONG" else (px + init_r)
+            exec_venue = "paper_local"
+            bybit_order_id = ""
+            if bybit_active:
+                ord_res = self.bybit_demo.place_market_order(
+                    symbol=sym,
+                    side=side,
+                    raw_qty=qty,
+                    stop_loss=sl_px,
+                    reduce_only=False,
+                )
+                if not ord_res.get("ok"):
+                    self.store.log_event(
+                        self.bot_id,
+                        "BYBIT_DEMO_ORDER_ERROR",
+                        f"Bybit Demo {side} {sym} failed: {ord_res.get('error')}",
+                        ord_res,
+                    )
+                    continue
+                exec_venue = "bybit_demo"
+                bybit_order_id = str(ord_res.get("order_id") or "")
+                qty = float(ord_res.get("qty_sent") or qty)
+                notional = qty * px
+
             pos = BotPaperPosition(
                 position_id=f"cm_{uuid.uuid4().hex[:10]}",
                 bot_id=self.bot_id,
@@ -856,6 +955,8 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
                 take_profit_2=(px + 4.0 * init_r) if side == "LONG" else (px - 4.0 * init_r),
                 metadata={
                     "engine": sig["engine"],
+                    "execution_venue": exec_venue,
+                    "bybit_order_id": bybit_order_id,
                     "btc_regime": sig["btc_regime"],
                     "rs_rank": sig["rs_rank"],
                     "init_r": round(init_r, 6),
@@ -866,10 +967,11 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
                 },
             )
             self.store.upsert_position(pos)
+            venue_tag = "BYBIT DEMO" if exec_venue == "bybit_demo" else "PAPER"
             self.store.log_event(
                 self.bot_id,
                 "MAJORS_ENTRY",
-                f"PAPER {side} {sym} [{sig['engine']}] @ ${px:,.2f} (${notional:.2f}, SL=${sl_px:,.2f}) — {sig['reason']}",
+                f"{venue_tag} {side} {sym} [{sig['engine']}] @ ${px:,.2f} (${notional:.2f}, SL=${sl_px:,.2f}) — {sig['reason']}",
                 pos.to_dict(),
             )
             open_positions[sym] = pos
@@ -880,6 +982,8 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
         return {
             "strategy": scan.get("strategy", "DUAL_REGIME_RS_LEADER_AND_BEAR_TSMOM_V6"),
             "btc_regime": scan.get("btc_regime", "UNKNOWN"),
+            "execution_venue": "bybit_demo" if bybit_active else "paper_local",
+            "bybit_demo": self.bybit_demo.public_status(),
             "sources": scan["sources"],
             "venues_healthy": scan["venues_healthy"],
             "funding_opps_count": sum(1 for o in scan["funding_arb_opportunities"] if o["action"] != "NONE"),

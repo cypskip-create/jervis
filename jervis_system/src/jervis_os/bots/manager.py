@@ -21,6 +21,7 @@ from ..risk.wall import DeterministicWall
 from ..terminal.polymarket_desk import PolymarketQuantDesk
 from ..terminal.prediction_markets import PredictionMarketsFeed
 from .base import BotLabStore, IsolatedBotBase
+from .bybit_demo_client import BybitDemoClient
 from .crypto_majors_autobot import CryptoMajorsAutoBot
 from .memecoin_autobot import MemecoinAutoBot
 from .polymarket_autobot import PolymarketAutoBot
@@ -60,10 +61,15 @@ class BotLabManager:
             wall=self.wall,
             allow_network=net,
         )
+        self.bybit_demo = BybitDemoClient(
+            config_path=data_dir / "bybit_demo_config.json",
+            allow_network=net,
+        )
         self.crypto_majors_bot = CryptoMajorsAutoBot(
             market_hub=supervisor.market_hub,
             store=self.store,
             wall=self.wall,
+            bybit_demo=self.bybit_demo,
             allow_network=net,
         )
         self.crypto_tsmom_bot = QuantStrategyPaperBot(

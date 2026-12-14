@@ -54,6 +54,15 @@ class CryptoMajorsConfigPatch(BaseModel):
     max_open_positions: int | None = Field(default=None, ge=1, le=12)
     stop_loss_pct: float | None = Field(default=None, ge=1.0, le=20.0)
     trailing_tp_pct: float | None = Field(default=None, ge=0.5, le=15.0)
+    risk_per_trade_pct: float | None = Field(default=None, ge=0.25, le=3.0)
+
+
+class BybitDemoConfigPayload(BaseModel):
+    api_key: str | None = Field(default=None, max_length=128)
+    api_secret: str | None = Field(default=None, max_length=128)
+    environment: str | None = Field(default=None, pattern="^(demo|testnet)$")
+    enabled: bool | None = None
+    leverage: int | None = Field(default=None, ge=1, le=5)
 
 
 def _poly_cfg_dict(manager: BotLabManager) -> dict[str, Any]:
@@ -119,6 +128,7 @@ def build_bots_lab_router(supervisor: JervisSupervisor) -> APIRouter:
             "polymarket_config": _poly_cfg_dict(manager),
             "memecoin_config": _meme_cfg_dict(manager),
             "crypto_majors_config": _majors_cfg_dict(manager),
+            "bybit_demo": manager.bybit_demo.public_status(),
         }
 
     @router.get("/deployment-blueprint")
@@ -205,6 +215,32 @@ def build_bots_lab_router(supervisor: JervisSupervisor) -> APIRouter:
     def api_crypto_majors_scan() -> dict[str, Any]:
         scan = manager.crypto_majors_bot.scan_three_engines()
         return {"ok": True, **scan}
+
+    @router.get("/crypto-majors/bybit-demo")
+    def api_bybit_demo_status() -> dict[str, Any]:
+        return {"ok": True, "bybit_demo": manager.bybit_demo.public_status()}
+
+    @router.post("/crypto-majors/bybit-demo/config")
+    def api_bybit_demo_save(body: BybitDemoConfigPayload) -> dict[str, Any]:
+        try:
+            st = manager.bybit_demo.save_config(
+                api_key=body.api_key,
+                api_secret=body.api_secret,
+                environment=body.environment,
+                enabled=body.enabled,
+                leverage=body.leverage,
+            )
+            return {"ok": True, "bybit_demo": st}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/crypto-majors/bybit-demo/test")
+    def api_bybit_demo_test() -> dict[str, Any]:
+        return manager.bybit_demo.test_connection()
+
+    @router.delete("/crypto-majors/bybit-demo")
+    def api_bybit_demo_clear() -> dict[str, Any]:
+        return {"ok": True, "bybit_demo": manager.bybit_demo.clear_credentials()}
 
     # --- Polymarket Pro Bot Specific Endpoints ---
 

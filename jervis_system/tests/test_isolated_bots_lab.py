@@ -18,6 +18,7 @@ from pathlib import Path
 from fastapi.testclient import TestClient
 
 from jervis_os.bots.base import BotLabStore, compute_graduation_scorecard
+from jervis_os.bots.bybit_demo_client import BybitDemoClient
 from jervis_os.bots.crypto_majors_autobot import (
     CryptoMajorsAutoBot,
     CryptoMajorsConfig,
@@ -554,6 +555,132 @@ def test_crypto_majors_v5_delta_neutral_funding_symmetric_short_and_fail_closed(
     assert res_trail["closed"][0]["realized_pnl_usd"] > 30.0
 
 
+def test_bybit_demo_client_safety_formatting_and_bot_execution_lifecycle(tmp_path: Path) -> None:
+    import pytest
+
+    cfg_file = tmp_path / "bybit_demo_config.json"
+    client = BybitDemoClient(config_path=cfg_file, allow_network=False)
+
+    # 1. Strict Demo-Only lock rejects non-demo environments
+    with pytest.raises(ValueError):
+        client.save_config(environment="mainnet")
+
+    st = client.save_config(api_key="TESTKEY1234567890", api_secret="SUPERSECRET987654", environment="demo", enabled=True, leverage=2)
+    assert st["active"] is True and st["base_url"] == "https://api-demo.bybit.com"
+    assert st["api_key_masked"] == "TEST****7890" and "SUPERSECRET" not in str(st)
+
+    # 2. Exact qtyStep & tickSize precision formatting
+    q_btc, v_btc = client.format_qty("BTCUSDT", 0.01297)
+    assert q_btc == "0.012" and v_btc == 0.012
+    q_xrp, v_xrp = client.format_qty("XRPUSDT", 123.89)
+    assert q_xrp == "123" and v_xrp == 123.0
+    assert client.format_price("BTCUSDT", 46512.37) == "46512.4"
+
+    # 3. Full CryptoMajorsAutoBot lifecycle with Bybit Demo active: Entry -> Chandelier SL Sync -> Structural Exit
+    cfg = SystemConfig(
+        data_dir=tmp_path / "bb_data",
+        venue_mode=VenueMode.SANDBOX,
+        bridge_mode=BridgeIsolationMode.ISOLATED_SANDBOX,
+    )
+    sup = JervisSupervisor(cfg)
+    sup.market_hub.allow_network = False
+    store = BotLabStore(tmp_path / "bb_lab.db")
+    wall = DeterministicWall(tmp_path / "bb_wall")
+    bot = CryptoMajorsAutoBot(market_hub=sup.market_hub, store=store, wall=wall, bybit_demo=client, allow_network=False)
+
+    calls: list[tuple[str, dict]] = []
+    client.get_wallet_balance = lambda: {"ok": True, "total_equity_usd": 10_000.0, "available_balance_usd": 9_500.0}  # type: ignore[method-assign]
+    client.get_open_positions = lambda: {"ok": True, "positions": []}  # type: ignore[method-assign]
+
+    def _fake_order(**kw):
+        calls.append(("order", kw))
+        return {"ok": True, "order_id": "demo-ord-001", "qty_sent": round(kw["raw_qty"], 3), "stop_loss_sent": str(kw.get("stop_loss"))}
+
+    def _fake_sl(**kw):
+        calls.append(("sl", kw))
+        return {"ok": True, "stop_loss": str(kw["new_stop_loss"])}
+
+    def _fake_close(**kw):
+        calls.append(("close", kw))
+        return {"ok": True, "order_id": "demo-close-001"}
+
+    client.place_market_order = _fake_order  # type: ignore[method-assign]
+    client.update_stop_loss = _fake_sl  # type: ignore[method-assign]
+    client.close_position = _fake_close  # type: ignore[method-assign]
+
+    # Cycle 1: BEAR breakdown entry -> places real Bybit Demo SHORT market order with SL
+    bot.scan_three_engines = lambda: {  # type: ignore[method-assign]
+        "strategy": "DUAL_REGIME_RS_LEADER_AND_BEAR_TSMOM_V6",
+        "btc_regime": "BEAR",
+        "sources": {"hyperliquid": "hyperliquid_live", "binance": "binance_live"},
+        "venues_healthy": True,
+        "funding_arb_opportunities": [],
+        "directional_signals": [
+            {
+                "symbol": "BTCUSDT", "coin": "BTC", "price": 50_000.0, "btc_regime": "BEAR", "rs_rank": 1,
+                "direction": "SHORT", "engine": "BEAR_TSMOM_BREAKDOWN", "reason": "H4_55_BEAR_BREAKDOWN",
+                "tsmom_blend": -1.0, "daily_er10": 0.35, "d1_close": 50_000.0, "d1_ema50": 56_000.0,
+                "d1_ema100": 60_000.0, "d1_atr14": 1800.0, "d1_don_hi15": 54_000.0, "d1_don_lo10": 48_000.0,
+                "h4_close": 50_000.0, "h4_atr14": 500.0, "h4_don_lo55": 50_200.0, "h4_don_hi28": 53_000.0,
+                "init_sl_dist": 1400.0, "vol_ann_pct": 55.0, "funding_ann_pct": 2.0, "hmm_state": "CALM", "hmm_stress_prob": 0.1,
+            }
+        ],
+        "updated_at": "2026-12-14T19:00:00+00:00",
+    }
+    c1 = bot.run_once()
+    assert c1["execution_venue"] == "bybit_demo" and c1["opened_count"] == 1
+    assert calls[0][0] == "order" and calls[0][1]["side"] == "SHORT" and calls[0][1]["stop_loss"] > 50_000.0
+
+    # Cycle 2: Price drops to $47,000 (+2.1R) while position is open on Bybit -> ratchets exchange-side SL!
+    client.get_open_positions = lambda: {"ok": True, "positions": [{"symbol": "BTCUSDT", "side": "SHORT", "size": 0.089}]}  # type: ignore[method-assign]
+    bot.scan_three_engines = lambda: {  # type: ignore[method-assign]
+        "strategy": "DUAL_REGIME_RS_LEADER_AND_BEAR_TSMOM_V6",
+        "btc_regime": "BEAR",
+        "sources": {"hyperliquid": "hyperliquid_live", "binance": "binance_live"},
+        "venues_healthy": True,
+        "funding_arb_opportunities": [],
+        "directional_signals": [
+            {
+                "symbol": "BTCUSDT", "coin": "BTC", "price": 47_000.0, "btc_regime": "BEAR", "rs_rank": 1,
+                "direction": "FLAT", "engine": "NONE", "reason": "HOLD",
+                "tsmom_blend": -1.0, "daily_er10": 0.35, "d1_close": 47_000.0, "d1_ema50": 56_000.0,
+                "d1_ema100": 60_000.0, "d1_atr14": 1800.0, "d1_don_hi15": 54_000.0, "d1_don_lo10": 46_000.0,
+                "h4_close": 47_000.0, "h4_atr14": 500.0, "h4_don_lo55": 46_500.0, "h4_don_hi28": 51_000.0,
+                "init_sl_dist": 0.0, "vol_ann_pct": 55.0, "funding_ann_pct": 2.0, "hmm_state": "CALM", "hmm_stress_prob": 0.1,
+            }
+        ],
+        "updated_at": "2026-12-14T19:02:00+00:00",
+    }
+    bot.run_once()
+    assert any(c[0] == "sl" and c[1]["new_stop_loss"] < 49_000.0 for c in calls)
+
+    # Cycle 3: 4H closes above 28-bar high -> sends reduce-only Bybit Demo close order!
+    bot.scan_three_engines = lambda: {  # type: ignore[method-assign]
+        "strategy": "DUAL_REGIME_RS_LEADER_AND_BEAR_TSMOM_V6",
+        "btc_regime": "BEAR",
+        "sources": {"hyperliquid": "hyperliquid_live", "binance": "binance_live"},
+        "venues_healthy": True,
+        "funding_arb_opportunities": [],
+        "directional_signals": [
+            {
+                "symbol": "BTCUSDT", "coin": "BTC", "price": 48_000.0, "btc_regime": "BEAR", "rs_rank": 1,
+                "direction": "FLAT", "engine": "NONE", "reason": "EXIT",
+                "tsmom_blend": -1.0, "daily_er10": 0.35, "d1_close": 48_000.0, "d1_ema50": 56_000.0,
+                "d1_ema100": 60_000.0, "d1_atr14": 1800.0, "d1_don_hi15": 54_000.0, "d1_don_lo10": 46_000.0,
+                "h4_close": 48_200.0, "h4_atr14": 500.0, "h4_don_lo55": 46_500.0, "h4_don_hi28": 48_000.0,
+                "init_sl_dist": 0.0, "vol_ann_pct": 55.0, "funding_ann_pct": 2.0, "hmm_state": "CALM", "hmm_stress_prob": 0.1,
+            }
+        ],
+        "updated_at": "2026-12-14T19:04:00+00:00",
+    }
+    c3 = bot.run_once()
+    assert c3["closed_count"] == 1 and any(c[0] == "close" and c[1]["symbol"] == "BTCUSDT" for c in calls)
+
+    # Clear removes credentials cleanly
+    cleared = client.clear_credentials()
+    assert cleared["configured"] is False and cleared["active"] is False and not cfg_file.exists()
+
+
 def test_graduation_scorecard_manager_all_7_bots_and_blueprint(tmp_path: Path) -> None:
     small_trades = [{"realized_pnl_usd": 20.0} for _ in range(5)]
     assert compute_graduation_scorecard(small_trades, initial_capital=1000.0)["ready_for_mainboard"] is False
@@ -606,6 +733,12 @@ def test_fastapi_bots_lab_endpoints_and_terminal_commands(tmp_path: Path) -> Non
         assert cm_scan["ok"] is True and len(cm_scan["funding_arb_opportunities"]) >= 4
         cm_cfg = client.patch("/api/bots-lab/crypto-majors/config", json={"min_funding_arb_ann_pct": 18.0}).json()
         assert cm_cfg["ok"] is True and cm_cfg["crypto_majors_config"]["min_funding_arb_ann_pct"] == 18.0
+        bb_save = client.post(
+            "/api/bots-lab/crypto-majors/bybit-demo/config",
+            json={"api_key": "DEMO1234567890", "api_secret": "SECRET1234567890", "environment": "demo", "enabled": False, "leverage": 2},
+        ).json()
+        assert bb_save["ok"] is True and bb_save["bybit_demo"]["configured"] is True and bb_save["bybit_demo"]["api_key_masked"] == "DEMO****7890"
+        assert client.delete("/api/bots-lab/crypto-majors/bybit-demo").json()["bybit_demo"]["configured"] is False
 
         # Polymarket Pro Leaderboard + On-Demand Wallet Classification + Config Patch
         lb = client.get("/api/bots-lab/polymarket/leaderboard").json()
