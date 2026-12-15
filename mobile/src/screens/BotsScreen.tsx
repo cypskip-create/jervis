@@ -222,44 +222,113 @@ export function BotsScreen({
         )}
       </ListSection>
 
-      {/* Isolated Paper-First Bots Lab */}
-      <ListSection title="Isolated Bots Lab (Paper)">
-        {labBots.map((b) => {
-          const realized = Number(b.realized_pnl_usd ?? 0);
-          const unrealized = Number(b.unrealized_pnl_usd ?? 0);
-          const pnl = realized + unrealized;
-          const openCount =
-            typeof b.open_positions_count === 'number'
-              ? b.open_positions_count
-              : Array.isArray(b.open_positions)
-                ? b.open_positions.length
-                : 0;
-          const closedCount = Number(b.graduation?.trades ?? b.closed_trades_count ?? 0);
-          const title = cleanLabel(b.display_name || b.name || b.bot_id).split(' (')[0];
-          return (
-            <ListRow
-              key={b.bot_id}
-              icon={<Bot size={15} color={b.running ? 'var(--color-connected)' : 'var(--color-icon-muted)'} />}
-              title={title}
-              description={`${b.running ? 'Running' : 'Idle'} · ${openCount} open · ${closedCount} closed · Eq $${Number(b.equity_usd ?? 1000).toFixed(0)}`}
-              trailing={
-                <span
-                  className="t3-mono"
-                  style={{
-                    fontSize: 12.5,
-                    fontWeight: 600,
-                    color: pnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
-                  }}
-                >
-                  {fmtSignedUsd(pnl)}
-                </span>
-              }
-              chevron
-              onClick={() => openBotDetail(b)}
-            />
-          );
-        })}
-      </ListSection>
+      {/* Isolated Paper-First Bots Lab (Scannable Strategy Cards) */}
+      <section className="t3-section">
+        <div className="t3-section-head">
+          <span className="t3-section-title">Isolated Bots Lab ({runningCount}/{labBots.length} active)</span>
+        </div>
+        <div className="t3-bot-grid">
+          {labBots.map((b) => {
+            const realized = Number(b.realized_pnl_usd ?? 0);
+            const unrealized = Number(b.unrealized_pnl_usd ?? 0);
+            const pnl = realized + unrealized;
+            const eq = Number(b.equity_usd ?? 1000);
+            const startEq = Number(b.starting_equity_usd ?? b.initial_equity_usd ?? 1000) || 1000;
+            const retPct = ((eq - startEq) / startEq) * 100;
+            const openCount =
+              typeof b.open_positions_count === 'number'
+                ? b.open_positions_count
+                : Array.isArray(b.open_positions)
+                  ? b.open_positions.length
+                  : 0;
+            const closedCount = Number(b.graduation?.trades ?? b.closed_trades_count ?? 0);
+            const pf = Number(b.graduation?.profit_factor ?? 0);
+            const winRate = Number(b.graduation?.win_rate_pct ?? 0);
+            const title = cleanLabel(b.display_name || b.name || b.bot_id).split(' (')[0];
+            const bybitOn = b.bot_id === 'crypto_majors_autobot' && labStatus?.bybit_demo_config?.enabled;
+
+            return (
+              <button key={b.bot_id} type="button" className="t3-bot-card" onClick={() => openBotDetail(b)}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' }}>
+                      <span
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: 99,
+                          background: b.running ? 'var(--color-connected)' : 'var(--color-foreground-tertiary)',
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-foreground)', letterSpacing: '-0.01em' }}>
+                        {title}
+                      </span>
+                      {bybitOn && (
+                        <span className="t3-pill t3-pill-pos" style={{ fontSize: 9.5 }}>
+                          BYBIT DEMO
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--color-foreground-muted)', marginTop: 2 }}>
+                      {b.running ? `Running · ${b.cycle_count ?? 0} cycles` : 'Idle · Paper isolated'}
+                    </div>
+                  </div>
+                  <div style={{ textAlign: 'right', flexShrink: 0 }}>
+                    <div
+                      className="t3-mono"
+                      style={{
+                        fontSize: 14,
+                        fontWeight: 700,
+                        color: pnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
+                      }}
+                    >
+                      {fmtSignedUsd(pnl)}
+                    </div>
+                    <div
+                      className="t3-mono"
+                      style={{
+                        fontSize: 11,
+                        color: retPct >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
+                      }}
+                    >
+                      {retPct >= 0 ? '+' : ''}
+                      {retPct.toFixed(2)}%
+                    </div>
+                  </div>
+                </div>
+
+                <div className="t3-bot-metrics">
+                  <div>
+                    <div className="t3-stat-k">Equity</div>
+                    <div className="t3-stat-v t3-mono" style={{ fontSize: 12 }}>
+                      ${eq.toLocaleString('en-US', { maximumFractionDigits: 0 })}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="t3-stat-k">Open / Closed</div>
+                    <div className="t3-stat-v t3-mono" style={{ fontSize: 12 }}>
+                      {openCount} / {closedCount}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="t3-stat-k">Win Rate</div>
+                    <div className="t3-stat-v t3-mono" style={{ fontSize: 12 }}>
+                      {closedCount > 0 ? `${winRate.toFixed(0)}%` : '—'}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="t3-stat-k">PF</div>
+                    <div className="t3-stat-v t3-mono" style={{ fontSize: 12 }}>
+                      {closedCount > 0 ? pf.toFixed(2) : '—'}
+                    </div>
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
 
       {/* Pro Scanners & Forensics */}
       <ListSection title="Scanners & forensics">
@@ -433,13 +502,47 @@ export function BotsScreen({
           const unrealized = Number(detailBot?.unrealized_pnl_usd ?? selectedBot.unrealized_pnl_usd ?? 0);
           return (
             <>
-              <ListSection title="Isolated paper wallet">
-                <ListRow title="Mode" detail="PAPER (Isolated)" />
-                <ListRow title="State" detail={selectedBot.running ? `Running (${selectedBot.cycle_count ?? 0} cycles)` : 'Stopped'} />
-                <ListRow title="Equity" detail={`$${Number(detailBot?.equity_usd ?? selectedBot.equity_usd ?? 1000).toFixed(2)}`} />
-                <ListRow title="Realized / Unrealized" detail={`${fmtSignedUsd(realized)} / ${fmtSignedUsd(unrealized)}`} />
-                <ListRow title="Closed / Win% / PF" detail={`${grad.trades ?? 0} · ${Number(grad.win_rate_pct ?? 0).toFixed(1)}% · PF ${Number(grad.profit_factor ?? 0).toFixed(2)}`} />
-              </ListSection>
+              <div className="t3-hero-card">
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
+                  <div>
+                    <div className="t3-hero-label">
+                      Isolated Paper Wallet {selectedBot.bot_id === 'crypto_majors_autobot' && labStatus?.bybit_demo_config?.enabled ? '· Bybit Demo Live' : ''}
+                    </div>
+                    <div className="t3-hero-value t3-mono" style={{ marginTop: 2 }}>
+                      ${Number(detailBot?.equity_usd ?? selectedBot.equity_usd ?? 1000).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
+                  </div>
+                  <span className={`t3-pill ${selectedBot.running ? 't3-pill-pos' : 't3-pill-neutral'}`}>
+                    {selectedBot.running ? `Running · ${selectedBot.cycle_count ?? 0}c` : 'Idle'}
+                  </span>
+                </div>
+                <div className="t3-hero-stats">
+                  <div>
+                    <div className="t3-stat-k">Realized</div>
+                    <div
+                      className="t3-stat-v t3-mono"
+                      style={{ color: realized >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)' }}
+                    >
+                      {fmtSignedUsd(realized)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="t3-stat-k">Unrealized</div>
+                    <div
+                      className="t3-stat-v t3-mono"
+                      style={{ color: unrealized >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)' }}
+                    >
+                      {fmtSignedUsd(unrealized)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="t3-stat-k">Win% · PF</div>
+                    <div className="t3-stat-v t3-mono">
+                      {Number(grad.win_rate_pct ?? 0).toFixed(0)}% · {Number(grad.profit_factor ?? 0).toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+              </div>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                 <Button

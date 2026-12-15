@@ -1,25 +1,38 @@
-import React, { useState } from 'react';
-import { BarChart3, Calculator, Cpu, FileText, Globe, Layers, ShieldAlert, Sparkles } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { BarChart3, Calculator, Cpu, FileText, Globe, Layers, PlusCircle, ShieldAlert, SlidersHorizontal, Sparkles, TrendingUp } from 'lucide-react';
+import { MarketFeedBundle } from '../App';
 import { JervisApiClient } from '../lib/api';
 import { StructuredKind, StructuredOutput } from '../components/StructuredOutput';
-import { Button, ListRow, ListSection, Sheet, Sparkline } from '../components/ui/T3Primitives';
+import { Button, ListRow, ListSection, Sheet, Skeleton, Sparkline } from '../components/ui/T3Primitives';
 
 const WORKBENCH_SYMS = ['XAUUSD', 'EURUSD', 'USDJPY', 'GBPUSD', 'BTCUSDT', 'NAS100'];
+
+function fmtPx(price: number, digits?: number): string {
+  if (!Number.isFinite(price) || price <= 0) return '—';
+  if (typeof digits === 'number' && digits >= 0 && digits <= 6) return price.toFixed(digits);
+  if (price >= 1000) return price.toFixed(2);
+  if (price >= 10) return price.toFixed(3);
+  return price.toFixed(4);
+}
 
 export function QuantScreen({
   api,
   state,
+  bundle,
   fearGreed,
   wallStatus,
   onRefresh,
   onToast,
+  onOpenQuickOrder,
 }: {
   api: JervisApiClient;
   state: any;
+  bundle?: MarketFeedBundle;
   fearGreed: any;
   wallStatus: any;
   onRefresh: () => void;
   onToast: (msg: string) => void;
+  onOpenQuickOrder?: (symbol: string) => void;
 }) {
   const [sym, setSym] = useState('XAUUSD');
   const [tf, setTf] = useState<'H1' | 'H4' | 'D1'>('H1');
@@ -34,6 +47,28 @@ export function QuantScreen({
   const [yasYield, setYasYield] = useState('11.5');
   const [yasTenor, setYasTenor] = useState('91');
   const [yasResult, setYasResult] = useState<any>(null);
+
+  // Live quote preview for whichever symbol the user taps in the workbench!
+  const activeQuote = useMemo(() => {
+    const mkts = bundle?.markets || {};
+    const liveTicks = bundle?.liveTicks || {};
+    const combined = [
+      ...(Array.isArray(mkts?.forex?.quotes) ? mkts.forex.quotes : []),
+      ...(Array.isArray(mkts?.commodities) ? mkts.commodities : []),
+      ...(Array.isArray(mkts?.global_indices) ? mkts.global_indices : []),
+      ...(Array.isArray(mkts?.crypto?.quotes) ? mkts.crypto.quotes : []),
+    ];
+    const base = combined.find((q: any) => String(q?.symbol || '').toUpperCase() === sym) || null;
+    const tk = liveTicks[sym];
+    if (!base && !tk) return null;
+    return {
+      ...(base || { symbol: sym, name: sym }),
+      price: tk?.price ?? tk?.bid ?? base?.price ?? 0,
+      change_pct: tk?.change_pct ?? base?.change_pct ?? 0,
+      bid: tk?.bid ?? base?.bid,
+      ask: tk?.ask ?? base?.ask,
+    };
+  }, [bundle, sym]);
 
   const openModule = async (title: string, kind: StructuredKind, loader: () => Promise<any>) => {
     setSheetTitle(title);
@@ -55,6 +90,7 @@ export function QuantScreen({
   const fgScore = Number(fearGreed?.score ?? 50);
   const fgLabel = String(fearGreed?.label || 'NEUTRAL');
   const regime = state?.intelligence?.portfolio_regime?.regime || state?.intelligence?.portfolio_regime?.state || 'NORMAL';
+  const qChg = Number(activeQuote?.change_pct ?? 0);
 
   return (
     <>
@@ -86,12 +122,13 @@ export function QuantScreen({
               <Sparkline values={fearGreed.sparkline} positive={fgScore >= 50} width={86} height={30} />
             )}
           </div>
-          <div style={{ height: 6, borderRadius: 99, background: 'var(--color-card)', overflow: 'hidden' }}>
+          <div style={{ height: 6, borderRadius: 99, background: 'var(--color-secondary)', overflow: 'hidden' }}>
             <div
               style={{
                 width: `${Math.max(4, Math.min(100, fgScore))}%`,
                 height: '100%',
                 borderRadius: 99,
+                transition: 'width 300ms ease',
                 background: fgScore >= 60 ? 'var(--color-connected)' : fgScore <= 40 ? 'var(--color-danger-foreground)' : 'var(--color-warning-foreground)',
               }}
             />
@@ -113,44 +150,119 @@ export function QuantScreen({
         </div>
       )}
 
-      {/* Interactive On-Demand Symbol Quant Workbench */}
+      {/* Interactive On-Demand Symbol Quant Workbench with Live Preview */}
       <ListSection
         title="Symbol quant workbench"
-        footer="Select any instrument & timeframe, then run institutional desk studies on demand."
+        footer="Tap any instrument to inspect live pricing, then run committee debate, structure markup, Fib+Delta, or ATM optimization."
       >
-        <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <div style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {/* Symbol Selector Pills */}
           <div className="t3-chips">
             {WORKBENCH_SYMS.map((s) => (
               <button
                 key={s}
                 type="button"
                 className="t3-chip t3-mono"
-                style={sym === s ? { background: 'var(--color-primary)', color: '#fff', borderColor: 'transparent' } : undefined}
+                style={
+                  sym === s
+                    ? {
+                        background: 'var(--color-prominent-action)',
+                        color: 'var(--color-prominent-action-foreground)',
+                        borderColor: 'transparent',
+                        fontWeight: 700,
+                      }
+                    : undefined
+                }
                 onClick={() => setSym(s)}
               >
                 {s}
               </button>
             ))}
           </div>
-          <div style={{ display: 'flex', gap: 6 }}>
-            {(['H1', 'H4', 'D1'] as const).map((tOpt) => (
-              <button
-                key={tOpt}
-                type="button"
-                className="t3-chip t3-mono"
-                style={tf === tOpt ? { background: 'var(--color-prominent-action)', color: 'var(--color-prominent-action-foreground)' } : undefined}
-                onClick={() => setTf(tOpt)}
-              >
-                {tOpt}
-              </button>
-            ))}
+
+          {/* Live Selected Symbol Snapshot Strip (Immediately responds when tapping any symbol!) */}
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: 14,
+              background: 'var(--color-secondary)',
+              border: '0.5px solid var(--color-border-subtle)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+            }}
+          >
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span className="t3-mono" style={{ fontSize: 14, fontWeight: 700 }}>
+                  {sym}
+                </span>
+                <span className="t3-pill t3-pill-neutral t3-mono">{tf}</span>
+                {activeQuote && (
+                  <span className={`t3-pill t3-mono ${qChg >= 0 ? 't3-pill-pos' : 't3-pill-neg'}`}>
+                    {qChg >= 0 ? '+' : ''}
+                    {qChg.toFixed(2)}%
+                  </span>
+                )}
+              </div>
+              <div className="t3-mono" style={{ fontSize: 12.5, color: 'var(--color-foreground-secondary)', marginTop: 3 }}>
+                {activeQuote ? fmtPx(Number(activeQuote.price), activeQuote.digits) : 'Ready for study'}
+                {activeQuote?.bid != null && activeQuote?.ask != null
+                  ? ` · ${fmtPx(activeQuote.bid, activeQuote.digits)} / ${fmtPx(activeQuote.ask, activeQuote.digits)}`
+                  : ''}
+              </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              {Array.isArray(activeQuote?.sparkline) && activeQuote.sparkline.length > 2 && (
+                <Sparkline values={activeQuote.sparkline} positive={qChg >= 0} width={52} height={24} />
+              )}
+              {onOpenQuickOrder && (
+                <button
+                  type="button"
+                  className="t3-icon-circle"
+                  title={`Quick trade ${sym}`}
+                  onClick={() => onOpenQuickOrder(sym)}
+                >
+                  <PlusCircle size={15} />
+                </button>
+              )}
+            </div>
           </div>
+
+          {/* Timeframe Selector */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <span style={{ fontSize: 11.5, color: 'var(--color-foreground-muted)' }}>Study timeframe</span>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {(['H1', 'H4', 'D1'] as const).map((tOpt) => (
+                <button
+                  key={tOpt}
+                  type="button"
+                  className="t3-chip t3-mono"
+                  style={
+                    tf === tOpt
+                      ? {
+                          background: 'var(--color-prominent-action)',
+                          color: 'var(--color-prominent-action-foreground)',
+                          borderColor: 'transparent',
+                        }
+                      : undefined
+                  }
+                  onClick={() => setTf(tOpt)}
+                >
+                  {tOpt}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Dedicated Institutional Study Launchers */}
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 7, marginTop: 2 }}>
             <Button
               tone="primary"
               size="compact"
               fullWidth
-              onClick={() => openModule(`${sym} · 4-Agent Debate`, 'generic', () => api.runDebate(sym))}
+              onClick={() => openModule(`${sym} · 4-Agent Debate`, 'debate', () => api.runDebate(sym))}
             >
               <Sparkles size={13} /> 4-Agent Debate
             </Button>
@@ -158,7 +270,7 @@ export function QuantScreen({
               tone="secondary"
               size="compact"
               fullWidth
-              onClick={() => openModule(`${sym} (${tf}) · Teach Mode`, 'generic', () => api.getTeachMarkup(sym, tf))}
+              onClick={() => openModule(`${sym} (${tf}) · Teach Markup`, 'teach', () => api.getTeachMarkup(sym, tf))}
             >
               <Layers size={13} /> Teach Markup
             </Button>
@@ -166,24 +278,24 @@ export function QuantScreen({
               tone="secondary"
               size="compact"
               fullWidth
-              onClick={() => openModule(`${sym} (${tf}) · Zeiierman Fib`, 'generic', () => api.getZeiiermanFib(sym, tf))}
+              onClick={() => openModule(`${sym} (${tf}) · Fib + Delta`, 'fib', () => api.getZeiiermanFib(sym, tf))}
             >
-              Fib + Delta
+              <TrendingUp size={13} /> Fib + Delta
             </Button>
             <Button
               tone="secondary"
               size="compact"
               fullWidth
-              onClick={() => openModule(`${sym} (${tf}) · ATM Optimizer`, 'generic', () => api.getAtmOptimize(sym, tf))}
+              onClick={() => openModule(`${sym} (${tf}) · ATM TP/SL`, 'atm', () => api.getAtmOptimize(sym, tf))}
             >
-              ATM TP/SL
+              <SlidersHorizontal size={13} /> ATM TP/SL
             </Button>
           </div>
           <Button
             tone="secondary"
             size="compact"
             fullWidth
-            onClick={() => openModule(`${sym} · Skeptic Stress Exam`, 'generic', () => api.runSkepticExam(sym))}
+            onClick={() => openModule(`${sym} · Skeptic OOS Exam`, 'skeptic', () => api.runSkepticExam(sym))}
           >
             Run Skeptic OOS Stress Exam ({sym})
           </Button>
@@ -282,10 +394,14 @@ export function QuantScreen({
         />
       </ListSection>
 
-      {/* Quant Module Output Sheet */}
+      {/* Quant Module Output Sheet (Draggable with Full-Screen Detent!) */}
       <Sheet open={!!sheetTitle} onClose={() => setSheetTitle('')} title={sheetTitle}>
         {loading ? (
-          <div style={{ fontSize: 12.5, color: 'var(--color-foreground-muted)' }}>Running live analysis…</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <Skeleton height={92} radius={16} />
+            <Skeleton height={130} radius={16} />
+            <Skeleton height={92} radius={16} />
+          </div>
         ) : (
           <StructuredOutput kind={sheetKind} data={sheetData} />
         )}
@@ -310,7 +426,11 @@ export function QuantScreen({
                   key={d}
                   type="button"
                   className="t3-chip t3-mono"
-                  style={yasTenor === d ? { background: 'var(--color-primary)', color: '#fff', borderColor: 'transparent' } : undefined}
+                  style={
+                    yasTenor === d
+                      ? { background: 'var(--color-prominent-action)', color: 'var(--color-prominent-action-foreground)', borderColor: 'transparent' }
+                      : undefined
+                  }
                   onClick={() => setYasTenor(d)}
                 >
                   {d}d

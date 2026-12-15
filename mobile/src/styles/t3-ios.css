@@ -1,75 +1,75 @@
 /* ============================================================================
- * T3 Code iOS Mobile Design System — Compact Native Typography & Layout
- * Derived directly from pingdotgg/t3code apps/mobile:
- *   - DM Sans + SF Pro Text compact iOS density (13.5px base, crisp cards & rows)
- *   - Supports Dark/Light themes & Compact/Default/Large text scale
- *   - iOS 26 floating liquid-glass tab capsule + circular compose button
+ * Jervis Mobile Design System — Crisp Editorial Light + Calm Slate Dark
+ * Restrained institutional fintech craft:
+ *   - Calm tonal layering (zero pitch-black glare, zero neon AI slop)
+ *   - Strictly semantic gain/loss/warn accents; neutral ink & hairline hierarchy
+ *   - Native spring-physics bottom sheets, sliding pills & smooth scroll inertia
  * ============================================================================ */
 
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
-  --color-screen: #0a0a0a;
-  --color-sheet: rgba(10, 10, 10, 0.98);
-  --color-sheet-solid: #0a0a0a;
-  --color-card: #111111;
-  --color-grouped-card: #1a1b1b;
-  --color-row-hover: #222324;
-  --color-composer-panel: rgba(10, 10, 10, 0.95);
-  --color-composer-surface: rgba(26, 27, 27, 0.95);
-  --color-composer-border: rgba(42, 42, 46, 0.85);
+  --color-screen: #0e1116;
+  --color-sheet: rgba(19, 23, 31, 0.98);
+  --color-sheet-solid: #13171f;
+  --color-card: #151921;
+  --color-grouped-card: #181c25;
+  --color-row-hover: #1f2531;
+  --color-composer-panel: rgba(19, 23, 31, 0.96);
+  --color-composer-surface: rgba(27, 32, 43, 0.96);
+  --color-composer-border: rgba(255, 255, 255, 0.09);
 
-  --color-foreground: #f5f5f5;
-  --color-foreground-secondary: #a1a1aa;
-  --color-foreground-muted: #838383;
-  --color-foreground-tertiary: #6e6e73;
+  --color-foreground: #f2f4f7;
+  --color-foreground-secondary: #a6b0bf;
+  --color-foreground-muted: #768091;
+  --color-foreground-tertiary: #596272;
 
-  --color-border: #191919;
-  --color-border-subtle: rgba(255, 255, 255, 0.07);
-  --color-separator: rgba(255, 255, 255, 0.08);
+  --color-border: rgba(255, 255, 255, 0.08);
+  --color-border-subtle: rgba(255, 255, 255, 0.065);
+  --color-separator: rgba(255, 255, 255, 0.065);
 
-  --color-primary: #346bf1;
+  --color-primary: #3b82f6;
   --color-primary-foreground: #ffffff;
-  --color-primary-text: #4b7cf3;
-  --color-prominent-action: #f5f5f5;
-  --color-prominent-action-foreground: #0a0a0a;
-  --color-secondary: #161617;
-  --color-secondary-foreground: #f5f5f5;
-  --color-secondary-border: #242426;
+  --color-primary-text: #60a5fa;
+  --color-prominent-action: #f2f4f7;
+  --color-prominent-action-foreground: #0e1116;
+  --color-secondary: #1b202b;
+  --color-secondary-foreground: #f2f4f7;
+  --color-secondary-border: rgba(255, 255, 255, 0.09);
 
-  --color-connected: #34d399;
-  --color-connected-bg: rgba(52, 211, 153, 0.14);
-  --color-warning: #312108;
-  --color-warning-border: rgba(254, 154, 0, 0.32);
-  --color-warning-foreground: #ffb900;
-  --color-danger: #301214;
-  --color-danger-border: rgba(251, 65, 74, 0.32);
-  --color-danger-foreground: #ff6467;
-  --color-update: #121b34;
-  --color-update-foreground: #51a2ff;
+  --color-connected: #22c58b;
+  --color-connected-bg: rgba(34, 197, 139, 0.12);
+  --color-warning: rgba(229, 160, 13, 0.12);
+  --color-warning-border: rgba(229, 160, 13, 0.28);
+  --color-warning-foreground: #eab308;
+  --color-danger: rgba(240, 82, 82, 0.12);
+  --color-danger-border: rgba(240, 82, 82, 0.28);
+  --color-danger-foreground: #f05252;
+  --color-update: rgba(59, 130, 246, 0.13);
+  --color-update-foreground: #60a5fa;
 
-  --color-input: #111111;
-  --color-input-border: #242426;
-  --color-placeholder: #727278;
+  --color-input: #12161e;
+  --color-input-border: rgba(255, 255, 255, 0.1);
+  --color-placeholder: #687284;
 
-  --color-header: rgba(10, 10, 10, 0.86);
-  --color-header-border: rgba(255, 255, 255, 0.07);
-  --color-glass-surface: rgba(24, 24, 27, 0.82);
-  --color-glass-border: rgba(255, 255, 255, 0.11);
-  --color-glass-active: rgba(255, 255, 255, 0.12);
-  --color-backdrop: rgba(0, 0, 0, 0.56);
+  --color-header: rgba(14, 17, 22, 0.84);
+  --color-header-border: rgba(255, 255, 255, 0.065);
+  --color-glass-surface: rgba(22, 27, 36, 0.86);
+  --color-glass-border: rgba(255, 255, 255, 0.1);
+  --color-glass-active: rgba(255, 255, 255, 0.1);
+  --color-backdrop: rgba(4, 6, 10, 0.62);
+  --color-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
 
-  --color-icon: #f5f5f5;
-  --color-icon-muted: #8a8a90;
-  --color-chevron: rgba(142, 142, 147, 0.5);
+  --color-icon: #e2e6ee;
+  --color-icon-muted: #7c8596;
+  --color-chevron: rgba(148, 163, 184, 0.45);
 
-  --color-switch-on: #346bf1;
-  --color-switch-off: #2c2c2e;
+  --color-switch-on: #22c58b;
+  --color-switch-off: #2c3342;
 
   --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace;
 
-  /* Exact T3 Code iOS compact typography scale */
   --text-scale: 1;
 }
 
@@ -83,65 +83,66 @@
 
 [data-theme='light'] {
   color-scheme: light;
-  --color-screen: #fcfcfc;
-  --color-sheet: rgba(252, 252, 252, 0.98);
-  --color-sheet-solid: #fcfcfc;
+  --color-screen: #f6f7f9;
+  --color-sheet: rgba(255, 255, 255, 0.98);
+  --color-sheet-solid: #ffffff;
   --color-card: #ffffff;
-  --color-grouped-card: #f4f4f5;
-  --color-row-hover: #ebebee;
-  --color-composer-panel: rgba(252, 252, 252, 0.94);
-  --color-composer-surface: rgba(244, 244, 245, 0.96);
-  --color-composer-border: rgba(228, 228, 231, 0.9);
+  --color-grouped-card: #ffffff;
+  --color-row-hover: #f3f4f6;
+  --color-composer-panel: rgba(255, 255, 255, 0.96);
+  --color-composer-surface: #f3f4f6;
+  --color-composer-border: #e5e7eb;
 
-  --color-foreground: #18181b;
-  --color-foreground-secondary: #52525b;
-  --color-foreground-muted: #6f6f79;
-  --color-foreground-tertiary: #71717b;
+  --color-foreground: #0f172a;
+  --color-foreground-secondary: #475569;
+  --color-foreground-muted: #64748b;
+  --color-foreground-tertiary: #94a3b8;
 
-  --color-border: #e4e4e7;
-  --color-border-subtle: rgba(228, 228, 231, 0.85);
-  --color-separator: rgba(0, 0, 0, 0.08);
+  --color-border: #e5e7eb;
+  --color-border-subtle: rgba(15, 23, 42, 0.075);
+  --color-separator: rgba(15, 23, 42, 0.07);
 
-  --color-primary: #1b4ed8;
+  --color-primary: #0f172a;
   --color-primary-foreground: #ffffff;
-  --color-primary-text: #1b4ed8;
-  --color-prominent-action: #18181b;
-  --color-prominent-action-foreground: #fcfcfc;
-  --color-secondary: #ffffff;
-  --color-secondary-foreground: #18181b;
-  --color-secondary-border: #e4e4e7;
+  --color-primary-text: #2563eb;
+  --color-prominent-action: #0f172a;
+  --color-prominent-action-foreground: #ffffff;
+  --color-secondary: #f1f5f9;
+  --color-secondary-foreground: #0f172a;
+  --color-secondary-border: #e2e8f0;
 
-  --color-connected: #059669;
-  --color-connected-bg: rgba(5, 150, 105, 0.12);
-  --color-warning: #fcf4e8;
-  --color-warning-border: rgba(254, 154, 0, 0.32);
-  --color-warning-foreground: #bb4d00;
-  --color-danger: #fcebec;
-  --color-danger-border: rgba(251, 44, 54, 0.32);
-  --color-danger-foreground: #c10007;
-  --color-update: #e0e6f7;
-  --color-update-foreground: #1b4ed8;
+  --color-connected: #0d9468;
+  --color-connected-bg: rgba(13, 148, 104, 0.1);
+  --color-warning: rgba(180, 83, 9, 0.09);
+  --color-warning-border: rgba(180, 83, 9, 0.24);
+  --color-warning-foreground: #b45309;
+  --color-danger: rgba(220, 38, 38, 0.09);
+  --color-danger-border: rgba(220, 38, 38, 0.24);
+  --color-danger-foreground: #dc2626;
+  --color-update: rgba(37, 99, 235, 0.09);
+  --color-update-foreground: #2563eb;
 
-  --color-input: #ffffff;
-  --color-input-border: #d4d4d8;
-  --color-placeholder: #8a8a93;
+  --color-input: #f8fafc;
+  --color-input-border: #dbe1ea;
+  --color-placeholder: #94a3b8;
 
-  --color-header: rgba(252, 252, 252, 0.88);
-  --color-header-border: rgba(0, 0, 0, 0.07);
-  --color-glass-surface: rgba(255, 255, 255, 0.84);
-  --color-glass-border: rgba(0, 0, 0, 0.09);
-  --color-glass-active: rgba(0, 0, 0, 0.07);
-  --color-backdrop: rgba(0, 0, 0, 0.36);
+  --color-header: rgba(246, 247, 249, 0.86);
+  --color-header-border: rgba(15, 23, 42, 0.07);
+  --color-glass-surface: rgba(255, 255, 255, 0.9);
+  --color-glass-border: rgba(15, 23, 42, 0.09);
+  --color-glass-active: rgba(15, 23, 42, 0.07);
+  --color-backdrop: rgba(15, 23, 42, 0.34);
+  --color-card-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
 
-  --color-icon: #18181b;
-  --color-icon-muted: #71717b;
-  --color-chevron: rgba(113, 113, 123, 0.5);
+  --color-icon: #0f172a;
+  --color-icon-muted: #64748b;
+  --color-chevron: rgba(100, 116, 139, 0.45);
 
-  --color-switch-on: #1b4ed8;
-  --color-switch-off: #d4d4d8;
+  --color-switch-on: #0d9468;
+  --color-switch-off: #cbd5e1;
 }
 
-/* ── Base Reset ──────────────────────────────────────────────────────────── */
+/* ── Base Reset & Smooth Native Scrolling ────────────────────────────────── */
 *,
 *::before,
 *::after {
@@ -159,10 +160,12 @@ body,
   color: var(--color-foreground);
   font-family: var(--font-sans);
   font-size: calc(13.5px * var(--text-scale));
-  line-height: 1.38;
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overscroll-behavior-y: none;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: none;
+  scroll-behavior: smooth;
 }
 
 button,
@@ -372,7 +375,9 @@ button {
 
 .t3-section-card {
   background: var(--color-grouped-card);
+  border: 0.5px solid var(--color-border-subtle);
   border-radius: 18px;
+  box-shadow: var(--color-card-shadow);
   overflow: hidden;
 }
 
@@ -598,14 +603,15 @@ button {
   color: var(--color-foreground-muted);
 }
 
-/* ── Segmented Control (Compact Pill, Never Shrinks!) ────────────────────── */
+/* ── Segmented Control (Fluid Spring Pill) ───────────────────────────────── */
 .t3-segmented {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 2.5px;
+  padding: 3px;
   border-radius: 9999px;
-  background: var(--color-grouped-card);
+  background: var(--color-secondary);
+  border: 0.5px solid var(--color-border-subtle);
   overflow-x: auto;
   scrollbar-width: none;
   flex-shrink: 0;
@@ -616,23 +622,37 @@ button {
 }
 
 .t3-seg-item {
+  position: relative;
   flex: 1;
   min-width: max-content;
-  padding: 5px 10px;
+  padding: 6px 11px;
   border-radius: 9999px;
   font-size: calc(12px * var(--text-scale));
   font-weight: 500;
   color: var(--color-foreground-muted);
   text-align: center;
   line-height: 1.2;
-  transition: background 150ms ease, color 150ms ease;
+  transition: color 160ms ease;
 }
 
-.t3-seg-active {
-  background: var(--color-card);
+.t3-seg-active-text {
   color: var(--color-foreground);
   font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+.t3-seg-pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: var(--color-card);
+  border: 0.5px solid var(--color-border-subtle);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+  z-index: 0;
+}
+
+.t3-seg-label {
+  position: relative;
+  z-index: 1;
 }
 
 /* ── Grouped Form Input Rows ─────────────────────────────────────────────── */
@@ -694,14 +714,16 @@ button {
   border-color: var(--color-primary);
 }
 
-/* ── Metric Hero Card (Compact T3 Balance Card) ──────────────────────────── */
+/* ── Metric Hero Card ────────────────────────────────────────────────────── */
 .t3-hero-card {
   background: var(--color-grouped-card);
-  border-radius: 18px;
-  padding: 14px 15px;
+  border: 0.5px solid var(--color-border-subtle);
+  border-radius: 20px;
+  padding: 16px 16px 14px;
+  box-shadow: var(--color-card-shadow);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
   flex-shrink: 0;
 }
 
@@ -776,24 +798,36 @@ button {
 }
 
 .t3-dock-tab {
-  height: 38px;
+  position: relative;
+  height: 39px;
   border-radius: 9999px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--color-icon-muted);
+  transition: color 160ms ease;
+}
+
+.t3-dock-tab-active {
+  color: var(--color-foreground);
+}
+
+.t3-dock-pill {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: var(--color-glass-active);
+  z-index: 0;
+}
+
+.t3-dock-tab-content {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  color: var(--color-icon-muted);
-  transition: background 150ms ease, color 150ms ease, transform 120ms ease;
-}
-
-.t3-dock-tab:active {
-  transform: scale(0.94);
-}
-
-.t3-dock-tab-active {
-  background: var(--color-glass-active);
-  color: var(--color-primary-text);
 }
 
 .t3-dock-tab-label {
@@ -806,59 +840,83 @@ button {
   width: 48px;
   height: 48px;
   border-radius: 9999px;
-  background: var(--color-glass-surface);
-  border: 1px solid var(--color-glass-border);
-  backdrop-filter: blur(28px) saturate(180%);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
-  color: var(--color-foreground);
+  background: var(--color-prominent-action);
+  border: 0.5px solid var(--color-glass-border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  color: var(--color-prominent-action-foreground);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   pointer-events: auto;
-  transition: transform 120ms ease, opacity 120ms ease;
 }
 
-.t3-compose-fab:active {
-  transform: scale(0.93);
-  opacity: 0.8;
-}
-
-/* ── iOS Slide-Up Sheet & Modal ──────────────────────────────────────────── */
+/* ── Native Spring-Physics Bottom Sheet with Detents ─────────────────────── */
 .t3-sheet-backdrop {
   position: fixed;
   inset: 0;
   z-index: 60;
   background: var(--color-backdrop);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   align-items: center;
-  animation: t3FadeIn 150ms ease;
 }
 
 .t3-sheet {
   width: 100%;
   max-width: 500px;
-  max-height: 92dvh;
+  max-height: 96dvh;
   background: var(--color-sheet-solid);
-  border-top-left-radius: 22px;
-  border-top-right-radius: 22px;
-  border-top: 0.5px solid var(--color-border-subtle);
+  border-top-left-radius: 26px;
+  border-top-right-radius: 26px;
+  border-top: 0.5px solid var(--color-border);
+  box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.28);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: t3SlideUp 200ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, height;
+}
+
+.t3-sheet-full {
+  border-top-left-radius: 20px;
+  border-top-right-radius: 20px;
+}
+
+.t3-sheet-drag-zone {
+  flex-shrink: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: grab;
+}
+
+.t3-sheet-drag-zone:active {
+  cursor: grabbing;
+}
+
+.t3-sheet-handle-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 0 4px;
+  touch-action: none;
 }
 
 .t3-sheet-handle {
-  width: 34px;
-  height: 3.5px;
+  width: 38px;
+  height: 4px;
   border-radius: 9999px;
   background: var(--color-chevron);
-  margin: 8px auto 3px;
-  flex-shrink: 0;
+  transition: width 160ms ease, background 160ms ease;
+}
+
+.t3-sheet-handle-btn:active .t3-sheet-handle {
+  width: 48px;
+  background: var(--color-foreground-muted);
 }
 
 .t3-sheet-header {
@@ -866,7 +924,7 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 14px 9px;
+  padding: 4px 14px 10px;
   border-bottom: 0.5px solid var(--color-separator);
   flex-shrink: 0;
 }
@@ -1227,6 +1285,361 @@ button {
 
 .t3-chip:active {
   background: var(--color-row-hover);
+}
+
+/* ── Interactive Chart HUD, Watchlist Strip & Editorial News Cards ───────── */
+.t3-chart-hud {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: calc(10.5px * var(--text-scale));
+  color: var(--color-foreground-secondary);
+  padding: 4px 8px;
+  margin-bottom: 4px;
+  border-radius: 8px;
+  background: var(--color-secondary);
+  border: 0.5px solid var(--color-border-subtle);
+}
+
+.t3-watch-strip {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 1px;
+  flex-shrink: 0;
+}
+
+.t3-watch-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.t3-watch-card {
+  min-width: 126px;
+  padding: 10px 11px;
+  border-radius: 16px;
+  background: var(--color-grouped-card);
+  border: 0.5px solid var(--color-border-subtle);
+  box-shadow: var(--color-card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+  flex-shrink: 0;
+  transition: transform 130ms ease, background 130ms ease;
+}
+
+.t3-watch-card:active {
+  transform: scale(0.97);
+  background: var(--color-row-hover);
+}
+
+.t3-news-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.t3-news-card {
+  width: 100%;
+  text-align: left;
+  padding: 13px 14px;
+  border-radius: 16px;
+  background: var(--color-grouped-card);
+  border: 0.5px solid var(--color-border-subtle);
+  box-shadow: var(--color-card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition: background 140ms ease, transform 140ms ease;
+}
+
+.t3-news-card:active {
+  background: var(--color-row-hover);
+  transform: scale(0.99);
+}
+
+.t3-news-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: calc(11px * var(--text-scale));
+  color: var(--color-foreground-muted);
+}
+
+.t3-news-source {
+  font-weight: 600;
+  color: var(--color-foreground-secondary);
+  letter-spacing: 0.01em;
+}
+
+.t3-news-headline {
+  font-size: calc(14px * var(--text-scale));
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--color-foreground);
+  letter-spacing: -0.01em;
+}
+
+.t3-news-summary {
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.45;
+  color: var(--color-foreground-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.t3-stat-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.t3-stat-tile {
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--color-grouped-card);
+  border: 0.5px solid var(--color-border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ── Refined Home Action Tiles & Scannable Bot Cards ─────────────────────── */
+.t3-action-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.t3-action-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 50px;
+  padding: 7px 4px;
+  border-radius: 15px;
+  background: var(--color-grouped-card);
+  border: 0.5px solid var(--color-border-subtle);
+  box-shadow: var(--color-card-shadow);
+  color: var(--color-foreground);
+  font-size: calc(11px * var(--text-scale));
+  font-weight: 500;
+  transition: transform 130ms ease, background 130ms ease;
+}
+
+.t3-action-tile:active {
+  transform: scale(0.96);
+  background: var(--color-row-hover);
+}
+
+.t3-action-tile-primary {
+  background: var(--color-prominent-action);
+  color: var(--color-prominent-action-foreground);
+  border-color: transparent;
+}
+
+.t3-action-tile-danger {
+  color: var(--color-danger-foreground);
+}
+
+.t3-bot-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.t3-bot-card {
+  width: 100%;
+  text-align: left;
+  padding: 13px 14px;
+  border-radius: 16px;
+  background: var(--color-grouped-card);
+  border: 0.5px solid var(--color-border-subtle);
+  box-shadow: var(--color-card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  transition: transform 130ms ease, background 130ms ease;
+}
+
+.t3-bot-card:active {
+  transform: scale(0.985);
+  background: var(--color-row-hover);
+}
+
+.t3-bot-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--color-separator);
+}
+
+/* ── Quant Study Bespoke Views (Debate, Teach, Fib+Delta, ATM, Skeptic) ──── */
+.t3-split-bar {
+  display: flex;
+  height: 7px;
+  border-radius: 99px;
+  overflow: hidden;
+  gap: 2px;
+  background: var(--color-secondary);
+}
+
+.t3-rr-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--color-separator);
+}
+
+.t3-rr-cell {
+  background: var(--color-card);
+  padding: 9px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: center;
+}
+
+.t3-agent-block {
+  padding: 11px 12px;
+  border-top: 0.5px solid var(--color-separator);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.t3-agent-block:first-child {
+  border-top: none;
+}
+
+.t3-agent-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.t3-agent-num {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  background: var(--color-secondary);
+  border: 0.5px solid var(--color-border-subtle);
+  color: var(--color-foreground-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.t3-agent-text {
+  margin: 0;
+  font-size: calc(12.5px * var(--text-scale));
+  line-height: 1.5;
+  color: var(--color-foreground-secondary);
+}
+
+.t3-debate-case {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: var(--color-secondary);
+  font-size: calc(12px * var(--text-scale));
+  line-height: 1.42;
+  color: var(--color-foreground-secondary);
+}
+
+.t3-debate-bull {
+  border-left: 2.5px solid var(--color-connected);
+}
+
+.t3-debate-bear {
+  border-left: 2.5px solid var(--color-danger-foreground);
+}
+
+.t3-debate-tag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--color-foreground);
+  min-width: 32px;
+  padding-top: 2px;
+  flex-shrink: 0;
+}
+
+.t3-fib-band-row {
+  padding: 8px 12px;
+  border-top: 0.5px solid var(--color-separator);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.t3-fib-band-row:first-child {
+  border-top: none;
+}
+
+.t3-delta-track {
+  position: relative;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--color-secondary);
+  overflow: hidden;
+}
+
+.t3-delta-center {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--color-border);
+}
+
+.t3-delta-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 99px;
+  transition: width 260ms ease, left 260ms ease;
+}
+
+/* ── Skeleton Shimmer & Subtle Micro-Motion ──────────────────────────────── */
+.t3-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--color-secondary) 25%,
+    var(--color-row-hover) 50%,
+    var(--color-secondary) 75%
+  );
+  background-size: 200% 100%;
+  animation: t3Shimmer 1.35s ease-in-out infinite;
+}
+
+.t3-page-motion {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+@keyframes t3Shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
 }
 
 @keyframes t3FadeIn {

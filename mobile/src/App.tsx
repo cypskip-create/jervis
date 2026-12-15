@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import { RefreshCw } from 'lucide-react';
 import { JervisApiClient, JervisAuthError } from './lib/api';
 import {
@@ -100,7 +101,7 @@ export function App() {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('jervis_theme_v2', theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0a0a0a' : '#fcfcfc');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0e1116' : '#f6f7f9');
   }, [theme]);
 
   useEffect(() => {
@@ -606,80 +607,93 @@ export function App() {
             </button>
           </div>
         )}
-        {tab === 'home' && (
-          <HomeScreen
-            api={api}
-            state={state}
-            labStatus={labStatus}
-            wallStatus={wallStatus}
-            closedTrades={closedTrades}
-            analytics={analytics}
-            streamLive={streamLive}
-            lastSyncedAt={lastSyncedAt}
-            onRefresh={() => refreshAll({ forceMt5Sync: true })}
-            onToast={showToast}
-            onOpenBots={() => setTab('bots')}
-            onOpenQuickOrder={(sym) => setQuickOrderSymbol(sym || 'EURUSD')}
-            onOpenCopilotPrompt={(text) => {
-              setComposeInitialPrompt({ mode: 'copilot', text });
-              setComposeOpen(true);
-            }}
-          />
-        )}
-        {tab === 'bots' && (
-          <BotsScreen
-            api={api}
-            state={state}
-            labStatus={labStatus}
-            onRefresh={() => refreshAll({ forceMt5Sync: true })}
-            onToast={showToast}
-          />
-        )}
-        {tab === 'markets' && (
-          <MarketsScreen
-            api={api}
-            bundle={marketBundle}
-            focusSymbol={marketFocusSymbol}
-            onClearFocusSymbol={() => setMarketFocusSymbol(null)}
-            onOpenQuickOrder={(sym) => setQuickOrderSymbol(sym)}
-            onAskCopilot={(q) => {
-              setComposeInitialPrompt({ mode: 'copilot', text: q });
-              setComposeOpen(true);
-            }}
-          />
-        )}
-        {tab === 'quant' && (
-          <QuantScreen
-            api={api}
-            state={state}
-            fearGreed={fearGreed}
-            wallStatus={wallStatus}
-            onRefresh={() => refreshAll()}
-            onToast={showToast}
-          />
-        )}
-        {tab === 'settings' && (
-          <SettingsScreen
-            session={session}
-            streamLive={streamLive}
-            theme={theme}
-            onThemeChange={setTheme}
-            textSize={textSize}
-            onTextSizeChange={setTextSize}
-            onOpenEnvironments={() => setEnvOpen(true)}
-            onForceReconnect={async () => {
-              const probed = await probeAndSelectBestRoute(sessionRef.current);
-              sessionRef.current = probed;
-              setSession(probed);
-              setStreamEpoch((n) => n + 1);
-              showToast(probed.latencyMs != null ? `Connected (${probed.latencyMs}ms)` : 'Checked routes');
-              void refreshAll();
-            }}
-          />
-        )}
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={tab}
+            className="t3-page-motion"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+          >
+            {tab === 'home' && (
+              <HomeScreen
+                api={api}
+                state={state}
+                labStatus={labStatus}
+                wallStatus={wallStatus}
+                closedTrades={closedTrades}
+                analytics={analytics}
+                streamLive={streamLive}
+                lastSyncedAt={lastSyncedAt}
+                onRefresh={() => refreshAll({ forceMt5Sync: true })}
+                onToast={showToast}
+                onOpenBots={() => setTab('bots')}
+                onOpenQuickOrder={(sym) => setQuickOrderSymbol(sym || 'EURUSD')}
+                onOpenCopilotPrompt={(text) => {
+                  setComposeInitialPrompt({ mode: 'copilot', text });
+                  setComposeOpen(true);
+                }}
+              />
+            )}
+            {tab === 'bots' && (
+              <BotsScreen
+                api={api}
+                state={state}
+                labStatus={labStatus}
+                onRefresh={() => refreshAll({ forceMt5Sync: true })}
+                onToast={showToast}
+              />
+            )}
+            {tab === 'markets' && (
+              <MarketsScreen
+                api={api}
+                bundle={marketBundle}
+                focusSymbol={marketFocusSymbol}
+                onClearFocusSymbol={() => setMarketFocusSymbol(null)}
+                onOpenQuickOrder={(sym) => setQuickOrderSymbol(sym)}
+                onAskCopilot={(q) => {
+                  setComposeInitialPrompt({ mode: 'copilot', text: q });
+                  setComposeOpen(true);
+                }}
+              />
+            )}
+            {tab === 'quant' && (
+              <QuantScreen
+                api={api}
+                state={state}
+                bundle={marketBundle}
+                fearGreed={fearGreed}
+                wallStatus={wallStatus}
+                onRefresh={() => refreshAll()}
+                onToast={showToast}
+                onOpenQuickOrder={(sym) => setQuickOrderSymbol(sym)}
+              />
+            )}
+            {tab === 'settings' && (
+              <SettingsScreen
+                session={session}
+                streamLive={streamLive}
+                theme={theme}
+                onThemeChange={setTheme}
+                textSize={textSize}
+                onTextSizeChange={setTextSize}
+                onOpenEnvironments={() => setEnvOpen(true)}
+                onForceReconnect={async () => {
+                  const probed = await probeAndSelectBestRoute(sessionRef.current);
+                  sessionRef.current = probed;
+                  setSession(probed);
+                  setStreamEpoch((n) => n + 1);
+                  showToast(probed.latencyMs != null ? `Connected (${probed.latencyMs}ms)` : 'Checked routes');
+                  void refreshAll();
+                }}
+              />
+            )}
+          </motion.div>
+        </AnimatePresence>
       </main>
 
-      {/* iOS 26 Floating Liquid Glass Tab Dock + Circular Compose Button */}
+      {/* Floating Liquid Glass Tab Dock + Circular Compose Button */}
       <WorkspaceTabDock active={tab} onSelect={setTab} onCompose={() => setComposeOpen(true)} />
 
       {/* Environments & Pairing Sheet */}
@@ -718,8 +732,21 @@ export function App() {
         }}
       />
 
-      {/* T3 Floating Pill Toast */}
-      {toast && <div className="t3-toast">{toast}</div>}
+      {/* Spring Floating Pill Toast */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            key="toast"
+            className="t3-toast"
+            initial={{ opacity: 0, y: -14, x: '-50%', scale: 0.94 }}
+            animate={{ opacity: 1, y: 0, x: '-50%', scale: 1 }}
+            exit={{ opacity: 0, y: -10, x: '-50%', scale: 0.96 }}
+            transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+          >
+            {toast}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

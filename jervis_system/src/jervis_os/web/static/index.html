@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark light" />
   <script>
     try {
-      const saved = localStorage.getItem("color-scheme") || "terminal";
+      const saved = localStorage.getItem("color-scheme") || "dark";
       if (saved === "light" || saved === "dark" || saved === "terminal") {
         document.documentElement.setAttribute("data-theme", saved);
         document.querySelector('meta[name="color-scheme"]').content = saved === "light" ? "light" : "dark";
@@ -15,7 +15,7 @@
   </script>
   <title>Jervis Autonomous Trading OS v2 — Terminal Workstation</title>
   <link rel="icon" type="image/x-icon" href="/static/jervis_icon.ico" />
-  <link rel="stylesheet" href="/static/styles.css?v=3.5" />
+  <link rel="stylesheet" href="/static/styles.css?v=4.0" />
 </head>
 <body>
   <div class="app-shell">

@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Newspaper, PlusCircle, Search, Sparkles, Star, X } from 'lucide-react';
+import { CandlestickChart, ExternalLink, LineChart, PlusCircle, Search, Sparkles, Star, X } from 'lucide-react';
 import { MarketFeedBundle } from '../App';
 import { JervisApiClient } from '../lib/api';
-import { CandleChart } from '../components/CandleChart';
+import { CandleChart, ScrubbedPoint } from '../components/CandleChart';
 import { StructuredOutput } from '../components/StructuredOutput';
-import { Button, ListRow, ListSection, SegmentedControl, Sheet, Sparkline } from '../components/ui/T3Primitives';
+import { Button, ListRow, ListSection, SegmentedControl, Sheet, Skeleton, Sparkline } from '../components/ui/T3Primitives';
 
 type Segment = 'fx' | 'crypto' | 'nse' | 'poly' | 'news';
 type AssetTab = 'chart' | 'teach' | 'fib' | 'debate';
@@ -69,6 +69,7 @@ export function MarketsScreen({
   const [tf, setTf] = useState<Timeframe>('H1');
   const [chartStyle, setChartStyle] = useState<'candles' | 'line'>('candles');
   const [chartDetail, setChartDetail] = useState<any>(null);
+  const [scrubPoint, setScrubPoint] = useState<ScrubbedPoint | null>(null);
   const [tearsheet, setTearsheet] = useState<any>(null);
   const [studyData, setStudyData] = useState<any>(null);
   const [loadingAsset, setLoadingAsset] = useState(false);
@@ -145,6 +146,7 @@ export function MarketsScreen({
     setSelectedQuote(q);
     setAssetTab('chart');
     setChartDetail(null);
+    setScrubPoint(null);
     setTearsheet(null);
     setStudyData(null);
     void loadChart(q.symbol, tf);
@@ -248,13 +250,17 @@ export function MarketsScreen({
   }, [polyMarkets, search]);
 
   const openPosOnSelected = Array.isArray(chartDetail?.open_positions) ? chartDetail.open_positions[0] : null;
+  const starredQuotes = useMemo(
+    () => watchlist.map((s) => allQuotes.find((q) => q.symbol === s)).filter(Boolean),
+    [watchlist, allQuotes]
+  );
 
   return (
     <>
       <div className="t3-page-head">
         <div>
           <h1 className="t3-page-title">Markets</h1>
-          <div className="t3-page-sub">Pocket Bloomberg · {allQuotes.length} live instruments</div>
+          <div className="t3-page-sub">{allQuotes.length} live instruments · pinch &amp; scrub charts</div>
         </div>
       </div>
 
@@ -265,9 +271,10 @@ export function MarketsScreen({
           alignItems: 'center',
           gap: 8,
           padding: '0 12px',
-          minHeight: 38,
+          minHeight: 40,
           borderRadius: 14,
           background: 'var(--color-grouped-card)',
+          border: '0.5px solid var(--color-border-subtle)',
           flexShrink: 0,
         }}
       >
@@ -287,6 +294,44 @@ export function MarketsScreen({
           </button>
         )}
       </div>
+
+      {/* Pinned Watchlist Horizontal Strip (1-tap chart access) */}
+      {!search && starredQuotes.length > 0 && seg !== 'news' && seg !== 'poly' && (
+        <div className="t3-watch-strip" aria-label="Pinned watchlist">
+          {starredQuotes.map((q: any) => {
+            const chg = Number(q.change_pct ?? 0);
+            const price = Number(q.price ?? q.last ?? 0);
+            return (
+              <button key={q.symbol} type="button" className="t3-watch-card" onClick={() => openQuote(q)}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span className="t3-mono" style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--color-foreground)' }}>
+                    {q.symbol}
+                  </span>
+                  <span
+                    className="t3-mono"
+                    style={{
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      color: chg >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
+                    }}
+                  >
+                    {chg >= 0 ? '+' : ''}
+                    {chg.toFixed(2)}%
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 6 }}>
+                  <span className="t3-mono" style={{ fontSize: 13, fontWeight: 600, color: 'var(--color-foreground)' }}>
+                    {fmtQuotePrice(price, q.digits)}
+                  </span>
+                  {Array.isArray(q.sparkline) && q.sparkline.length > 2 && (
+                    <Sparkline values={q.sparkline} positive={chg >= 0} width={40} height={16} />
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       <SegmentedControl
         value={seg}
@@ -389,27 +434,87 @@ export function MarketsScreen({
       )}
 
       {seg === 'news' && (
-        <ListSection title={`Breaking wire (${filteredNews.length}) · tap any headline to read full story`}>
+        <section className="t3-section">
+          <div className="t3-section-head">
+            <span className="t3-section-title">Market wire ({filteredNews.length})</span>
+            <span style={{ fontSize: 11, color: 'var(--color-foreground-muted)' }}>Tap headline to read</span>
+          </div>
           {filteredNews.length === 0 ? (
-            <ListRow title="No news headlines yet" description="Feed refreshes every 60 seconds" />
+            <div className="t3-section-card">
+              <ListRow title="No news headlines yet" description="Feed refreshes every 60 seconds" />
+            </div>
           ) : (
-            filteredNews.slice(0, 35).map((n, i) => {
-              const sent = String(n.sentiment || 'NEUTRAL').toUpperCase();
-              const sentCls = sent === 'BULLISH' ? 't3-pill-pos' : sent === 'BEARISH' ? 't3-pill-neg' : 't3-pill-neutral';
-              return (
-                <ListRow
-                  key={n.headline_id || n.id || i}
-                  icon={<Newspaper size={14} color={n.impact === 'HIGH' ? 'var(--color-warning-foreground)' : 'var(--color-icon)'} />}
-                  title={n.title || n.headline}
-                  description={`${n.source || 'Wire'} · ${fmtRelTime(n.published_at || n.timestamp)}${Array.isArray(n.tickers) && n.tickers.length ? ` · ${n.tickers.slice(0, 3).join(', ')}` : ''}`}
-                  trailing={<span className={`t3-pill ${sentCls}`}>{sent === 'NEUTRAL' ? n.impact || 'NEWS' : sent}</span>}
-                  chevron
-                  onClick={() => openNewsArticle(n)}
-                />
-              );
-            })
+            <div className="t3-news-list">
+              {filteredNews.slice(0, 35).map((n, i) => {
+                const sent = String(n.sentiment || 'NEUTRAL').toUpperCase();
+                const dotColor =
+                  sent === 'BULLISH'
+                    ? 'var(--color-connected)'
+                    : sent === 'BEARISH'
+                      ? 'var(--color-danger-foreground)'
+                      : 'var(--color-foreground-tertiary)';
+                return (
+                  <button
+                    key={n.headline_id || n.id || i}
+                    type="button"
+                    className="t3-news-card"
+                    onClick={() => openNewsArticle(n)}
+                  >
+                    <div className="t3-news-meta">
+                      <span
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: 99,
+                          background: dotColor,
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span className="t3-news-source">{n.source || 'Market Wire'}</span>
+                      <span>·</span>
+                      <span>{fmtRelTime(n.published_at || n.timestamp)}</span>
+                      {n.impact === 'HIGH' && (
+                        <span
+                          style={{
+                            marginLeft: 'auto',
+                            fontSize: 10,
+                            fontWeight: 600,
+                            color: 'var(--color-warning-foreground)',
+                            letterSpacing: '0.03em',
+                          }}
+                        >
+                          HIGH IMPACT
+                        </span>
+                      )}
+                    </div>
+                    <div className="t3-news-headline">{n.title || n.headline}</div>
+                    {n.summary && <div className="t3-news-summary">{n.summary}</div>}
+                    {Array.isArray(n.tickers) && n.tickers.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 2 }}>
+                        {n.tickers.slice(0, 4).map((tk: string) => (
+                          <span
+                            key={tk}
+                            className="t3-mono"
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: 600,
+                              padding: '2px 7px',
+                              borderRadius: 6,
+                              background: 'var(--color-secondary)',
+                              color: 'var(--color-foreground-secondary)',
+                            }}
+                          >
+                            {tk}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           )}
-        </ListSection>
+        </section>
       )}
 
       {/* Interactive Pocket Bloomberg Instrument Sheet (Candles + Teach + Fib + Debate + Quick Trade) */}
@@ -457,7 +562,12 @@ export function MarketsScreen({
                     <div>
                       <div className="t3-hero-label">{selectedQuote.name || selectedQuote.symbol}</div>
                       <div className="t3-hero-value t3-mono">
-                        {fmtQuotePrice(Number(chartDetail?.quote?.price ?? selectedQuote.price ?? 0), selectedQuote.digits)}
+                        {fmtQuotePrice(
+                          scrubPoint
+                            ? scrubPoint.close
+                            : Number(chartDetail?.quote?.price ?? selectedQuote.price ?? 0),
+                          selectedQuote.digits
+                        )}
                       </div>
                     </div>
                     <span
@@ -478,9 +588,18 @@ export function MarketsScreen({
                           key={tOpt}
                           type="button"
                           className="t3-chip t3-mono"
-                          style={tf === tOpt ? { background: 'var(--color-primary)', color: '#fff', borderColor: 'transparent' } : undefined}
+                          style={
+                            tf === tOpt
+                              ? {
+                                  background: 'var(--color-prominent-action)',
+                                  color: 'var(--color-prominent-action-foreground)',
+                                  borderColor: 'transparent',
+                                }
+                              : undefined
+                          }
                           onClick={() => {
                             setTf(tOpt);
+                            setScrubPoint(null);
                             void loadChart(selectedQuote.symbol, tOpt);
                           }}
                         >
@@ -491,30 +610,33 @@ export function MarketsScreen({
                     <button
                       type="button"
                       className="t3-chip"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
                       onClick={() => setChartStyle((s) => (s === 'candles' ? 'line' : 'candles'))}
                     >
-                      {chartStyle === 'candles' ? 'Line' : 'Candles'}
+                      {chartStyle === 'candles' ? <LineChart size={13} /> : <CandlestickChart size={13} />}
+                      {chartStyle === 'candles' ? 'Area' : 'Candles'}
                     </button>
                   </div>
 
                   {loadingAsset ? (
-                    <div style={{ height: 158, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, color: 'var(--color-foreground-muted)' }}>
-                      Loading {tf} candles…
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 0' }}>
+                      <Skeleton height={212} radius={12} />
                     </div>
                   ) : (
                     <CandleChart
                       bars={chartDetail?.bars || []}
                       mode={chartStyle}
-                      height={158}
+                      height={224}
                       digits={selectedQuote.digits ?? 4}
                       entryPrice={openPosOnSelected?.entry_price}
                       stopLoss={openPosOnSelected?.stop_loss}
                       takeProfit={openPosOnSelected?.take_profit}
+                      onScrub={setScrubPoint}
                     />
                   )}
                 </div>
 
-                {/* Action buttons: Quick Trade EMSX + Ask Copilot */}
+                {/* Action buttons: Quick Trade + Ask Copilot */}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <Button
                     tone="primary"
@@ -542,25 +664,39 @@ export function MarketsScreen({
                   </Button>
                 </div>
 
-                <ListSection title="Market & tearsheet (DES)">
+                {/* Clean 2x2 Key Stats Grid */}
+                <div className="t3-stat-grid-2">
                   {chartDetail?.quote?.bid != null && (
-                    <ListRow
-                      title="Bid / Ask"
-                      detail={`${fmtQuotePrice(chartDetail.quote.bid, selectedQuote.digits)} / ${fmtQuotePrice(chartDetail.quote.ask, selectedQuote.digits)}`}
-                    />
+                    <div className="t3-stat-tile">
+                      <span className="t3-stat-k">Bid / Ask</span>
+                      <span className="t3-stat-v t3-mono">
+                        {fmtQuotePrice(chartDetail.quote.bid, selectedQuote.digits)} / {fmtQuotePrice(chartDetail.quote.ask, selectedQuote.digits)}
+                      </span>
+                    </div>
                   )}
                   {selectedQuote.high_24h != null && selectedQuote.low_24h != null && (
-                    <ListRow
-                      title="24h Range"
-                      detail={`${fmtQuotePrice(selectedQuote.low_24h, selectedQuote.digits)} – ${fmtQuotePrice(selectedQuote.high_24h, selectedQuote.digits)}`}
-                    />
+                    <div className="t3-stat-tile">
+                      <span className="t3-stat-k">24h Range</span>
+                      <span className="t3-stat-v t3-mono">
+                        {fmtQuotePrice(selectedQuote.low_24h, selectedQuote.digits)} – {fmtQuotePrice(selectedQuote.high_24h, selectedQuote.digits)}
+                      </span>
+                    </div>
                   )}
-                  <ListRow title="Market / Sector" detail={`${selectedQuote.market || '—'} · ${selectedQuote.sector || '—'}`} />
                   {tearsheet?.metrics?.rsi_14 != null && (
-                    <ListRow title="RSI (14) / Volatility" detail={`${Number(tearsheet.metrics.rsi_14).toFixed(1)} · ${Number(tearsheet.metrics.ann_vol_pct ?? 0).toFixed(1)}%`} />
+                    <div className="t3-stat-tile">
+                      <span className="t3-stat-k">RSI (14) · Volatility</span>
+                      <span className="t3-stat-v t3-mono">
+                        {Number(tearsheet.metrics.rsi_14).toFixed(1)} · {Number(tearsheet.metrics.ann_vol_pct ?? 0).toFixed(1)}%
+                      </span>
+                    </div>
                   )}
-                  <ListRow title="Data Feed" detail={String(selectedQuote.source || 'live')} />
-                </ListSection>
+                  <div className="t3-stat-tile">
+                    <span className="t3-stat-k">Sector · Feed</span>
+                    <span className="t3-stat-v" style={{ fontSize: 12 }}>
+                      {selectedQuote.sector || selectedQuote.market || 'Live'} · {String(selectedQuote.source || 'live').replace('venue:', '')}
+                    </span>
+                  </div>
+                </div>
 
                 {Array.isArray(chartDetail?.open_positions) && chartDetail.open_positions.length > 0 && (
                   <ListSection title={`Your active positions on ${selectedQuote.symbol}`}>
@@ -579,11 +715,16 @@ export function MarketsScreen({
 
             {assetTab !== 'chart' && (
               loadingAsset ? (
-                <div style={{ fontSize: 12.5, color: 'var(--color-foreground-muted)', padding: 10 }}>
-                  Running {assetTab.toUpperCase()} analysis on {selectedQuote.symbol} ({tf})…
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, padding: '6px 0' }}>
+                  <Skeleton height={86} radius={16} />
+                  <Skeleton height={120} radius={16} />
+                  <Skeleton height={86} radius={16} />
                 </div>
               ) : (
-                <StructuredOutput kind="generic" data={studyData} />
+                <StructuredOutput
+                  kind={assetTab === 'debate' ? 'debate' : assetTab === 'teach' ? 'teach' : assetTab === 'fib' ? 'fib' : 'generic'}
+                  data={studyData}
+                />
               )
             )}
           </>

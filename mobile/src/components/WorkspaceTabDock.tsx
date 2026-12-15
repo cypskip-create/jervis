@@ -1,4 +1,5 @@
 import React from 'react';
+import { motion } from 'motion/react';
 import { BarChart3, Bot, Home, Settings, SquarePen, TrendingUp } from 'lucide-react';
 
 export type WorkspaceTab = 'home' | 'bots' | 'markets' | 'quant' | 'settings';
@@ -12,8 +13,8 @@ const TABS: { id: WorkspaceTab; label: string; icon: React.ComponentType<{ size?
 ];
 
 /**
- * Exact replica of T3 Code's iOS 26 `T3SidebarTabBarView.swift`:
- * Floating liquid-glass tab capsule on the left + separate circular Compose button on the right.
+ * Floating translucent bottom navigation dock with shared-element spring pill indicator
+ * + dedicated Command/Copilot action button.
  */
 export function WorkspaceTabDock({
   active,
@@ -32,29 +33,41 @@ export function WorkspaceTabDock({
             const Icon = t.icon;
             const isActive = active === t.id;
             return (
-              <button
+              <motion.button
                 key={t.id}
                 type="button"
                 aria-label={t.label}
                 aria-current={isActive ? 'page' : undefined}
                 className={`t3-dock-tab ${isActive ? 't3-dock-tab-active' : ''}`}
+                whileTap={{ scale: 0.92 }}
                 onClick={() => onSelect(t.id)}
               >
-                <Icon size={17} strokeWidth={isActive ? 2.2 : 1.8} />
-                <span className="t3-dock-tab-label">{t.label}</span>
-              </button>
+                {isActive && (
+                  <motion.span
+                    layoutId="jervis-dock-pill"
+                    className="t3-dock-pill"
+                    transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                  />
+                )}
+                <span className="t3-dock-tab-content">
+                  <Icon size={17} strokeWidth={isActive ? 2.15 : 1.75} />
+                  <span className="t3-dock-tab-label">{t.label}</span>
+                </span>
+              </motion.button>
             );
           })}
         </nav>
 
-        <button
+        <motion.button
           type="button"
           className="t3-compose-fab"
           aria-label="Command and Copilot"
+          whileTap={{ scale: 0.91 }}
+          transition={{ type: 'spring', stiffness: 480, damping: 28 }}
           onClick={onCompose}
         >
-          <SquarePen size={18} strokeWidth={2} />
-        </button>
+          <SquarePen size={18} strokeWidth={1.95} />
+        </motion.button>
       </div>
     </div>
   );

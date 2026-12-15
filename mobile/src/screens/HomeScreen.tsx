@@ -232,68 +232,64 @@ export function HomeScreen({
         </div>
       )}
 
-      {/* Pocket Bloomberg Hero Equity Card + Live Equity Curve */}
+      {/* Editorial Portfolio Hero Card + Smooth Equity Curve */}
       <div className="t3-hero-card">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
           <div>
             <div className="t3-hero-label">
-              Total Equity · {account.account_mode || (account.is_demo ? 'DEMO' : 'MT5')}
+              Portfolio Equity · {account.account_mode || (account.is_demo ? 'DEMO' : 'MT5')}
               {regime ? ` · ${regime}` : ''}
             </div>
-            <div className="t3-hero-value t3-mono">{fmtUsd(equity)}</div>
-            <div style={{ fontSize: 11.5, color: 'var(--color-foreground-muted)', marginTop: 3 }} className="t3-mono">
-              Bal {fmtUsd(balance)} · Realized {fmtSignedUsd(dailyRealized)}
+            <div className="t3-hero-value t3-mono" style={{ fontSize: 'calc(28px * var(--text-scale))', marginTop: 2 }}>
+              {fmtUsd(equity)}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 4 }} className="t3-mono">
+              <span
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  color: dayPnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
+                }}
+              >
+                {fmtSignedUsd(dayPnl)}
+                {balance > 0 ? ` (${dayPnl >= 0 ? '+' : ''}${((dayPnl / balance) * 100).toFixed(2)}%)` : ''}
+              </span>
+              <span style={{ fontSize: 11, color: 'var(--color-foreground-muted)' }}>today</span>
             </div>
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6 }}>
-            {account.connected !== undefined && (
-              <span className={`t3-pill ${account.connected ? 't3-pill-pos' : 't3-pill-neg'}`}>
-                {account.connected ? 'MT5 Live' : 'MT5 Off'}
-              </span>
-            )}
-            {eqCurve.length > 2 && (
-              <Sparkline values={eqCurve.slice(-40)} positive={dayPnl >= 0} width={86} height={28} />
-            )}
-          </div>
+          {account.connected !== undefined && (
+            <span className={`t3-pill ${account.connected ? 't3-pill-pos' : 't3-pill-neg'}`}>
+              {account.connected ? 'MT5 Live' : 'MT5 Off'}
+            </span>
+          )}
         </div>
 
-        <div className="t3-hero-stats">
-          <div>
-            <div className="t3-stat-k">Day P&amp;L</div>
-            <div
-              className="t3-stat-v t3-mono"
-              style={{ color: dayPnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)' }}
-            >
-              {fmtSignedUsd(dayPnl)}
-            </div>
+        {eqCurve.length > 2 && (
+          <div style={{ width: '100%', padding: '2px 0' }}>
+            <Sparkline values={eqCurve.slice(-48)} positive={dayPnl >= 0} width={320} height={42} />
           </div>
+        )}
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6, paddingTop: 9, borderTop: '0.5px solid var(--color-separator)' }}>
           <div>
             <div className="t3-stat-k">Floating</div>
             <div
               className="t3-stat-v t3-mono"
-              style={{ color: floatPnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)' }}
+              style={{ fontSize: 12, color: floatPnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)' }}
             >
               {fmtSignedUsd(floatPnl)}
             </div>
           </div>
           <div>
-            <div className="t3-stat-k">Open</div>
-            <div className="t3-stat-v t3-mono">{positions.length}</div>
+            <div className="t3-stat-k">Realized</div>
+            <div className="t3-stat-v t3-mono" style={{ fontSize: 12 }}>
+              {fmtSignedUsd(dailyRealized)}
+            </div>
           </div>
-        </div>
-
-        <div className="t3-hero-stats" style={{ paddingTop: 8 }}>
           <div>
             <div className="t3-stat-k">Open Risk</div>
             <div className="t3-stat-v t3-mono" style={{ fontSize: 12 }}>
               {openRiskPct.toFixed(2)}%
-              {openRiskUsd > 0 ? ` ($${Math.round(openRiskUsd)})` : ''}
-            </div>
-          </div>
-          <div>
-            <div className="t3-stat-k">Margin</div>
-            <div className="t3-stat-v t3-mono" style={{ fontSize: 12 }}>
-              {fmtUsd(marginUsed)}
             </div>
           </div>
           <div>
@@ -305,45 +301,41 @@ export function HomeScreen({
         </div>
       </div>
 
-      {/* Quick Pocket Desk Actions */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 7, flexShrink: 0 }}>
+      {/* Restrained Quick Desk Actions */}
+      <div className="t3-action-grid">
         <button
           type="button"
-          className="t3-btn t3-btn-primary t3-btn-compact"
-          style={{ flexDirection: 'column', minHeight: 46, padding: '6px 4px', borderRadius: 14, gap: 3, fontSize: 11 }}
+          className="t3-action-tile t3-action-tile-primary"
           onClick={() => onOpenQuickOrder('EURUSD')}
         >
-          <PlusCircle size={15} />
+          <PlusCircle size={16} strokeWidth={2} />
           <span>Trade</span>
         </button>
         <button
           type="button"
-          className="t3-btn t3-btn-secondary t3-btn-compact"
-          style={{ flexDirection: 'column', minHeight: 46, padding: '6px 4px', borderRadius: 14, gap: 3, fontSize: 11 }}
+          className="t3-action-tile"
           onClick={() => onOpenCopilotPrompt('Give me a concise portfolio risk and open trades briefing')}
         >
-          <Sparkles size={15} />
+          <Sparkles size={15} strokeWidth={1.9} />
           <span>AI Brief</span>
         </button>
         <button
           type="button"
-          className="t3-btn t3-btn-secondary t3-btn-compact"
-          style={{ flexDirection: 'column', minHeight: 46, padding: '6px 4px', borderRadius: 14, gap: 3, fontSize: 11 }}
+          className="t3-action-tile"
           onClick={() => {
             onRefresh();
             onToast('Syncing MT5 & bots…');
           }}
         >
-          <RefreshCw size={15} />
+          <RefreshCw size={15} strokeWidth={1.9} />
           <span>Sync</span>
         </button>
         <button
           type="button"
-          className="t3-btn t3-btn-danger t3-btn-compact"
-          style={{ flexDirection: 'column', minHeight: 46, padding: '6px 4px', borderRadius: 14, gap: 3, fontSize: 11 }}
+          className="t3-action-tile t3-action-tile-danger"
           onClick={() => setFlattenOpen(true)}
         >
-          <OctagonAlert size={15} />
+          <OctagonAlert size={15} strokeWidth={1.9} />
           <span>Flatten</span>
         </button>
       </div>
