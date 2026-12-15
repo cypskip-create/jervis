@@ -65,7 +65,7 @@ export function SettingsScreen({
       </ListSection>
 
       <ListSection title="Appearance">
-        <div style={{ padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span className="t3-row-icon">
               {theme === 'dark' ? <Moon size={14} /> : <Sun size={14} />}

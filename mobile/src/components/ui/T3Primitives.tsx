@@ -1,23 +1,8 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
-import {
-  AnimatePresence,
-  animate,
-  motion,
-  PanInfo,
-  useDragControls,
-  useMotionValue,
-  useTransform,
-} from 'motion/react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { ChevronRight, X } from 'lucide-react';
 
 export type DotState = 'connected' | 'connecting' | 'offline';
-
-const IOS_SPRING = {
-  type: 'spring' as const,
-  stiffness: 380,
-  damping: 36,
-  mass: 0.82,
-};
 
 export function ConnectionStatusDot({ state }: { state: DotState }) {
   return (
@@ -145,11 +130,7 @@ export function ToggleSwitch({
         if (!disabled) onChange(!checked);
       }}
     >
-      <motion.span
-        className="t3-switch-thumb"
-        layout
-        transition={{ type: 'spring', stiffness: 520, damping: 32 }}
-      />
+      <span className="t3-switch-thumb" />
     </button>
   );
 }
@@ -172,16 +153,14 @@ export function Button({
   type?: 'button' | 'submit';
 }) {
   return (
-    <motion.button
+    <button
       type={type}
       disabled={disabled}
       onClick={onClick}
-      whileTap={disabled ? undefined : { scale: 0.975 }}
-      transition={{ type: 'spring', stiffness: 500, damping: 30 }}
       className={`t3-btn t3-btn-${tone} ${size === 'compact' ? 't3-btn-compact' : ''} ${fullWidth ? 't3-btn-full' : ''}`}
     >
       {children}
-    </motion.button>
+    </button>
   );
 }
 
@@ -223,12 +202,18 @@ export function SegmentedControl<T extends string>({
   );
 }
 
+function getViewportHeight(): number {
+  if (typeof window === 'undefined') return 780;
+  return Math.round(window.visualViewport?.height || window.innerHeight || 780);
+}
+
 /**
- * Native iOS-style Spring-Physics Draggable Bottom Sheet with Detents:
- * - Drag handle / header UP to smoothly expand to full height (95dvh)
- * - Drag handle / header DOWN to collapse back to mid height or dismiss with velocity flick
- * - Tap the grab bar to toggle between default and full height
- * - Live backdrop opacity interpolated directly from drag position (0 React re-renders per frame)
+ * Rock-solid Native iOS-style Draggable Bottom Sheet:
+ * - Uses pure pixel GPU `translate3d` + Apple UIKit spring bezier (zero Framer Motion string/dvh bugs on iOS Safari!)
+ * - Drag grab bar OR header UP -> smoothly expands to Full Height (94% viewport)
+ * - Drag grab bar OR header DOWN -> smoothly collapses to Mid (76%) or dismisses with velocity flick + live backdrop fade
+ * - Tap grab bar -> smoothly toggles Mid <-> Full
+ * - Automatically adapts to iOS software keyboard (`window.visualViewport`) & blurs focused inputs on close
  */
 export function Sheet({
   open,
@@ -249,128 +234,298 @@ export function Sheet({
   initialDetent?: 'mid' | 'full';
   children: React.ReactNode;
 }) {
+  const [rendered, setRendered] = useState(open);
+  const [entered, setEntered] = useState(false);
   const [detent, setDetent] = useState<'mid' | 'full'>(initialDetent);
-  const dragControls = useDragControls();
-  const bodyRef = useRef<HTMLDivElement | null>(null);
-  const y = useMotionValue(0);
-  const backdropOpacity = useTransform(y, [0, 320], [1, 0]);
+  const [vh, setVh] = useState<number>(() => getViewportHeight());
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragTranslateY, setDragTranslateY] = useState(0);
+  const [dragHeightPx, setDragHeightPx] = useState<number | null>(null);
 
+  const dragRef = useRef<{
+    active: boolean;
+    pointerId: number;
+    startY: number;
+    startHeight: number;
+    lastY: number;
+    lastT: number;
+    velocity: number;
+    moved: boolean;
+  }>({
+    active: false,
+    pointerId: -1,
+    startY: 0,
+    startHeight: 0,
+    lastY: 0,
+    lastT: 0,
+    velocity: 0,
+    moved: false,
+  });
+
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const dismissCleanly = useCallback(() => {
+    try {
+      const el = document.activeElement as HTMLElement | null;
+      if (el && typeof el.blur === 'function') el.blur();
+    } catch {
+      // ignore
+    }
+    onCloseRef.current();
+  }, []);
+
+  // Manage mount -> smooth enter -> smooth exit -> unmount lifecycle
   useEffect(() => {
-    if (!open) return;
-    setDetent(initialDetent);
-    y.set(0);
+    if (open) {
+      setVh(getViewportHeight());
+      setDetent(initialDetent);
+      setDragTranslateY(0);
+      setDragHeightPx(null);
+      setIsDragging(false);
+      setRendered(true);
+      let raf2 = 0;
+      const raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => setEntered(true));
+      });
+      return () => {
+        window.cancelAnimationFrame(raf1);
+        window.cancelAnimationFrame(raf2);
+      };
+    }
+    setEntered(false);
+    setIsDragging(false);
+    setDragTranslateY(0);
+    setDragHeightPx(null);
+    try {
+      const el = document.activeElement as HTMLElement | null;
+      if (el && typeof el.blur === 'function') el.blur();
+    } catch {
+      // ignore
+    }
+    const timer = window.setTimeout(() => setRendered(false), 290);
+    return () => window.clearTimeout(timer);
+  }, [open, initialDetent]);
+
+  // Lock background scroll & track iOS visualViewport keyboard height while rendered
+  useEffect(() => {
+    if (!rendered) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+
+    const updateVh = () => setVh(getViewportHeight());
+    window.addEventListener('resize', updateVh);
+    window.visualViewport?.addEventListener('resize', updateVh);
+
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') dismissCleanly();
     };
     window.addEventListener('keydown', onKeyDown);
+
     return () => {
       document.body.style.overflow = prevOverflow;
+      window.removeEventListener('resize', updateVh);
+      window.visualViewport?.removeEventListener('resize', updateVh);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, initialDetent, onClose, y]);
+  }, [rendered, dismissCleanly]);
 
-  const handleDragEnd = (_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-    const offsetY = info.offset.y;
-    const velocityY = info.velocity.y;
+  if (!rendered) return null;
 
-    // Fast upward flick or pulled up past 45px -> expand to full height
-    if (velocityY < -360 || offsetY < -52) {
+  const midPx = Math.max(320, Math.round(vh * 0.76));
+  const fullPx = Math.max(360, Math.round(vh * 0.94));
+  const restingHeightPx = detent === 'full' ? fullPx : midPx;
+  const activeHeightPx = dragHeightPx ?? restingHeightPx;
+
+  const onDragStart = (e: React.PointerEvent<HTMLElement>) => {
+    // Allow close button / header actions to click normally
+    if ((e.target as HTMLElement).closest('button[data-sheet-action="1"], a, input')) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const now = performance.now();
+    dragRef.current = {
+      active: true,
+      pointerId: e.pointerId,
+      startY: e.clientY,
+      startHeight: restingHeightPx,
+      lastY: e.clientY,
+      lastT: now,
+      velocity: 0,
+      moved: false,
+    };
+    setIsDragging(true);
+  };
+
+  const onDragMove = (e: React.PointerEvent<HTMLElement>) => {
+    const st = dragRef.current;
+    if (!st.active || st.pointerId !== e.pointerId) return;
+    const dy = e.clientY - st.startY;
+    if (Math.abs(dy) > 5) st.moved = true;
+
+    const now = performance.now();
+    const dt = Math.max(1, now - st.lastT);
+    const instantVel = (e.clientY - st.lastY) / dt; // px/ms (+ down, - up)
+    st.velocity = st.velocity * 0.55 + instantVel * 0.45;
+    st.lastY = e.clientY;
+    st.lastT = now;
+
+    // Pulling UP -> grow height smoothly up to fullPx (+ soft rubber-band above fullPx)
+    if (dy < 0) {
+      const targetH = st.startHeight - dy;
+      const clampedH = targetH <= fullPx ? targetH : fullPx + (targetH - fullPx) * 0.18;
+      setDragHeightPx(clampedH);
+      setDragTranslateY(0);
+      return;
+    }
+
+    // Pulling DOWN -> if starting from full height, first shrink down to midPx, then translate downward
+    const shrunk = st.startHeight - dy;
+    if (shrunk >= midPx) {
+      setDragHeightPx(shrunk);
+      setDragTranslateY(0);
+    } else {
+      setDragHeightPx(midPx);
+      setDragTranslateY(midPx - shrunk);
+    }
+  };
+
+  const onDragEnd = (e: React.PointerEvent<HTMLElement>) => {
+    const st = dragRef.current;
+    if (!st.active || st.pointerId !== e.pointerId) return;
+    st.active = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+
+    const dy = e.clientY - st.startY;
+    const vel = st.velocity; // px/ms
+    setIsDragging(false);
+
+    // Pure tap on grab handle -> toggle mid <-> full smoothly
+    if (!st.moved && (e.target as HTMLElement).closest('.t3-sheet-handle-btn')) {
+      setDragHeightPx(null);
+      setDragTranslateY(0);
+      setDetent((d) => (d === 'full' ? 'mid' : 'full'));
+      return;
+    }
+
+    // Fast upward flick OR dragged past midpoint toward full -> expand to Full
+    if (vel < -0.35 || (dy < -55 && st.startHeight - dy > (midPx + fullPx) / 2)) {
       setDetent('full');
-      animate(y, 0, IOS_SPRING);
+      setDragHeightPx(null);
+      setDragTranslateY(0);
       return;
     }
 
-    // Fast downward flick -> dismiss immediately if in mid, or step down if in full (super fast flick dismisses from full too)
-    if (velocityY > 680) {
-      onClose();
+    // Fast downward flick -> dismiss (or step down from full on moderate flick)
+    if (vel > 0.72) {
+      setDragHeightPx(null);
+      setDragTranslateY(0);
+      dismissCleanly();
       return;
     }
-    if (velocityY > 360 || offsetY > 115) {
-      if (detent === 'full' && offsetY < 240 && velocityY < 620) {
+
+    if (vel > 0.35 || dragTranslateY > 105) {
+      if (detent === 'full' && dragTranslateY < 130 && vel < 0.65) {
         setDetent('mid');
-        animate(y, 0, IOS_SPRING);
+        setDragHeightPx(null);
+        setDragTranslateY(0);
       } else {
-        onClose();
+        setDragHeightPx(null);
+        setDragTranslateY(0);
+        dismissCleanly();
       }
       return;
     }
 
-    // Snap cleanly back to current detent
-    animate(y, 0, IOS_SPRING);
+    // Released mid-drag between mid and full -> snap to nearest detent
+    if (dragHeightPx != null) {
+      setDetent(dragHeightPx >= (midPx + fullPx) / 2 ? 'full' : 'mid');
+    }
+    setDragHeightPx(null);
+    setDragTranslateY(0);
   };
 
-  const targetHeight = detent === 'full' ? '95dvh' : '78dvh';
+  const backdropAlpha = !entered
+    ? 0
+    : isDragging && dragTranslateY > 0
+      ? Math.max(0, 1 - dragTranslateY / Math.max(240, midPx * 0.7))
+      : 1;
+
+  const sheetTransform = !entered
+    ? 'translate3d(0, 100%, 0)'
+    : `translate3d(0, ${Math.max(0, dragTranslateY)}px, 0)`;
 
   return (
-    <AnimatePresence>
-      {open && (
-        <motion.div
-          className="t3-sheet-backdrop"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18, ease: 'easeOut' }}
-          style={{ opacity: backdropOpacity }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) onClose();
-          }}
+    <div
+      className="t3-sheet-backdrop"
+      style={{
+        opacity: backdropAlpha,
+        pointerEvents: entered ? 'auto' : 'none',
+        transition: isDragging ? 'none' : 'opacity 260ms cubic-bezier(0.32, 0.72, 0, 1)',
+      }}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) dismissCleanly();
+      }}
+    >
+      <div
+        className={`t3-sheet ${detent === 'full' ? 't3-sheet-full' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        style={{
+          height: `${activeHeightPx}px`,
+          maxHeight: `${fullPx}px`,
+          transform: sheetTransform,
+          transition: isDragging
+            ? 'none'
+            : 'transform 340ms cubic-bezier(0.32, 0.72, 0, 1), height 340ms cubic-bezier(0.32, 0.72, 0, 1), border-radius 260ms ease',
+        }}
+      >
+        {/* Interactive Grab Bar + Header Drag Zone */}
+        <div
+          className="t3-sheet-drag-zone"
+          onPointerDown={onDragStart}
+          onPointerMove={onDragMove}
+          onPointerUp={onDragEnd}
+          onPointerCancel={onDragEnd}
         >
-          <motion.div
-            className={`t3-sheet ${detent === 'full' ? 't3-sheet-full' : ''}`}
-            role="dialog"
-            aria-modal="true"
-            aria-label={title}
-            initial={{ y: '100%' }}
-            animate={{ y: 0, height: targetHeight }}
-            exit={{ y: '100%' }}
-            transition={IOS_SPRING}
-            drag="y"
-            dragControls={dragControls}
-            dragListener={false}
-            dragConstraints={{ top: detent === 'full' ? 0 : -110, bottom: 520 }}
-            dragElastic={{ top: 0.14, bottom: 0.35 }}
-            onDragEnd={handleDragEnd}
-            style={{ y }}
+          <div
+            className="t3-sheet-handle-btn"
+            role="button"
+            tabIndex={0}
+            aria-label={detent === 'full' ? 'Collapse sheet' : 'Expand sheet to full screen'}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setDetent((d) => (d === 'full' ? 'mid' : 'full'));
+              }
+            }}
           >
-            {/* Interactive Grab Bar + Header Drag Zone */}
-            <div
-              className="t3-sheet-drag-zone"
-              onPointerDown={(e) => {
-                // Don't hijack clicks on buttons inside the header
-                if ((e.target as HTMLElement).closest('button, a, input')) return;
-                dragControls.start(e);
-              }}
+            <span className="t3-sheet-handle" />
+          </div>
+          <div className="t3-sheet-header">
+            <button
+              type="button"
+              data-sheet-action="1"
+              className="t3-icon-circle"
+              onClick={dismissCleanly}
+              aria-label="Close"
             >
-              <button
-                type="button"
-                className="t3-sheet-handle-btn"
-                aria-label={detent === 'full' ? 'Collapse sheet' : 'Expand sheet to full screen'}
-                onPointerDown={(e) => dragControls.start(e)}
-                onClick={() => setDetent((d) => (d === 'full' ? 'mid' : 'full'))}
-              >
-                <span className="t3-sheet-handle" />
-              </button>
-              <div className="t3-sheet-header">
-                <button type="button" className="t3-icon-circle" onClick={onClose} aria-label="Close">
-                  <X size={15} strokeWidth={2.2} />
-                </button>
-                <div className="t3-sheet-title">{title}</div>
-                <div style={{ minWidth: 30, display: 'flex', justifyContent: 'flex-end' }}>
-                  {rightAction}
-                </div>
-              </div>
+              <X size={15} strokeWidth={2.2} />
+            </button>
+            <div className="t3-sheet-title">{title}</div>
+            <div data-sheet-action="1" style={{ minWidth: 30, display: 'flex', justifyContent: 'flex-end' }}>
+              {rightAction}
             </div>
-            {stickyTop && <div className="t3-sheet-sticky-top">{stickyTop}</div>}
-            <div ref={bodyRef} className="t3-sheet-body">
-              {children}
-            </div>
-            {footer}
-          </motion.div>
-        </motion.div>
-      )}
-    </AnimatePresence>
+          </div>
+        </div>
+        {stickyTop && <div className="t3-sheet-sticky-top">{stickyTop}</div>}
+        <div className="t3-sheet-body">{children}</div>
+        {footer}
+      </div>
+    </div>
   );
 }
 

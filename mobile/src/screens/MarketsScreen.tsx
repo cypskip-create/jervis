@@ -271,9 +271,9 @@ export function MarketsScreen({
           alignItems: 'center',
           gap: 8,
           padding: '0 12px',
-          minHeight: 40,
-          borderRadius: 14,
-          background: 'var(--color-grouped-card)',
+          minHeight: 38,
+          borderRadius: 9999,
+          background: 'var(--color-secondary)',
           border: '0.5px solid var(--color-border-subtle)',
           flexShrink: 0,
         }}
@@ -852,8 +852,10 @@ export function MarketsScreen({
         title="Polymarket Contract"
       >
         {selectedPoly && (() => {
-          const yesPct = Number(selectedPoly.yes_pct ?? Number(selectedPoly.yes_prob ?? 0.5) * 100);
-          const noPct = Number(selectedPoly.no_pct ?? Math.max(0, 100 - yesPct));
+          const rawYes = Number(selectedPoly.yes_pct ?? Number(selectedPoly.yes_prob ?? selectedPoly.yes_price ?? 0.5) * 100);
+          const yesPct = Number.isFinite(rawYes) ? Math.max(0, Math.min(100, rawYes)) : 50;
+          const rawNo = selectedPoly.no_pct != null ? Number(selectedPoly.no_pct) : 100 - yesPct;
+          const noPct = Number.isFinite(rawNo) ? Math.max(0, Math.min(100, rawNo)) : 100 - yesPct;
           return (
             <>
               <div className="t3-hero-card">

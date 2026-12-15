@@ -351,7 +351,7 @@ button {
   margin-top: 2px;
 }
 
-/* ── Grouped ListSection (Compact 18px radius) ───────────────────────────── */
+/* ── Flat App-Embedded ListSection (No Boxy Cards — T3 Mobile Native Feel) ─ */
 .t3-section {
   display: flex;
   flex-direction: column;
@@ -363,39 +363,46 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 8px;
+  padding: 6px 2px 2px;
 }
 
 .t3-section-title {
   font-size: calc(11.5px * var(--text-scale));
-  font-weight: 500;
+  font-weight: 600;
   color: var(--color-foreground-muted);
-  letter-spacing: -0.005em;
+  letter-spacing: 0.01em;
 }
 
 .t3-section-card {
-  background: var(--color-grouped-card);
-  border: 0.5px solid var(--color-border-subtle);
-  border-radius: 18px;
-  box-shadow: var(--color-card-shadow);
+  background: transparent;
+  border: none;
+  border-top: 0.5px solid var(--color-separator);
+  border-bottom: 0.5px solid var(--color-separator);
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0 -13px;
   overflow: hidden;
 }
 
+.t3-sheet-body .t3-section-card {
+  margin: 0 -14px;
+}
+
 .t3-section-footer {
-  padding: 0 10px;
+  padding: 2px 2px 0;
   font-size: calc(11px * var(--text-scale));
   line-height: 1.4;
   color: var(--color-foreground-muted);
 }
 
-/* ── ListRow (Compact 42px iOS grouped row + hairline divider) ───────────── */
+/* ── ListRow (Flat Full-Bleed Native Row + Hairline Divider) ─────────────── */
 .t3-row {
   width: 100%;
-  min-height: 42px;
-  padding: 8px 12px;
+  min-height: 46px;
+  padding: 9px 14px;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   text-align: left;
   position: relative;
   transition: background 120ms ease;
@@ -409,22 +416,22 @@ button {
   content: '';
   position: absolute;
   top: 0;
-  left: 12px;
-  right: 0;
+  left: 14px;
+  right: 14px;
   height: 0.5px;
   background: var(--color-separator);
 }
 
 .t3-row-icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  background: var(--color-card);
-  color: var(--color-icon);
+  background: transparent;
+  color: var(--color-icon-muted);
 }
 
 .t3-row-body {
@@ -1029,18 +1036,21 @@ button {
   animation: t3FadeIn 150ms ease;
 }
 
-/* ── Structured Rich Output & Markdown Views (Replaces Raw JSON) ─────────── */
+/* ── Structured Rich Output & Markdown Views (Flat Hairline Sections) ────── */
 .t3-struct-card {
-  background: var(--color-card);
-  border: 0.5px solid var(--color-border-subtle);
-  border-radius: 16px;
+  background: transparent;
+  border: none;
+  border-top: 0.5px solid var(--color-separator);
+  border-bottom: 0.5px solid var(--color-separator);
+  border-radius: 0;
+  margin: 0 -14px;
   overflow: hidden;
   display: flex;
   flex-direction: column;
 }
 
 .t3-struct-head {
-  padding: 10px 12px;
+  padding: 10px 14px 8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1063,13 +1073,13 @@ button {
 .t3-kv-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1px;
+  gap: 0.5px;
   background: var(--color-separator);
 }
 
 .t3-kv-cell {
-  background: var(--color-card);
-  padding: 8px 11px;
+  background: var(--color-sheet-solid);
+  padding: 9px 14px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1093,7 +1103,7 @@ button {
 }
 
 .t3-struct-item {
-  padding: 8px 12px;
+  padding: 9px 14px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1109,12 +1119,12 @@ button {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  padding: 11px 13px;
-  background: var(--color-card);
-  border: 0.5px solid var(--color-border-subtle);
-  border-radius: 16px;
-  font-size: calc(12.5px * var(--text-scale));
-  line-height: 1.48;
+  padding: 8px 2px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  font-size: calc(13px * var(--text-scale));
+  line-height: 1.54;
   color: var(--color-foreground);
 }
 
@@ -1337,26 +1347,32 @@ button {
 .t3-news-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  margin: 0 -13px;
+  border-top: 0.5px solid var(--color-separator);
+  border-bottom: 0.5px solid var(--color-separator);
 }
 
 .t3-news-card {
   width: 100%;
   text-align: left;
   padding: 13px 14px;
-  border-radius: 16px;
-  background: var(--color-grouped-card);
-  border: 0.5px solid var(--color-border-subtle);
-  box-shadow: var(--color-card-shadow);
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  border-top: 0.5px solid var(--color-separator);
+  box-shadow: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  transition: background 140ms ease, transform 140ms ease;
+  gap: 5px;
+  transition: background 140ms ease;
+}
+
+.t3-news-card:first-child {
+  border-top: none;
 }
 
 .t3-news-card:active {
   background: var(--color-row-hover);
-  transform: scale(0.99);
 }
 
 .t3-news-meta {
@@ -1394,42 +1410,47 @@ button {
 .t3-stat-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 0.5px;
+  background: var(--color-separator);
+  margin: 0 -14px;
+  border-top: 0.5px solid var(--color-separator);
+  border-bottom: 0.5px solid var(--color-separator);
 }
 
 .t3-stat-tile {
-  padding: 10px 12px;
-  border-radius: 14px;
-  background: var(--color-grouped-card);
-  border: 0.5px solid var(--color-border-subtle);
+  padding: 10px 14px;
+  border-radius: 0;
+  background: var(--color-sheet-solid);
+  border: none;
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-/* ── Refined Home Action Tiles & Scannable Bot Cards ─────────────────────── */
+/* ── Compact Action Pills & Flat App-Embedded Bot Rows ───────────────────── */
 .t3-action-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
   flex-shrink: 0;
 }
 
 .t3-action-tile {
-  display: flex;
-  flex-direction: column;
+  flex: 1;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-height: 50px;
-  padding: 7px 4px;
-  border-radius: 15px;
-  background: var(--color-grouped-card);
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  background: var(--color-secondary);
   border: 0.5px solid var(--color-border-subtle);
-  box-shadow: var(--color-card-shadow);
+  box-shadow: none;
   color: var(--color-foreground);
-  font-size: calc(11px * var(--text-scale));
+  font-size: calc(12px * var(--text-scale));
   font-weight: 500;
+  white-space: nowrap;
   transition: transform 130ms ease, background 130ms ease;
 }
 
@@ -1451,25 +1472,31 @@ button {
 .t3-bot-grid {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  margin: 0 -13px;
+  border-top: 0.5px solid var(--color-separator);
+  border-bottom: 0.5px solid var(--color-separator);
 }
 
 .t3-bot-card {
   width: 100%;
   text-align: left;
   padding: 13px 14px;
-  border-radius: 16px;
-  background: var(--color-grouped-card);
-  border: 0.5px solid var(--color-border-subtle);
-  box-shadow: var(--color-card-shadow);
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  border-top: 0.5px solid var(--color-separator);
+  box-shadow: none;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  transition: transform 130ms ease, background 130ms ease;
+  gap: 9px;
+  transition: background 130ms ease;
+}
+
+.t3-bot-card:first-child {
+  border-top: none;
 }
 
 .t3-bot-card:active {
-  transform: scale(0.985);
   background: var(--color-row-hover);
 }
 
@@ -1477,8 +1504,7 @@ button {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
-  padding-top: 8px;
-  border-top: 0.5px solid var(--color-separator);
+  padding-top: 4px;
 }
 
 /* ── Quant Study Bespoke Views (Debate, Teach, Fib+Delta, ATM, Skeptic) ──── */

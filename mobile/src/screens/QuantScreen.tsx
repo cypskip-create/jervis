@@ -155,7 +155,7 @@ export function QuantScreen({
         title="Symbol quant workbench"
         footer="Tap any instrument to inspect live pricing, then run committee debate, structure markup, Fib+Delta, or ATM optimization."
       >
-        <div style={{ padding: '12px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
           {/* Symbol Selector Pills */}
           <div className="t3-chips">
             {WORKBENCH_SYMS.map((s) => (

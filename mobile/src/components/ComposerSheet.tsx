@@ -49,8 +49,9 @@ export function ComposerSheet({
   const handledPromptRef = useRef<string>('');
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [entries, busy]);
+    if (!open) return;
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [open, entries, busy]);
 
   // Live Bloomberg `<GO>` autocomplete as you type in Command mode
   useEffect(() => {
