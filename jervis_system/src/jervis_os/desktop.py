@@ -30,13 +30,6 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-import uvicorn
-
-from .config import SystemConfig
-from .domain.models import BridgeIsolationMode, VenueMode
-from .engine.supervisor import JervisSupervisor
-from .web.server import create_app
-
 APP_USER_MODEL_ID = "Jervis.AutonomousTerminal.Desktop.2"
 DEFAULT_MIN_WIDTH = 1024
 DEFAULT_MIN_HEIGHT = 680
@@ -275,15 +268,16 @@ def _pick_available_port(host: str, preferred_port: int) -> int:
     return preferred_port
 
 
-def _wait_for_server(url: str, timeout_s: float = 15.0) -> bool:
+def _wait_for_server(url: str, timeout_s: float = 20.0) -> bool:
+    """Poll ultra-lightweight `/api/connect/ping` (252 bytes) every 80ms instead of heavy 224KB `/api/state`."""
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(f"{url}/api/state", timeout=1.5) as resp:
+            with urllib.request.urlopen(f"{url}/api/connect/ping", timeout=1.0) as resp:
                 if resp.status == 200:
                     return True
         except Exception:
-            time.sleep(0.15)
+            time.sleep(0.08)
     return False
 
 
@@ -463,6 +457,24 @@ def _show_error_dialog(title: str, message: str) -> None:
 
 
 # ---------------------------------------------------------------------- Main Desktop Entrypoint
+_BOOT_SPLASH_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><style>
+html,body{margin:0;height:100%;background:#0f1012;color:#e6edf3;font-family:-apple-system,Segoe UI,sans-serif;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.box{text-align:center;display:flex;flex-direction:column;align-items:center;gap:14px}
+.mark{width:54px;height:54px;border-radius:14px;background:#16191f;border:2px solid #ff9900;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:26px;color:#ff9900;box-shadow:0 0 28px rgba(255,153,0,.18)}
+.title{font-size:15px;font-weight:600;letter-spacing:.04em}
+.sub{font-size:12px;color:#8b949e}
+.bar{width:180px;height:3px;border-radius:3px;background:#21262d;overflow:hidden}
+.fill{width:45%;height:100%;background:#ff9900;animation:slide 1.1s ease-in-out infinite}
+@keyframes slide{0%{transform:translateX(-110%)}100%{transform:translateX(260%)}}
+</style></head><body><div class="box">
+<div class="mark">J</div>
+<div class="title">JERVIS TERMINAL</div>
+<div class="sub" id="boot-msg">Starting engine &amp; remote gateway…</div>
+<div class="bar"><div class="fill"></div></div>
+</div></body></html>"""
+
+
 def run_desktop_app(
     *,
     host: str = "0.0.0.0",
@@ -475,6 +487,7 @@ def run_desktop_app(
     auto_connect_mobile: bool = True,
 ) -> None:
     """Start Jervis engine in-process and open the native Windows WebView2 Desktop App."""
+    t_boot = time.perf_counter()
     _set_windows_app_id()
     local_app_data = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "JervisTerminal"
     log_path = _ensure_std_streams(local_app_data)
@@ -485,64 +498,104 @@ def run_desktop_app(
     actual_port = _pick_available_port(host, port)
     client_host = "127.0.0.1" if host in {"0.0.0.0", "::", ""} else host
     base_url = f"http://{client_host}:{actual_port}"
-
-    try:
-        cfg = SystemConfig(
-            data_dir=resolved_data,
-            venue_mode=VenueMode(mode),
-            bridge_mode=BridgeIsolationMode(bridge_mode),
-            mt5_terminal_path=terminal_path,
-        )
-        supervisor = JervisSupervisor(cfg)
-        app = create_app(supervisor, start_background_loop=True)
-        gw = getattr(app.state, "connect_gateway", None)
-        if gw is not None:
-            gw.port = actual_port
-            # Pre-warm outbound cloudflared HTTP/2 tunnel IN PARALLEL while uvicorn boots (~5s faster reconnect!)
-            if auto_connect_mobile:
-                gw.start_background_connect(auto_tunnel=True)
-        uv_config = uvicorn.Config(
-            app,
-            host=host,
-            port=actual_port,
-            log_level="warning",
-            log_config=None,
-            use_colors=False,
-            access_log=False,
-            timeout_graceful_shutdown=2,
-        )
-        server = uvicorn.Server(uv_config)
-    except Exception as exc:
-        print(f"[Jervis Desktop] Fatal startup error: {exc}", flush=True)
-        _show_error_dialog(
-            "Jervis Terminal — Startup Error",
-            f"Could not start Jervis Terminal:\n\n{exc}\n\nLog: {log_path}",
-        )
-        raise
-
-    server_thread = threading.Thread(
-        target=server.run,
-        name="jervis-desktop-uvicorn",
-        daemon=True,
-    )
-    server_thread.start()
-
-    acct = supervisor._last_account
-    acct_label = f"{acct.broker_server} (#{acct.account_login})" if acct.broker_server else acct.account_id
-    print(f"Jervis Terminal Desktop starting at {base_url} ({acct_label})", flush=True)
-    if not _wait_for_server(base_url, timeout_s=20.0):
-        print(f"[Jervis Desktop] Local server did not respond within 20s at {base_url}", flush=True)
-    elif auto_connect_mobile and gw is not None:
-        # Server is ready — immediately push fresh heartbeat so watching phones reconnect in <1s!
-        threading.Thread(target=gw.push_discovery_heartbeat, kwargs={"online": True}, daemon=True).start()
-
-    win_title = f"Jervis Terminal — {acct_label}"
-    frame = load_window_frame(resolved_data)
     start_url = (
         f"{base_url}/?desktop=1&view={initial_view}"
         if initial_view and initial_view != "dashboard"
         else f"{base_url}/?desktop=1"
     )
+
+    # MILLISECOND-0 TUNNEL PRE-WARM (stdlib-only import, <20ms):
+    # Starts cloudflared HTTP/2 tunnel IN PARALLEL with heavy Python imports & MT5 supervisor init!
+    from .ops.connect_gateway import JervisConnectGateway
+
+    prewarm_gw = JervisConnectGateway(resolved_data / "connect_gateway.db", port=actual_port)
+    if auto_connect_mobile:
+        prewarm_gw.start_background_connect(auto_tunnel=True)
+
+    state_box: dict[str, Any] = {
+        "supervisor": None,
+        "server": None,
+        "server_thread": None,
+        "gw": prewarm_gw,
+        "ready": threading.Event(),
+        "error": None,
+        "acct_label": "Jervis Desk",
+    }
+
+    def _boot_backend(win_ref: Any = None) -> None:
+        try:
+            import uvicorn
+
+            from .config import SystemConfig
+            from .domain.models import BridgeIsolationMode, VenueMode
+            from .engine.supervisor import JervisSupervisor
+            from .web.server import create_app
+
+            cfg = SystemConfig(
+                data_dir=resolved_data,
+                venue_mode=VenueMode(mode),
+                bridge_mode=BridgeIsolationMode(bridge_mode),
+                mt5_terminal_path=terminal_path,
+            )
+            supervisor = JervisSupervisor(cfg)
+            app = create_app(
+                supervisor,
+                start_background_loop=True,
+                connect_gateway=prewarm_gw,
+            )
+            uv_config = uvicorn.Config(
+                app,
+                host=host,
+                port=actual_port,
+                log_level="warning",
+                log_config=None,
+                use_colors=False,
+                access_log=False,
+                timeout_graceful_shutdown=2,
+            )
+            server = uvicorn.Server(uv_config)
+            server_thread = threading.Thread(
+                target=server.run,
+                name="jervis-desktop-uvicorn",
+                daemon=True,
+            )
+            server_thread.start()
+            state_box["supervisor"] = supervisor
+            state_box["server"] = server
+            state_box["server_thread"] = server_thread
+
+            acct = supervisor._last_account
+            acct_label = f"{acct.broker_server} (#{acct.account_login})" if acct.broker_server else acct.account_id
+            state_box["acct_label"] = acct_label
+            print(
+                f"Jervis Terminal Desktop starting at {base_url} ({acct_label}) [{time.perf_counter() - t_boot:.2f}s]",
+                flush=True,
+            )
+            if _wait_for_server(base_url, timeout_s=20.0):
+                print(
+                    f"[Jervis Desktop] Engine ready in {time.perf_counter() - t_boot:.2f}s",
+                    flush=True,
+                )
+                if win_ref is not None:
+                    try:
+                        win_ref.set_title(f"Jervis Terminal — {acct_label}")
+                        win_ref.load_url(start_url)
+                    except Exception:
+                        pass
+            else:
+                print(f"[Jervis Desktop] Local server did not respond within 20s at {base_url}", flush=True)
+        except Exception as exc:
+            state_box["error"] = exc
+            print(f"[Jervis Desktop] Fatal startup error: {exc}", flush=True)
+            _show_error_dialog(
+                "Jervis Terminal — Startup Error",
+                f"Could not start Jervis Terminal:\n\n{exc}\n\nLog: {log_path}",
+            )
+        finally:
+            state_box["ready"].set()
+
+    win_title = "Jervis Terminal"
+    frame = load_window_frame(resolved_data)
 
     try:
         import webview
@@ -551,11 +604,12 @@ def run_desktop_app(
             base_url=base_url,
             data_dir=resolved_data,
             icon_path=icon_path,
-            account_label=acct_label,
+            account_label="Jervis Desk",
         )
+        # Open native dark obsidian window IMMEDIATELY (<1.5s) while backend boots in parallel!
         window = webview.create_window(
             title=win_title,
-            url=start_url,
+            html=_BOOT_SPLASH_HTML,
             width=int(frame["width"]),
             height=int(frame["height"]),
             x=frame["x"],
@@ -605,6 +659,8 @@ def run_desktop_app(
         storage_dir = resolved_data / "desktop_webview2_profile"
         storage_dir.mkdir(parents=True, exist_ok=True)
         webview.start(
+            func=_boot_backend,
+            args=(window,),
             gui="edgechromium" if sys.platform == "win32" else None,
             private_mode=False,
             storage_path=str(storage_dir),
@@ -612,12 +668,19 @@ def run_desktop_app(
         )
     except Exception as exc:
         print(f"[Jervis Desktop] WebView2 fallback ({exc}); launching Chromium app window...", flush=True)
+        if not state_box["ready"].is_set():
+            _boot_backend(None)
         _launch_chromium_app_fallback(base_url, resolved_data)
     finally:
-        if gw is not None:
-            gw.stop_background_connect()
-        server.should_exit = True
-        supervisor.request_shutdown()
-        supervisor.stop()
-        server_thread.join(timeout=3.0)
+        prewarm_gw.stop_background_connect()
+        srv = state_box.get("server")
+        sup = state_box.get("supervisor")
+        st = state_box.get("server_thread")
+        if srv is not None:
+            srv.should_exit = True
+        if sup is not None:
+            sup.request_shutdown()
+            sup.stop()
+        if st is not None:
+            st.join(timeout=3.0)
         print("Jervis Desktop stopped cleanly.", flush=True)

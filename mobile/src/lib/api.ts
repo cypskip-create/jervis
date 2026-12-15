@@ -20,35 +20,71 @@ export class JervisApiClient {
     return (s.activeBaseUrl || '').replace(/\/+$/, '');
   }
 
-  async request<T = any>(path: string, init?: RequestInit): Promise<T> {
-    const s = this.getSession();
-    const headers = new Headers(init?.headers || {});
-    if (s.deviceToken) {
-      headers.set('Authorization', `Bearer ${s.deviceToken}`);
-    }
-    if (init?.body && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-    const resp = await fetch(`${this.baseUrl()}${path}`, {
-      ...init,
-      headers,
-      cache: 'no-store',
-      credentials: 'same-origin',
-    });
-    if (resp.status === 401) {
-      let body: any = {};
-      try {
-        body = await resp.json();
-      } catch {
-        // ignore
+  async request<T = any>(
+    path: string,
+    init?: RequestInit,
+    opts?: { timeoutMs?: number; retryOnNetworkDrop?: boolean }
+  ): Promise<T> {
+    const method = (init?.method || 'GET').toUpperCase();
+    const timeoutMs = opts?.timeoutMs ?? (method === 'GET' ? 10000 : 18000);
+    const allowRetry = opts?.retryOnNetworkDrop ?? method === 'GET';
+
+    const execOnce = async (): Promise<T> => {
+      const s = this.getSession();
+      const headers = new Headers(init?.headers || {});
+      if (s.deviceToken) {
+        headers.set('Authorization', `Bearer ${s.deviceToken}`);
       }
-      throw new JervisAuthError(body.reason || 'AUTH_REQUIRED', body.detail || 'Pair this device to connect.');
+      if (init?.body && !headers.has('Content-Type')) {
+        headers.set('Content-Type', 'application/json');
+      }
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const resp = await fetch(`${this.baseUrl()}${path}`, {
+          ...init,
+          headers,
+          signal: ctrl.signal,
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        if (resp.status === 401) {
+          let body: any = {};
+          try {
+            body = await resp.json();
+          } catch {
+            // ignore
+          }
+          throw new JervisAuthError(body.reason || 'AUTH_REQUIRED', body.detail || 'Pair this device to connect.');
+        }
+        if (!resp.ok) {
+          const txt = await resp.text();
+          throw new Error(`HTTP ${resp.status}: ${txt.slice(0, 180)}`);
+        }
+        return resp.json() as Promise<T>;
+      } finally {
+        window.clearTimeout(timer);
+      }
+    };
+
+    try {
+      return await execOnce();
+    } catch (err: any) {
+      if (err instanceof JervisAuthError) throw err;
+      const msg = String(err?.message || '').toLowerCase();
+      const isNetworkDrop =
+        err?.name === 'TypeError' ||
+        err?.name === 'AbortError' ||
+        msg.includes('load failed') ||
+        msg.includes('failed to fetch') ||
+        msg.includes('network');
+      if (allowRetry && isNetworkDrop) {
+        // Recover transparently from iOS Safari stale HTTP/2 tunnel socket (`TypeError: Load failed`)
+        await new Promise((r) => window.setTimeout(r, 260));
+        return await execOnce();
+      }
+      throw err;
     }
-    if (!resp.ok) {
-      const txt = await resp.text();
-      throw new Error(`HTTP ${resp.status}: ${txt.slice(0, 180)}`);
-    }
-    return resp.json() as Promise<T>;
   }
 
   streamUrl(): string {
@@ -105,32 +141,87 @@ export class JervisApiClient {
 
   // --- System & MT5 Controls ---
   pauseSystem = () =>
-    this.request('/api/system/pause', { method: 'POST', body: JSON.stringify({ reason: 'Mobile operator pause', actor: 'mobile' }) });
+    this.request(
+      '/api/system/pause',
+      { method: 'POST', body: JSON.stringify({ reason: 'Mobile operator pause', actor: 'mobile' }) },
+      { retryOnNetworkDrop: true }
+    );
   resumeSystem = () =>
-    this.request('/api/system/resume', { method: 'POST', body: JSON.stringify({ reason: 'Mobile operator resume', actor: 'mobile' }) });
+    this.request(
+      '/api/system/resume',
+      { method: 'POST', body: JSON.stringify({ reason: 'Mobile operator resume', actor: 'mobile' }) },
+      { retryOnNetworkDrop: true }
+    );
   emergencyFlatten = (confirmPhrase: string, reason = 'Mobile emergency flatten') =>
     this.request('/api/system/emergency-flatten', {
       method: 'POST',
       body: JSON.stringify({ confirm_phrase: confirmPhrase, reason, actor: 'mobile' }),
     });
   patchMt5Bot = (botId: string, patch: Record<string, any> | boolean) =>
-    this.request(`/api/bots/${encodeURIComponent(botId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(typeof patch === 'boolean' ? { enabled: patch } : patch),
-    });
-  closePosition = (positionId: string, percent = 100) =>
-    this.request(`/api/positions/${encodeURIComponent(positionId)}/close`, {
-      method: 'POST',
-      body: JSON.stringify({ percent }),
-    });
+    this.request(
+      `/api/bots/${encodeURIComponent(botId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(typeof patch === 'boolean' ? { enabled: patch } : patch),
+      },
+      { retryOnNetworkDrop: true }
+    );
+  closePosition = async (positionId: string, percent = 100) => {
+    try {
+      return await this.request(
+        `/api/positions/${encodeURIComponent(positionId)}/close`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ percent }),
+        },
+        { timeoutMs: 20000, retryOnNetworkDrop: false }
+      );
+    } catch (err: any) {
+      if (err instanceof JervisAuthError) throw err;
+      const msg = String(err?.message || '').toLowerCase();
+      const isNetworkDrop =
+        err?.name === 'TypeError' ||
+        err?.name === 'AbortError' ||
+        msg.includes('load failed') ||
+        msg.includes('failed to fetch') ||
+        msg.includes('network');
+      if (!isNetworkDrop) throw err;
+
+      // iOS Safari stale HTTP/2 tunnel drop recovery:
+      // 1) Check live `/api/state` on a fresh socket — if the server ALREADY closed it, report success cleanly!
+      await new Promise((r) => window.setTimeout(r, 320));
+      try {
+        const freshState = await this.request('/api/state', undefined, { timeoutMs: 8000, retryOnNetworkDrop: true });
+        const openList: any[] = freshState?.positions || freshState?.open_positions || [];
+        const stillOpen = openList.some((p: any) => String(p.position_id || p.ticket) === String(positionId));
+        if (!stillOpen && percent >= 100) {
+          return { ok: true, recovered: true, state: freshState };
+        }
+      } catch {
+        // proceed to single retry on fresh socket
+      }
+      // 2) Position is still open -> cleanly retry ONCE on the fresh HTTP/2 socket!
+      return await this.request(
+        `/api/positions/${encodeURIComponent(positionId)}/close`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ percent }),
+        },
+        { timeoutMs: 20000, retryOnNetworkDrop: false }
+      );
+    }
+  };
 
   // --- Isolated Bots Lab ---
   getBotsLabStatus = () => this.request('/api/bots-lab/status');
-  startAllLab = () => this.request('/api/bots-lab/start-all', { method: 'POST' });
-  stopAllLab = () => this.request('/api/bots-lab/stop-all', { method: 'POST' });
-  runLabBot = (botId: string) => this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/run-once`, { method: 'POST' });
-  startLabBot = (botId: string) => this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/start`, { method: 'POST' });
-  stopLabBot = (botId: string) => this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/stop`, { method: 'POST' });
+  startAllLab = () => this.request('/api/bots-lab/start-all', { method: 'POST' }, { retryOnNetworkDrop: true });
+  stopAllLab = () => this.request('/api/bots-lab/stop-all', { method: 'POST' }, { retryOnNetworkDrop: true });
+  runLabBot = (botId: string) =>
+    this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/run-once`, { method: 'POST' }, { timeoutMs: 25000 });
+  startLabBot = (botId: string) =>
+    this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/start`, { method: 'POST' }, { retryOnNetworkDrop: true });
+  stopLabBot = (botId: string) =>
+    this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/stop`, { method: 'POST' }, { retryOnNetworkDrop: true });
   getLabBot = (botId: string) => this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}`);
   patchPolymarketConfig = (patch: Record<string, any>) =>
     this.request('/api/bots-lab/polymarket/config', { method: 'PATCH', body: JSON.stringify(patch) });

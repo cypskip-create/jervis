@@ -48,7 +48,14 @@ export function App() {
   const [authNotice, setAuthNotice] = useState('');
   const [autoPairing, setAutoPairing] = useState(false);
 
-  const [state, setState] = useState<any>(null);
+  const [state, setState] = useState<any>(() => {
+    try {
+      const cached = localStorage.getItem('jervis_cached_state_v1');
+      return cached ? JSON.parse(cached) : null;
+    } catch {
+      return null;
+    }
+  });
   const [marketBundle, setMarketBundle] = useState<MarketFeedBundle>({
     markets: null,
     news: [],
@@ -57,7 +64,14 @@ export function App() {
   });
   const [closedTrades, setClosedTrades] = useState<any[]>([]);
   const [analytics, setAnalytics] = useState<any>(null);
-  const [labStatus, setLabStatus] = useState<any>(null);
+  const [labStatus, setLabStatus] = useState<any>(() => {
+    try {
+      const cached = localStorage.getItem('jervis_cached_lab_v1');
+      return cached ? JSON.parse(cached) : null;
+    } catch {
+      return null;
+    }
+  });
   const [wallStatus, setWallStatus] = useState<any>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [streamLive, setStreamLive] = useState(false);
@@ -101,30 +115,15 @@ export function App() {
         if (opts?.forceMt5Sync) {
           await api.forceSync().catch(() => null);
         }
-        const [st, lab, wall, mkts, newsRes, predRes, tradesRes, analyticsRes, fgRes] = await Promise.all([
-          api.getState(),
-          api.getBotsLabStatus().catch(() => null),
-          api.getWallStatus().catch(() => null),
-          api.getMarkets().catch(() => null),
-          api.getNews(35).catch(() => null),
-          api.getPredictions().catch(() => null),
-          api.getClosedTrades(20).catch(() => null),
-          api.getAnalytics().catch(() => null),
-          api.getFearGreed().catch(() => null),
-        ]);
+        // STAGE 1 (Critical Fast Paint <250ms): ONLY await `/api/state` so Home renders instantaneously!
+        const st = await api.getState();
         setState(st);
         setLastSyncedAt(Date.now());
-        if (lab) setLabStatus(lab);
-        if (wall) setWallStatus(wall);
-        if (tradesRes?.trades) setClosedTrades(tradesRes.trades);
-        if (analyticsRes?.analytics) setAnalytics(analyticsRes.analytics);
-        if (fgRes?.fear_greed) setFearGreed(fgRes.fear_greed);
-        setMarketBundle((prev) => ({
-          markets: mkts?.markets ?? prev.markets,
-          news: Array.isArray(newsRes?.headlines) ? newsRes.headlines : prev.news,
-          predictions: predRes?.predictions ?? prev.predictions,
-          liveTicks: prev.liveTicks,
-        }));
+        try {
+          localStorage.setItem('jervis_cached_state_v1', JSON.stringify(st));
+        } catch {
+          // ignore storage quota
+        }
         setAuthNeeded(false);
         setAuthNotice('');
         if (sessionRef.current.status === 'OFFLINE') {
@@ -136,7 +135,34 @@ export function App() {
           setSession(recovered);
           saveConnectSession(recovered);
         }
+        setRefreshing(false);
+
+        // STAGE 2 (Non-Blocking Parallel Background Hydration): Never stalls the UI or reconnection!
+        void api.getBotsLabStatus().then((lab) => {
+          if (lab) {
+            setLabStatus(lab);
+            try {
+              localStorage.setItem('jervis_cached_lab_v1', JSON.stringify(lab));
+            } catch {
+              // ignore
+            }
+          }
+        }).catch(() => null);
+        void api.getWallStatus().then((wall) => { if (wall) setWallStatus(wall); }).catch(() => null);
+        void api.getClosedTrades(20).then((tr) => { if (tr?.trades) setClosedTrades(tr.trades); }).catch(() => null);
+        void api.getAnalytics().then((an) => { if (an?.analytics) setAnalytics(an.analytics); }).catch(() => null);
+        void api.getFearGreed().then((fg) => { if (fg?.fear_greed) setFearGreed(fg.fear_greed); }).catch(() => null);
+        void api.getMarkets().then((mkts) => {
+          if (mkts?.markets) setMarketBundle((prev) => ({ ...prev, markets: mkts.markets }));
+        }).catch(() => null);
+        void api.getNews(35).then((newsRes) => {
+          if (Array.isArray(newsRes?.headlines)) setMarketBundle((prev) => ({ ...prev, news: newsRes.headlines }));
+        }).catch(() => null);
+        void api.getPredictions().then((predRes) => {
+          if (predRes?.predictions) setMarketBundle((prev) => ({ ...prev, predictions: predRes.predictions }));
+        }).catch(() => null);
       } catch (err: any) {
+        setRefreshing(false);
         if (err instanceof JervisAuthError) {
           setAuthNeeded(true);
           setStreamLive(false);
@@ -152,8 +178,6 @@ export function App() {
           setSession(offline);
           setStreamLive(false);
         }
-      } finally {
-        setRefreshing(false);
       }
     },
     [api]
@@ -248,11 +272,11 @@ export function App() {
     let cancelled = false;
     let inFlight = false;
 
-    const tryReconnect = async () => {
+    const tryReconnect = async (hintTunnelUrl?: string) => {
       if (cancelled || inFlight || document.visibilityState === 'hidden') return;
       inFlight = true;
       try {
-        const probed = await probeAndSelectBestRoute(sessionRef.current);
+        const probed = await probeAndSelectBestRoute(sessionRef.current, hintTunnelUrl);
         if (!cancelled && probed.status !== 'OFFLINE') {
           sessionRef.current = probed;
           setSession(probed);
@@ -265,15 +289,15 @@ export function App() {
       }
     };
 
-    // 1) Instant sub-50ms WebSocket push wake-up from Cloudflare Durable Object
-    const stopWatch = watchHostOnline(sessionRef.current, () => {
-      void tryReconnect();
+    // 1) Instant sub-50ms WebSocket push wake-up from Cloudflare Durable Object (probes pushed tunnelUrl directly!)
+    const stopWatch = watchHostOnline(sessionRef.current, (upd) => {
+      void tryReconnect(upd?.tunnelUrl);
     });
 
-    // 2) Fast 2s fallback poll in case WebSockets are restricted on cellular/corporate Wi-Fi
+    // 2) Fast 1.5s fallback poll in case WebSockets are restricted on cellular/corporate Wi-Fi
     const timer = window.setInterval(() => {
       void tryReconnect();
-    }, 2000);
+    }, 1500);
 
     return () => {
       cancelled = true;
@@ -281,6 +305,19 @@ export function App() {
       window.clearInterval(timer);
     };
   }, [authNeeded, session.status, refreshAll, showToast]);
+
+  // Foreground HTTP/2 socket keepalive (every 25s) so iOS Safari's tunnel connection stays warm
+  // and NEVER throws `Load failed` when you tap Close Position or Pause!
+  useEffect(() => {
+    if (authNeeded || session.status === 'OFFLINE' || !session.activeBaseUrl) return;
+    const id = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      const base = (sessionRef.current.activeBaseUrl || '').replace(/\/+$/, '');
+      if (!base) return;
+      fetch(`${base}/api/connect/ping`, { cache: 'no-store', credentials: 'same-origin' }).catch(() => null);
+    }, 25000);
+    return () => window.clearInterval(id);
+  }, [authNeeded, session.status, session.activeBaseUrl]);
 
   // Real-time SSE stream listening to ALL named events (`state`, `quotes_tick`, `news_tick`) + auto-reconnect
   useEffect(() => {

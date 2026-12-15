@@ -418,8 +418,9 @@ def create_app(
     supervisor: JervisSupervisor,
     *,
     start_background_loop: bool = True,
+    connect_gateway: JervisConnectGateway | None = None,
 ) -> FastAPI:
-    connect_gateway = JervisConnectGateway(supervisor.config.data_dir / "connect_gateway.db")
+    connect_gateway = connect_gateway or JervisConnectGateway(supervisor.config.data_dir / "connect_gateway.db")
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -491,66 +492,100 @@ def create_app(
         "/api/connect/pair/request",
     })
 
-    @app.middleware("http")
-    async def jervis_connect_remote_guard(request: Request, call_next: Any) -> Any:
-        """T3-Connect-style Remote Auth Guard: zero friction on localhost, strict token/cookie gate on remote/LAN/tunnels."""
-        path = request.url.path
-        if (
-            request.method == "OPTIONS"
-            or not path.startswith("/api/")
-            or path in _PUBLIC_REMOTE_PATHS
-            or path.startswith("/api/connect/pair/poll/")
-        ):
-            return await call_next(request)
+    class _JervisConnectAndCacheMiddleware:
+        """Pure ASGI middleware (replaces Starlette BaseHTTPMiddleware to eliminate `No response returned.` drops on SSE & mobile POSTs)."""
 
-        client_host = request.client.host if request.client else ""
-        has_proxy_hdr = bool(
-            request.headers.get("cf-connecting-ip")
-            or request.headers.get("x-forwarded-for")
-            or request.headers.get("x-jervis-remote")
-        )
-        is_local = client_host in {"127.0.0.1", "::1", "localhost", "testclient"} and not has_proxy_hdr
-        if is_local:
-            return await call_next(request)
+        def __init__(self, asgi_app: Any) -> None:
+            self.asgi_app = asgi_app
 
-        auth_hdr = request.headers.get("authorization", "")
-        token = (
-            auth_hdr[7:].strip()
-            if auth_hdr.lower().startswith("bearer ")
-            else (
-                request.query_params.get("device_token", "").strip()
-                or request.cookies.get("jervis_device_token", "").strip()
+        async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+            if scope.get("type") != "http":
+                await self.asgi_app(scope, receive, send)
+                return
+
+            path = str(scope.get("path") or "")
+            method = str(scope.get("method") or "GET").upper()
+            raw_headers = {
+                k.decode("latin1").lower(): v.decode("latin1")
+                for k, v in (scope.get("headers") or [])
+            }
+
+            # 1. Remote Auth Guard (zero friction on localhost, strict token/cookie gate on LAN/Cloudflare Tunnel)
+            needs_auth = (
+                method != "OPTIONS"
+                and path.startswith("/api/")
+                and path not in _PUBLIC_REMOTE_PATHS
+                and not path.startswith("/api/connect/pair/poll/")
             )
-        )
-        remote_ip = (
-            request.headers.get("cf-connecting-ip")
-            or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-            or client_host
-        )
-        ok, reason, dev = connect_gateway.verify_device_token(token, client_ip=remote_ip)
-        if not ok:
-            return JSONResponse(
-                status_code=401,
-                content={
-                    "ok": False,
-                    "error": "JERVIS_CONNECT_AUTH_REQUIRED",
-                    "reason": reason,
-                    "detail": "Pair this device with the 6-digit code or tap Request Access.",
-                },
-            )
-        request.state.connected_device = dev
-        return await call_next(request)
+            if needs_auth:
+                client = scope.get("client")
+                client_host = str(client[0]) if client else ""
+                has_proxy_hdr = bool(
+                    raw_headers.get("cf-connecting-ip")
+                    or raw_headers.get("x-forwarded-for")
+                    or raw_headers.get("x-jervis-remote")
+                )
+                is_local = client_host in {"127.0.0.1", "::1", "localhost", "testclient"} and not has_proxy_hdr
+                if not is_local:
+                    auth_hdr = raw_headers.get("authorization", "")
+                    token = ""
+                    if auth_hdr.lower().startswith("bearer "):
+                        token = auth_hdr[7:].strip()
+                    else:
+                        qs = (scope.get("query_string") or b"").decode("latin1")
+                        if "device_token=" in qs:
+                            from urllib.parse import parse_qs
 
-    @app.middleware("http")
-    async def no_stale_static_cache(request: Request, call_next: Any) -> Any:
-        response = await call_next(request)
-        path = request.url.path
-        if path.startswith("/api/") and path != "/api/stream":
-            response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-            response.headers["Pragma"] = "no-cache"
-        elif path == "/" or path.startswith("/static/") or path.startswith("/mobile"):
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
-        return response
+                            token = (parse_qs(qs).get("device_token") or [""])[0].strip()
+                        if not token and "cookie" in raw_headers:
+                            for part in raw_headers["cookie"].split(";"):
+                                k_c, _, v_c = part.strip().partition("=")
+                                if k_c == "jervis_device_token" and v_c.strip():
+                                    token = v_c.strip()
+                                    break
+                    remote_ip = (
+                        raw_headers.get("cf-connecting-ip")
+                        or raw_headers.get("x-forwarded-for", "").split(",")[0].strip()
+                        or client_host
+                    )
+                    ok, reason, dev = connect_gateway.verify_device_token(token, client_ip=remote_ip)
+                    if not ok:
+                        resp = JSONResponse(
+                            status_code=401,
+                            content={
+                                "ok": False,
+                                "error": "JERVIS_CONNECT_AUTH_REQUIRED",
+                                "reason": reason,
+                                "detail": "Pair this device with the 6-digit code or tap Request Access.",
+                            },
+                            headers={
+                                "Access-Control-Allow-Origin": "*",
+                                "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+                            },
+                        )
+                        await resp(scope, receive, send)
+                        return
+                    scope.setdefault("state", {})["connected_device"] = dev
+
+            # 2. Inject strict no-store cache headers on API responses (fixes iOS Safari stale response cache!)
+            async def _send_with_cache_headers(message: dict[str, Any]) -> None:
+                if message.get("type") == "http.response.start":
+                    hdrs = list(message.get("headers") or [])
+                    existing_keys = {k.lower() for k, _ in hdrs}
+                    if path.startswith("/api/") and path != "/api/stream":
+                        if b"cache-control" not in existing_keys:
+                            hdrs.append((b"cache-control", b"no-store, no-cache, must-revalidate, max-age=0"))
+                        if b"pragma" not in existing_keys:
+                            hdrs.append((b"pragma", b"no-cache"))
+                    elif path == "/" or path.startswith("/static/") or path.startswith("/mobile"):
+                        if b"cache-control" not in existing_keys:
+                            hdrs.append((b"cache-control", b"no-cache, must-revalidate"))
+                    message = {**message, "headers": hdrs}
+                await send(message)
+
+            await self.asgi_app(scope, receive, _send_with_cache_headers)
+
+    app.add_middleware(_JervisConnectAndCacheMiddleware)
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")

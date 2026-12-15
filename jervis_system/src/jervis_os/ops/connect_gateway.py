@@ -218,6 +218,7 @@ class JervisConnectGateway:
         self._lock = threading.RLock()
         self._tunnel_proc: subprocess.Popen[str] | None = None
         self._tunnel_live_url: str = os.getenv("JERVIS_TUNNEL_URL", "").strip()
+        self._tunnel_verified_url: str = self._tunnel_live_url
         self._tunnel_error: str = ""
         self._beacon_stop = threading.Event()
         self._beacon_thread: threading.Thread | None = None
@@ -763,6 +764,7 @@ class JervisConnectGateway:
                 }
             self._tunnel_error = ""
             self._tunnel_live_url = ""
+            self._tunnel_verified_url = ""
             popen_kwargs: dict[str, Any] = {
                 "stdout": subprocess.PIPE,
                 "stderr": subprocess.STDOUT,
@@ -788,19 +790,59 @@ class JervisConnectGateway:
             )
             self._tunnel_proc = proc
 
-            def _verify_and_beacon(candidate_url: str) -> None:
-                """Wait until Cloudflare's edge actually routes 200 OK before notifying phone (prevents iOS NXDOMAIN cache)."""
-                ping_url = f"{candidate_url.rstrip('/')}/api/connect/ping"
-                deadline_v = time.monotonic() + 7.0
-                while time.monotonic() < deadline_v and not self._beacon_stop.is_set():
+            def _is_dns_globally_propagated(hostname: str) -> bool:
+                """Verify via Google/Cloudflare DoH that the fresh trycloudflare hostname resolves globally (prevents iOS 120s NXDOMAIN cache!)."""
+                for doh_url in (
+                    f"https://dns.google/resolve?name={urllib.parse.quote(hostname)}&type=A",
+                    f"https://cloudflare-dns.com/dns-query?name={urllib.parse.quote(hostname)}&type=A",
+                ):
                     try:
-                        req = urllib.request.Request(ping_url, headers={"User-Agent": "JervisConnect/2.0"})
-                        with urllib.request.urlopen(req, timeout=1.5) as resp:
-                            if 200 <= resp.status < 300:
-                                break
+                        req = urllib.request.Request(
+                            doh_url,
+                            headers={"Accept": "application/dns-json", "User-Agent": "JervisConnect/2.0"},
+                        )
+                        with urllib.request.urlopen(req, timeout=2.0) as resp:
+                            if resp.status == 200:
+                                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                                if int(data.get("Status", 3)) == 0 and data.get("Answer"):
+                                    return True
+                                return False
                     except Exception:
-                        time.sleep(0.25)
-                self.push_discovery_heartbeat(online=True)
+                        continue
+                return True  # DoH unreachable -> rely on direct HTTPS 200 OK check
+
+            def _verify_and_beacon(candidate_url: str) -> None:
+                """Wait until BOTH global DNS resolves AND HTTPS `/api/connect/ping` returns 200 OK before notifying phone!"""
+                parsed = urllib.parse.urlparse(candidate_url)
+                hostname = parsed.hostname or ""
+                ping_url = f"{candidate_url.rstrip('/')}/api/connect/ping"
+                deadline_v = time.monotonic() + 25.0
+                http_ok = False
+                dns_ok = False
+                while time.monotonic() < deadline_v and not self._beacon_stop.is_set():
+                    if not http_ok:
+                        try:
+                            req = urllib.request.Request(ping_url, headers={"User-Agent": "JervisConnect/2.0"})
+                            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                                if 200 <= resp.status < 300:
+                                    http_ok = True
+                        except Exception:
+                            pass
+                    if http_ok and not dns_ok and hostname:
+                        dns_ok = _is_dns_globally_propagated(hostname)
+                    if http_ok and (dns_ok or not hostname):
+                        with self._lock:
+                            if self._tunnel_live_url == candidate_url:
+                                self._tunnel_verified_url = candidate_url
+                        self.push_discovery_heartbeat(online=True)
+                        return
+                    time.sleep(0.35)
+                # Fallback if local check succeeded even if external DoH timed out
+                if http_ok:
+                    with self._lock:
+                        if self._tunnel_live_url == candidate_url:
+                            self._tunnel_verified_url = candidate_url
+                    self.push_discovery_heartbeat(online=True)
 
             def _watch_stdout() -> None:
                 if proc.stdout is None:
@@ -841,6 +883,7 @@ class JervisConnectGateway:
                     self._tunnel_proc.kill()
             self._tunnel_proc = None
             self._tunnel_live_url = ""
+            self._tunnel_verified_url = ""
         return {"running": False, "url": ""}
 
     def _publish_code_to_discovery(self, code: str, discovery_url: str, primary_url: str) -> None:
@@ -878,7 +921,10 @@ class JervisConnectGateway:
         secret = self._get_beacon_secret()
         lan_ip = _detect_lan_ipv4()
         ts_ip = _detect_tailscale_ip()
-        tunnel_url = self._tunnel_live_url or ident.get("custom_tunnel_url") or ""
+        # NEVER beacon an unverified brand-new trycloudflare hostname (avoids iOS 120s NXDOMAIN negative DNS cache!)
+        tunnel_url = self._tunnel_verified_url or ident.get("custom_tunnel_url") or ""
+        if online and not tunnel_url and self._tunnel_live_url:
+            return False
         payload = {
             "host_id": ident["host_id"],
             "host_name": ident["host_name"],
@@ -922,11 +968,11 @@ class JervisConnectGateway:
                         proc_dead = self._tunnel_proc is None or self._tunnel_proc.poll() is not None
                         if proc_dead:
                             self.start_cloudflare_quick_tunnel(auto_install=True)
-                    if self._tunnel_live_url or not auto_tunnel:
+                    if self._tunnel_verified_url or not auto_tunnel:
                         self.push_discovery_heartbeat(online=True)
                 except Exception:
                     pass
-                self._beacon_stop.wait(15.0)
+                self._beacon_stop.wait(12.0)
 
         self._beacon_thread = threading.Thread(target=_loop, name="jervis-connect-beacon", daemon=True)
         self._beacon_thread.start()

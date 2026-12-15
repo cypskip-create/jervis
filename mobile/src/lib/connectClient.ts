@@ -210,7 +210,7 @@ export function clearConnectToken(session: ConnectSession): ConnectSession {
   return next;
 }
 
-export async function probeRoute(url: string, timeoutMs = 3500): Promise<{
+export async function probeRoute(url: string, timeoutMs = 2200): Promise<{
   ok: boolean;
   latencyMs: number | null;
   hostId?: string;
@@ -393,11 +393,70 @@ export function watchHostOnline(
   };
 }
 
-export async function probeAndSelectBestRoute(session: ConnectSession): Promise<ConnectSession> {
-  // First consult Cloudflare discovery registry (if configured) to pick up any fresh tunnel URL from Desktop App
-  const hydrated = await resolveHostFromDiscovery(session);
+export async function probeAndSelectBestRoute(
+  session: ConnectSession,
+  hintTunnelUrl?: string
+): Promise<ConnectSession> {
   const pageIsHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
+  const curUrl = session.activeBaseUrl ? normalizeHostUrl(session.activeBaseUrl) : '';
+  const hintClean = hintTunnelUrl ? normalizeHostUrl(hintTunnelUrl) : '';
 
+  // FAST PATH 1: If WebSocket push gave us a fresh verified tunnel URL, probe it directly in 1 single round-trip!
+  if (hintClean && (!pageIsHttps || hintClean.startsWith('https://'))) {
+    const pHint = await probeRoute(hintClean, 2500);
+    if (pHint.ok) {
+      const nextRoutes: HostRoute[] = [
+        {
+          id: 'cloudflare_tunnel',
+          kind: 'CLOUDFLARE_TUNNEL',
+          label: 'Cloudflare Tunnel',
+          url: hintClean,
+          priority: 1,
+          encrypted: hintClean.startsWith('https://'),
+          healthy: true,
+          latencyMs: pHint.latencyMs,
+        },
+        ...(session.routes || []).filter((r) => !r.url.includes('trycloudflare.com') && normalizeHostUrl(r.url) !== hintClean),
+      ];
+      const next: ConnectSession = {
+        ...session,
+        activeBaseUrl: hintClean,
+        activeRouteKind: hintClean.startsWith('https://') ? 'CLOUDFLARE_TUNNEL' : 'DIRECT_LAN',
+        latencyMs: pHint.latencyMs,
+        hostId: pHint.hostId || session.hostId,
+        hostName: pHint.hostName || session.hostName,
+        routes: nextRoutes,
+        status: session.deviceToken ? 'ACTIVE' : 'LOCAL',
+      };
+      saveConnectSession(next);
+      return next;
+    }
+  }
+
+  // FAST PATH 2: Race current activeBaseUrl IN PARALLEL with Cloudflare Worker discovery!
+  // If Desktop stayed open while phone was closed, activeBaseUrl succeeds in ~150ms immediately!
+  const canProbeCurrent = Boolean(curUrl) && (!pageIsHttps || curUrl.startsWith('https://'));
+  const curProbePromise: Promise<{ ok: boolean; latencyMs: number | null; hostId?: string; hostName?: string }> =
+    canProbeCurrent ? probeRoute(curUrl, 2000) : Promise.resolve({ ok: false, latencyMs: null });
+  const discPromise = resolveHostFromDiscovery(session);
+
+  const curRes = await curProbePromise;
+  if (curRes.ok) {
+    const next: ConnectSession = {
+      ...session,
+      activeBaseUrl: curUrl,
+      activeRouteKind: curUrl.startsWith('https://') ? 'CLOUDFLARE_TUNNEL' : 'DIRECT_LAN',
+      latencyMs: curRes.latencyMs,
+      hostId: curRes.hostId || session.hostId,
+      hostName: curRes.hostName || session.hostName,
+      status: session.status === 'OFFLINE' ? (session.deviceToken ? 'ACTIVE' : 'LOCAL') : session.status,
+    };
+    saveConnectSession(next);
+    return next;
+  }
+
+  // Current URL failed (laptop restarted with a new tunnel URL) -> discovery already finished in parallel!
+  const hydrated = await discPromise;
   const rawCandidates = hydrated.routes.length
     ? hydrated.routes
     : [
@@ -415,11 +474,14 @@ export async function probeAndSelectBestRoute(session: ConnectSession): Promise<
   const candidates = pageIsHttps
     ? rawCandidates.filter((r) => r.url.startsWith('https://'))
     : rawCandidates;
-  const toProbe = candidates.length ? candidates : rawCandidates;
+  // Skip re-probing the curUrl we just proved dead milliseconds ago
+  const toProbe = (candidates.length ? candidates : rawCandidates).filter(
+    (r) => !canProbeCurrent || normalizeHostUrl(r.url) !== curUrl
+  );
 
   const probed = await Promise.all(
     toProbe.map(async (r) => {
-      const p = await probeRoute(r.url);
+      const p = await probeRoute(r.url, 2500);
       return {
         ...r,
         healthy: p.ok,
