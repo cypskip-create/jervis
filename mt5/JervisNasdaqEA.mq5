@@ -12,9 +12,9 @@
 //|           jervis_trade_reasons.log) + USD News & D1-ATR Shock    |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "3.16"
+#property version   "3.17"
 #property strict
-#property description "Institutional NASDAQ-100 EA v3.16: Post-IB Crabel, Connors D1 Dip-Buy (UTC+0 Sunday-safe & bar-age retry), H1 Donchian, Price-Drift Guard, Calendar/BrokerNow Isolation, Full SL/TP Loss Tracking & ECN Safety."
+#property description "Institutional NASDAQ-100 EA v3.17: Post-IB Crabel, Connors D1 Dip-Buy, H1 Donchian with Grade-Scaled Risk (B=0.25%, A=0.50%, A+=1.00%), Wicky-Close Downgrade, Price-Drift Guard & ECN Safety."
 
 #include <Trade\Trade.mqh>
 
@@ -34,7 +34,11 @@ input int    InpTesterGmtOffsetHours  = 0;        // Strategy Tester only: broke
 
 //--- 2. Risk & Portfolio Guardrails
 input group "=== 2. Risk & Portfolio Limits ==="
-input double InpRiskPercent           = 0.50;     // Risk per trade (% of equity; 0.50%-1.00% supported by <3% DD)
+input double InpRiskPercent           = 0.50;     // Base risk per trade (% of equity; used when grade scaling off or as dashboard throttle reference)
+input bool   InpEnableGradeRiskScale  = true;     // Scale risk % by setup grade (B=0.25%, A=0.50%, A+=1.00%)
+input double InpRiskGradeB            = 0.25;     // Risk % for Grade B setups
+input double InpRiskGradeA            = 0.50;     // Risk % for Grade A setups
+input double InpRiskGradeAPlus        = 1.00;     // Risk % for Grade A+ setups
 input int    InpMaxOpenPositions      = 2;        // Max simultaneous NASDAQ positions (max 1 per engine)
 input int    InpMaxLossesPerDay       = 2;        // Daily losing-trade lockout (0 = off)
 input double InpMaxDailyLossPercent   = 2.0;      // Daily realized loss stop (% of balance)
@@ -441,7 +445,7 @@ void WriteHeartbeatToBridge(const bool force = false, const string override_stat
                 : StringFormat("NAS100 | Open:%d | %s", open_cnt, g_status);
 
    string json = StringFormat(
-      "{\"bot_id\":\"nasdaq_core\",\"version\":\"3.16\",\"asset_class\":\"indices\","
+      "{\"bot_id\":\"nasdaq_core\",\"version\":\"3.17\",\"asset_class\":\"indices\","
       "\"status\":\"%s\",\"mode\":\"%s\",\"broker_connected\":%s,\"algo_trading_enabled\":%s,"
       "\"open_positions\":%d,\"ack_config_version\":%d,\"effective_risk_pct\":%.4f,"
       "\"last_message\":\"%s\",\"timestamp\":\"%s\"}",
@@ -1424,7 +1428,7 @@ bool ExecuteNasdaqEntry(const datetime ny_now, const int eng, const int side,
       return false;
      }
 
-   double vol = CalculateRiskVolume(side, entry, sl);
+   double vol = CalculateRiskVolume(side, entry, sl, grade);
    if(vol <= 0.0)
      {
       g_status = "blocked: min lot exceeds risk budget";
@@ -1457,7 +1461,7 @@ bool ExecuteNasdaqEntry(const datetime ny_now, const int eng, const int side,
             LogNqTradeReasonToBridge(ticket, grade, entry_reason);
         }
       g_status = StringFormat("OPENED %s %.2f lots [%s %s]", side == 1 ? "BUY" : "SELL", vol, grade, tag);
-      PrintFormat("Jervis NASDAQ v3.16 OPENED %s %s #%I64u vol=%.2f entry=%.*f SL=%.*f TP=%.*f | [%s] %s",
+      PrintFormat("Jervis NASDAQ v3.17 OPENED %s %s #%I64u vol=%.2f entry=%.*f SL=%.*f TP=%.*f | [%s] %s",
                   side == 1 ? "BUY" : "SELL", g_symbol, ticket, vol, digits, fill_entry, digits, fill_sl, digits, fill_tp,
                   grade, (entry_reason != "" ? entry_reason : tag));
       ReleaseExecutionMutex(g_exec_mutex_key);
@@ -1648,8 +1652,11 @@ void ScanH1Engines(const datetime ny_now)
          if(h1[1].close > ny_open + thr && h1[1].close > h1[1].open && d1[0].close > d1_e200[0])
            {
             any_signal_attempted = true;
-            string why = StringFormat("Crabel Post-IB NY BUY | > NY Open + %.2fx D1_ATR | D1>EMA200 | 15:50 ET EOD", InpCrabelAtrMult);
-            if(ExecuteNasdaqEntry(bar_close_ny, ENG_CRABEL, 1, crabel_sl, InpCrabelTargetRR, closed_bar, "CRABEL", "A+", why, h1[1].close, h1[0].time))
+            double rng_b = MathMax(h1[1].high - h1[1].low, 1e-9);
+            double clv_b = (h1[1].close - h1[1].low) / rng_b;
+            string grd_b = (clv_b >= 0.55) ? "A+" : "A";
+            string why = StringFormat("Crabel Post-IB NY BUY | > NY Open + %.2fx D1_ATR | D1>EMA200 | CLV=%.2f | 15:50 ET EOD", InpCrabelAtrMult, clv_b);
+            if(ExecuteNasdaqEntry(bar_close_ny, ENG_CRABEL, 1, crabel_sl, InpCrabelTargetRR, closed_bar, "CRABEL", grd_b, why, h1[1].close, h1[0].time))
               {
                g_crabel_traded_day = today_key;
                if(!MQLInfoInteger(MQL_TESTER) && g_crabel_day_key != "")
@@ -1660,8 +1667,11 @@ void ScanH1Engines(const datetime ny_now)
          else if(h1[1].close < ny_open - thr && h1[1].close < h1[1].open && d1[0].close < d1_e50[0])
            {
             any_signal_attempted = true;
-            string why = StringFormat("Crabel Post-IB NY SELL | < NY Open - %.2fx D1_ATR | D1<EMA50 | 15:50 ET EOD", InpCrabelAtrMult);
-            if(ExecuteNasdaqEntry(bar_close_ny, ENG_CRABEL, -1, crabel_sl, InpCrabelTargetRR, closed_bar, "CRABEL", "A", why, h1[1].close, h1[0].time))
+            double rng_s = MathMax(h1[1].high - h1[1].low, 1e-9);
+            double clv_s = (h1[1].high - h1[1].close) / rng_s;
+            string grd_s = (clv_s >= 0.55) ? "A" : "B";
+            string why = StringFormat("Crabel Post-IB NY SELL | < NY Open - %.2fx D1_ATR | D1<EMA50 | CLV=%.2f | 15:50 ET EOD", InpCrabelAtrMult, clv_s);
+            if(ExecuteNasdaqEntry(bar_close_ny, ENG_CRABEL, -1, crabel_sl, InpCrabelTargetRR, closed_bar, "CRABEL", grd_s, why, h1[1].close, h1[0].time))
               {
                g_crabel_traded_day = today_key;
                if(!MQLInfoInteger(MQL_TESTER) && g_crabel_day_key != "")
@@ -1693,17 +1703,23 @@ void ScanH1Engines(const datetime ny_now)
          if(d1_dir == 1 && h1[1].close > weekly_open && h1[1].close > hi_n && h1[2].close <= prev_hi && h1[1].close > h1[1].open)
            {
             any_signal_attempted = true;
-            string why = StringFormat("Post-IB H1 Donchian(%d) BUY | D1 EMA20>50 + Above Weekly Open -> %.2fR TP",
-                                      InpDonchianPeriod, don_tp);
-            if(!ExecuteNasdaqEntry(bar_close_ny, ENG_DONCHIAN, 1, InpDonchianSlH1AtrMult * a1, don_tp, closed_bar, "DONCHIAN", "A+", why, h1[1].close, h1[0].time) && g_last_entry_transient)
+            double rng_db = MathMax(h1[1].high - h1[1].low, 1e-9);
+            double clv_db = (h1[1].close - h1[1].low) / rng_db;
+            string grd_db = (clv_db >= 0.55) ? "A+" : "A";
+            string why = StringFormat("Post-IB H1 Donchian(%d) BUY | D1 EMA20>50 + Weekly Open | CLV=%.2f -> %.2fR TP",
+                                      InpDonchianPeriod, clv_db, don_tp);
+            if(!ExecuteNasdaqEntry(bar_close_ny, ENG_DONCHIAN, 1, InpDonchianSlH1AtrMult * a1, don_tp, closed_bar, "DONCHIAN", grd_db, why, h1[1].close, h1[0].time) && g_last_entry_transient)
                any_transient_retry = true;
            }
          else if(d1_dir == -1 && h1[1].close < weekly_open && h1[1].close < lo_n && h1[2].close >= prev_lo && h1[1].close < h1[1].open)
            {
             any_signal_attempted = true;
-            string why = StringFormat("Post-IB H1 Donchian(%d) SELL | D1 EMA20<50 + Below Weekly Open -> %.2fR TP",
-                                      InpDonchianPeriod, don_tp);
-            if(!ExecuteNasdaqEntry(bar_close_ny, ENG_DONCHIAN, -1, InpDonchianSlH1AtrMult * a1, don_tp, closed_bar, "DONCHIAN", "A", why, h1[1].close, h1[0].time) && g_last_entry_transient)
+            double rng_ds = MathMax(h1[1].high - h1[1].low, 1e-9);
+            double clv_ds = (h1[1].high - h1[1].close) / rng_ds;
+            string grd_ds = (clv_ds >= 0.55) ? "A" : "B";
+            string why = StringFormat("Post-IB H1 Donchian(%d) SELL | D1 EMA20<50 + Weekly Open | CLV=%.2f -> %.2fR TP",
+                                      InpDonchianPeriod, clv_ds, don_tp);
+            if(!ExecuteNasdaqEntry(bar_close_ny, ENG_DONCHIAN, -1, InpDonchianSlH1AtrMult * a1, don_tp, closed_bar, "DONCHIAN", grd_ds, why, h1[1].close, h1[0].time) && g_last_entry_transient)
                any_transient_retry = true;
            }
         }
@@ -1868,7 +1884,34 @@ double ClosedTradingPnl(const datetime since)
    return total;
   }
 
-double CalculateRiskVolume(const int dir, const double entry, const double sl)
+double EffectiveGradeRiskPct(const string grade)
+  {
+   double target = InpRiskPercent;
+   if(InpEnableGradeRiskScale)
+     {
+      if(grade == "A+")      target = InpRiskGradeAPlus;
+      else if(grade == "A")  target = InpRiskGradeA;
+      else                   target = InpRiskGradeB;
+     }
+   if(g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0)
+     {
+      if(g_ctrl_effective_risk_pct <= 0.0) return 0.0;
+      if(InpEnableGradeRiskScale)
+        {
+         double ref = MathMax(0.10, InpRiskPercent);
+         if(g_ctrl_effective_risk_pct < ref)
+            target *= (g_ctrl_effective_risk_pct / ref);
+        }
+      else
+        {
+         target = MathMin(g_ctrl_effective_risk_pct, InpRiskPercent * 1.5);
+        }
+     }
+   double max_cap = InpEnableGradeRiskScale ? MathMax(1.00, InpRiskGradeAPlus) : MathMax(1.00, InpRiskPercent * 1.5);
+   return MathMin(target, max_cap);
+  }
+
+double CalculateRiskVolume(const int dir, const double entry, const double sl, const string grade = "A")
   {
    double loss_per_lot = 0.0;
    ENUM_ORDER_TYPE otype = (dir == 1) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -1887,12 +1930,8 @@ double CalculateRiskVolume(const int dir, const double entry, const double sl)
 
    double equity    = AccountInfoDouble(ACCOUNT_EQUITY);
    double free_mgn  = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
-   double eff_risk  = InpRiskPercent;
-   if(g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0)
-     {
-      if(g_ctrl_effective_risk_pct <= 0.0) return 0.0;
-      eff_risk = MathMin(g_ctrl_effective_risk_pct, InpRiskPercent * 1.5);
-     }
+   double eff_risk  = EffectiveGradeRiskPct(grade);
+   if(eff_risk <= 0.0) return 0.0;
    double risk_cash = equity * (eff_risk / 100.0);
    double raw_vol   = risk_cash / loss_per_lot;
 
@@ -1949,7 +1988,7 @@ void RenderDashboard(const datetime ny_now)
    string next_h1_str = StringFormat("%02dm %02ds", rem_sec / 60, rem_sec % 60);
    double disp_risk = (g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0) ? MathMin(g_ctrl_effective_risk_pct, InpRiskPercent * 1.5) : InpRiskPercent;
 
-   string out = StringFormat("JERVIS NASDAQ-100 EA v3.16 | %s | %s | %s\n",
+   string out = StringFormat("JERVIS NASDAQ-100 EA v3.17 | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str, run_str);
    if(g_multi_chart_warn)
       out += "WARNING: Duplicate NASDAQ EA chart detected! Keep on ONE chart only.\n";

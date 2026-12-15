@@ -19,9 +19,9 @@
 //|   * Tier-1 News Exit Guard: ignores routine bond auctions        |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "4.34"
+#property version   "4.35"
 #property strict
-#property description "Jarvis Scalper v4.34: Tri-Session M15 VolExp Runner with Smart Trend-Intact Hold, Price-Drift Guard, BrokerNow/Calendar Clock Isolation, Full SL/TP Loss Tracking & ECN Safety."
+#property description "Jarvis Scalper v4.35: Tri-Session M15 VolExp Runner with Grade-Scaled Risk (B=0.25%, A=0.50%, A+=1.00%), Smart Trend-Intact Hold, Live Pair Telemetry, Price-Drift Guard & ECN Safety."
 
 #include <Trade\Trade.mqh>
 
@@ -41,7 +41,11 @@ input int    InpTesterGmtOffsetHours  = 0;       // Strategy Tester only: broker
 
 //--- 2. Risk & Portfolio Guardrails ($1,000 Small-Account Compatible)
 input group "=== 2. Risk & Portfolio Guardrails ($1k Compatible) ==="
-input double InpV4RiskPercent         = 1.00;    // Risk per trade (% of equity; 1.0% = $10 on $1,000)
+input double InpV4RiskPercent         = 0.50;    // Base risk per trade (% of equity; used when grade scaling off or as dashboard throttle reference)
+input bool   InpEnableGradeRiskScale  = true;    // Scale risk % by setup grade (B=0.25%, A=0.50%, A+=1.00%)
+input double InpRiskGradeB            = 0.25;    // Risk % for Grade B setups
+input double InpRiskGradeA            = 0.50;    // Risk % for Grade A setups
+input double InpRiskGradeAPlus        = 1.00;    // Risk % for Grade A+ setups
 input bool   InpV4AllowMinLotFallback = true;    // Small-account helper: allow broker min-lot (0.01) if risk <= cap
 input double InpV4MaxMinLotRiskPct    = 2.20;    // Max equity % allowed when min-lot fallback fires (e.g. Gold on $1k)
 input int    InpV4MaxOpenFX           = 2;       // Max simultaneous FX positions (Gold has its own independent slot)
@@ -169,6 +173,8 @@ struct ScalpCandidate
    double   tp;
    double   sl_dist;
    double   score;
+   int      conf_score;
+   string   conf_grade;
    string   rationale;
   };
 
@@ -528,15 +534,25 @@ void WriteHeartbeatToBridge(const bool force = false, const string override_stat
    double eff_risk = (g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0)
                      ? MathMin(g_ctrl_effective_risk_pct, InpV4RiskPercent * 1.5)
                      : InpV4RiskPercent;
+   string pair_hint = "";
+   for(int m = 0; m < ArraySize(g_markets); m++)
+     {
+      if(!g_markets[m].ready || g_markets[m].status == "") continue;
+      if(StringFind(g_markets[m].status, "Standby") == 0) continue;
+      if(pair_hint != "") pair_hint += " | ";
+      pair_hint += g_markets[m].canonical + ":" + g_markets[m].status;
+      if(StringLen(pair_hint) > 110) break;
+     }
    string msg = (override_note != "")
                 ? override_note
-                : StringFormat("SGE-Gold:%s LDN-JPY:%s NY3:%s | Open:%d",
+                : StringFormat("SGE:%s LDN:%s NY:%s | Open:%d%s",
                                (InpV42EnableAsiaGold && g_ctrl_asia_gold_on) ? "ON" : "OFF",
                                (InpV43EnableLondonJpy && g_ctrl_london_jpy_on) ? "ON" : "OFF",
                                g_ctrl_ny_volexp_on ? "ON" : "OFF",
-                               own_open);
+                               own_open,
+                               (pair_hint != "") ? (" | " + pair_hint) : " | Standby (next session)");
    string json = StringFormat(
-      "{\"bot_id\":\"forex_scalper\",\"version\":\"4.34\",\"asset_class\":\"forex\","
+      "{\"bot_id\":\"forex_scalper\",\"version\":\"4.35\",\"asset_class\":\"forex\","
       "\"status\":\"%s\",\"mode\":\"%s\",\"broker_connected\":%s,\"algo_trading_enabled\":%s,"
       "\"open_positions\":%d,\"ack_config_version\":%d,\"effective_risk_pct\":%.4f,"
       "\"last_message\":\"%s\",\"timestamp\":\"%s\"}\n",
@@ -1978,8 +1994,16 @@ bool EvaluateM15Candidate(const int i, ScalpCandidate &out_cand)
    if(InpV4HardTpR > 0.0)
       tp = NormalizePriceToTick(sym, dir == 1 ? (entry + sl_dist * InpV4HardTpR) : (entry - sl_dist * InpV4HardTpR));
 
-   // Priority score: Gold prioritized first (highest 4-yr PF 1.55-2.09), then expansion momentum
-   double score = (g_markets[i].is_gold ? 90.0 : 75.0) + MathMin(15.0, MathAbs(exp_frac) * 20.0);
+   // Priority score & 5-point institutional grade (A+ = 5/5 -> 1.00%, A = 3-4/5 -> 0.50%, B = <=2/5 -> 0.25%)
+   int conf_score = 0;
+   if(MathAbs(exp_frac) >= k_atr_frac + 0.04) conf_score++;
+   if(d1_er >= 0.35)                          conf_score++;
+   if(clv >= 0.65)                            conf_score++;
+   if(sl_dist > 0.0 && spread <= 0.12 * sl_dist) conf_score++;
+   if(g_markets[i].is_gold || MathAbs(exp_frac) >= 0.30) conf_score++;
+   string conf_grade = (conf_score >= 5) ? "A+" : ((conf_score >= 3) ? "A" : "B");
+
+   double score = (g_markets[i].is_gold ? 90.0 : 75.0) + MathMin(15.0, MathAbs(exp_frac) * 20.0) + conf_score * 2.0;
 
    out_cand.slot_idx   = i;
    out_cand.session_id = sess_id;
@@ -1990,10 +2014,12 @@ bool EvaluateM15Candidate(const int i, ScalpCandidate &out_cand)
    out_cand.tp         = tp;
    out_cand.sl_dist    = sl_dist;
    out_cand.score      = score;
-   out_cand.rationale  = StringFormat("%s VolExp %s: anchor=%.*f move=%+.2f*D1ATR | D1 ER(%d)=%.2f | D1 EMA%d/%d + H4 EMA%d | SL=%.2f*D1ATR",
-                                      sess_tag, dir == 1 ? "LONG" : "SHORT", digits, anchor, exp_frac,
-                                      InpV41DailyErPeriod, d1_er,
-                                      InpV4D1FastEma, InpV4D1SlowEma, InpV4H4EmaPeriod, sl_atr_frac);
+   out_cand.conf_score = conf_score;
+   out_cand.conf_grade = conf_grade;
+   out_cand.rationale  = StringFormat("%s VolExp %s [%s %d/5]: anchor=%.*f move=%+.2f*D1ATR | CLV=%.2f | D1 ER(%d)=%.2f | SL=%.2f*D1ATR",
+                                      sess_tag, dir == 1 ? "LONG" : "SHORT", conf_grade, conf_score,
+                                      digits, anchor, exp_frac, clv,
+                                      InpV41DailyErPeriod, d1_er, sl_atr_frac);
    return true;
   }
 
@@ -2032,7 +2058,7 @@ void ExecuteRankedCandidates(ScalpCandidate &cands[])
       if(!PortfolioRiskGatesPass(canon, sym, g_markets[i].is_gold, dir, gate_reason))
         { g_markets[i].status = "blocked: " + gate_reason; ReleaseExecutionMutex(g_exec_mutex_key); continue; }
 
-      double vol = CalculateRiskVolume(sym, dir, cands[idx].entry, cands[idx].sl);
+      double vol = CalculateRiskVolume(sym, dir, cands[idx].entry, cands[idx].sl, cands[idx].conf_grade);
       if(vol <= 0.0)
         { g_markets[i].status = "blocked: min lot exceeds risk cap"; ReleaseExecutionMutex(g_exec_mutex_key); continue; }
 
@@ -2067,7 +2093,7 @@ void ExecuteRankedCandidates(ScalpCandidate &cands[])
             GlobalVariableSet(StringFormat("JERVIS_SC4_R_%I64u", ticket), actual_r);
             GlobalVariableSet(StringFormat("JERVIS_SC4_PK_%I64u", ticket), fill_entry > 0.0 ? fill_entry : cands[idx].entry);
             GlobalVariableSet(StringFormat("JERVIS_SC4_SESS_%I64u", ticket), (double)cands[idx].session_id);
-            string grade = (cands[idx].score >= 88.0) ? "A+" : "A";
+            string grade = (cands[idx].conf_grade != "") ? cands[idx].conf_grade : "A";
             LogTradeReasonToBridge(ticket, canon, eng_id, grade, cands[idx].rationale);
            }
          string s_name = (cands[idx].session_id == 1) ? "Asia Gold"
@@ -2341,7 +2367,34 @@ int CountTodayTotalLosses()
    return losses;
   }
 
-double CalculateRiskVolume(const string sym, const int dir, const double entry, const double sl)
+double EffectiveGradeRiskPct(const string grade)
+  {
+   double target = InpV4RiskPercent;
+   if(InpEnableGradeRiskScale)
+     {
+      if(grade == "A+")      target = InpRiskGradeAPlus;
+      else if(grade == "A")  target = InpRiskGradeA;
+      else                   target = InpRiskGradeB;
+     }
+   if(g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0)
+     {
+      if(g_ctrl_effective_risk_pct <= 0.0) return 0.0;
+      if(InpEnableGradeRiskScale)
+        {
+         double ref = MathMax(0.10, InpV4RiskPercent);
+         if(g_ctrl_effective_risk_pct < ref)
+            target *= (g_ctrl_effective_risk_pct / ref);
+        }
+      else
+        {
+         target = MathMin(g_ctrl_effective_risk_pct, InpV4RiskPercent * 1.5);
+        }
+     }
+   double max_cap = InpEnableGradeRiskScale ? MathMax(1.00, InpRiskGradeAPlus) : MathMax(1.00, InpV4RiskPercent * 1.5);
+   return MathMin(target, max_cap);
+  }
+
+double CalculateRiskVolume(const string sym, const int dir, const double entry, const double sl, const string grade = "A")
   {
    double loss_per_lot = 0.0;
    ENUM_ORDER_TYPE otype = (dir == 1) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -2359,12 +2412,8 @@ double CalculateRiskVolume(const string sym, const int dir, const double entry, 
 
    double equity    = AccountInfoDouble(ACCOUNT_EQUITY);
    double free_mgn  = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
-   double eff_risk  = InpV4RiskPercent;
-   if(g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0)
-     {
-      if(g_ctrl_effective_risk_pct <= 0.0) return 0.0;
-      eff_risk = MathMin(g_ctrl_effective_risk_pct, InpV4RiskPercent * 1.5);
-     }
+   double eff_risk  = EffectiveGradeRiskPct(grade);
+   if(eff_risk <= 0.0) return 0.0;
    double risk_cash = equity * (eff_risk / 100.0);
    double raw_vol   = risk_cash / loss_per_lot;
 

@@ -17,9 +17,9 @@
 //|            4.00R Trend Target (72h Max Hold) + Tier-1 News Guard |
 //+------------------------------------------------------------------+
 #property copyright "Jervis Trading Systems"
-#property version   "3.25"
+#property version   "3.26"
 #property strict
-#property description "Institutional H1 Donchian(20) Swing EA v3.25 for 6 Trend Leaders (EURUSD, GBPUSD, USDJPY, AUDJPY, USDCHF, XAUUSD). Active 06:00-19:00 UTC (09:00-22:00 EAT / Kenyan time), Price-Drift Guard, Calendar/BrokerNow Clock Isolation, Full SL/TP Loss Tracking & ECN Safety."
+#property description "Institutional H1 Donchian(20) Swing EA v3.26 for 6 Trend Leaders (EURUSD, GBPUSD, USDJPY, AUDJPY, USDCHF, XAUUSD). Grade-Scaled Risk (B=0.25%, A=0.50%, A+=1.00%), Smart Grade-B Trap Filter, Active 06:00-19:00 UTC, Price-Drift Guard & ECN Safety."
 
 #include <Trade\Trade.mqh>
 
@@ -39,7 +39,12 @@ input int    InpTesterGmtOffsetHours  = 0;        // Strategy Tester only: broke
 
 //--- 2. Risk & Portfolio Limits
 input group "=== 2. Risk & Portfolio Limits ==="
-input double InpRiskPercent           = 0.50;     // Risk per trade (% of equity, e.g. 0.50 = 0.5%)
+input double InpRiskPercent           = 0.50;     // Base risk per trade (% of equity; used when grade scaling off or as dashboard throttle reference)
+input bool   InpEnableGradeRiskScale  = true;     // Scale risk % by setup grade (B=0.25%, A=0.50%, A+=1.00%)
+input double InpRiskGradeB            = 0.25;     // Risk % for Grade B (3/5) setups
+input double InpRiskGradeA            = 0.50;     // Risk % for Grade A (4/5) setups
+input double InpRiskGradeAPlus        = 1.00;     // Risk % for Grade A+ (5/5) setups
+input bool   InpBlockGradeBTraps      = true;     // Hard-veto Grade B (3/5) setups with wicky close OR near Weekly S/R
 input int    InpMaxOpenFX             = 3;        // Max simultaneous FX positions (USD dir still capped at 2 + Gold independent!)
 input bool   InpIndependentGoldSlot   = true;     // Allow 1 Gold (XAUUSD) trade independently of FX Major slots
 input int    InpMaxLossesPerSymPerDay = 1;        // Max losing exits per symbol per day (0 = unlimited)
@@ -550,7 +555,7 @@ void WriteHeartbeatToBridge(const bool force = false, const string override_stat
                 : StringFormat("H1 Donchian | Pairs:%d | Open:%d", ArraySize(g_markets), open_cnt);
 
    string json = StringFormat(
-      "{\"bot_id\":\"forex_core\",\"version\":\"3.25\",\"asset_class\":\"forex\","
+      "{\"bot_id\":\"forex_core\",\"version\":\"3.26\",\"asset_class\":\"forex\","
       "\"status\":\"%s\",\"mode\":\"%s\",\"broker_connected\":%s,\"algo_trading_enabled\":%s,"
       "\"open_positions\":%d,\"ack_config_version\":%d,\"effective_risk_pct\":%.4f,"
       "\"last_message\":\"%s\",\"timestamp\":\"%s\"}",
@@ -1906,8 +1911,15 @@ bool EvaluateMarketCandidate(const int i, EntryCandidate &out_cand)
       if(conf_score < InpMinConfidenceScore)
         {
          g_markets[i].status = StringFormat("SKIPPED %s (%d/5: %s)", d1_dir == 1 ? "BUY" : "SELL", conf_score, conf_tags);
-         PrintFormat("Jervis v3.02 SKIPPED %s %s low confidence %d/5 [%s]",
+         PrintFormat("Jervis v3.26 SKIPPED %s %s low confidence %d/5 [%s]",
                      d1_dir == 1 ? "BUY" : "SELL", sym, conf_score, conf_tags);
+         return false;
+        }
+      if(InpBlockGradeBTraps && conf_score == 3 && (!ok_cls || !ok_pwh))
+        {
+         g_markets[i].status = StringFormat("SKIPPED %s B-TRAP (3/5: %s)", d1_dir == 1 ? "BUY" : "SELL", missed_list);
+         PrintFormat("Jervis v3.26 SKIPPED %s %s Grade-B trap (3/5) [%s]",
+                     d1_dir == 1 ? "BUY" : "SELL", sym, missed_list);
          return false;
         }
      }
@@ -2020,7 +2032,7 @@ void ExecuteRankedCandidates(EntryCandidate &cands[])
          continue;
         }
 
-      double vol = CalculateRiskVolume(sym, dir, cands[idx].entry, cands[idx].sl);
+      double vol = CalculateRiskVolume(sym, dir, cands[idx].entry, cands[idx].sl, cands[idx].conf_grade);
       if(vol <= 0.0)
         {
          g_markets[i].status = "blocked: min lot exceeds risk budget";
@@ -2394,9 +2406,39 @@ int CountTodayPortfolioLosses()
   }
 
 //+------------------------------------------------------------------+
+//| Grade-scaled effective risk % (B=0.25%, A=0.50%, A+=1.00%)       |
+//+------------------------------------------------------------------+
+double EffectiveGradeRiskPct(const string grade)
+  {
+   double target = InpRiskPercent;
+   if(InpEnableGradeRiskScale)
+     {
+      if(grade == "A+")      target = InpRiskGradeAPlus;
+      else if(grade == "A")  target = InpRiskGradeA;
+      else                   target = InpRiskGradeB;
+     }
+   if(g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0)
+     {
+      if(g_ctrl_effective_risk_pct <= 0.0) return 0.0;
+      if(InpEnableGradeRiskScale)
+        {
+         double ref = MathMax(0.10, InpRiskPercent);
+         if(g_ctrl_effective_risk_pct < ref)
+            target *= (g_ctrl_effective_risk_pct / ref);
+        }
+      else
+        {
+         target = MathMin(g_ctrl_effective_risk_pct, InpRiskPercent * 1.5);
+        }
+     }
+   double max_cap = InpEnableGradeRiskScale ? MathMax(1.00, InpRiskGradeAPlus) : MathMax(1.00, InpRiskPercent * 1.5);
+   return MathMin(target, max_cap);
+  }
+
+//+------------------------------------------------------------------+
 //| Broker-agnostic risk-based lot sizing                            |
 //+------------------------------------------------------------------+
-double CalculateRiskVolume(const string sym, const int dir, const double entry, const double sl)
+double CalculateRiskVolume(const string sym, const int dir, const double entry, const double sl, const string grade = "A")
   {
    double loss_per_lot = 0.0;
    ENUM_ORDER_TYPE otype = (dir == 1) ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
@@ -2415,12 +2457,8 @@ double CalculateRiskVolume(const string sym, const int dir, const double entry, 
 
    double equity    = AccountInfoDouble(ACCOUNT_EQUITY);
    double free_mgn  = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
-   double eff_risk  = InpRiskPercent;
-   if(g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0)
-     {
-      if(g_ctrl_effective_risk_pct <= 0.0) return 0.0;
-      eff_risk = MathMin(g_ctrl_effective_risk_pct, InpRiskPercent * 1.5);
-     }
+   double eff_risk  = EffectiveGradeRiskPct(grade);
+   if(eff_risk <= 0.0) return 0.0;
    double risk_cash = equity * (eff_risk / 100.0);
    double raw_vol   = risk_cash / loss_per_lot;
 
@@ -2477,7 +2515,7 @@ void RenderDashboard()
    string next_h1_str = StringFormat("%02dm %02ds", rem_sec / 60, rem_sec % 60);
    double disp_risk = (g_ctrl_file_active && g_ctrl_effective_risk_pct >= 0.0) ? MathMin(g_ctrl_effective_risk_pct, InpRiskPercent * 1.5) : InpRiskPercent;
 
-   string out = StringFormat("JERVIS FOREX & GOLD EA v3.25 | %s | %s | %s\n",
+   string out = StringFormat("JERVIS FOREX & GOLD EA v3.26 | %s | %s | %s\n",
                              AccountInfoString(ACCOUNT_SERVER), mode_str,
                              (!g_ctrl_master_on) ? "PAUSED (DASHBOARD)" : (g_ctrl_shadow_mode ? "SHADOW MODE" : (InpAutoTrade ? "AUTO-TRADE ON" : "SCAN ONLY")));
    if(g_multi_chart_warn)
