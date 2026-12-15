@@ -80,6 +80,12 @@ export function isIpOrLocalHost(host: string): boolean {
 export function normalizeHostUrl(raw: string): string {
   const trimmed = (raw || '').trim().replace(/\/+$/, '');
   if (!trimmed) return defaultBaseUrl();
+  const buildClean = (u: URL): string => {
+    const cleanPath = u.pathname.replace(/\/+$/, '');
+    // Preserve `/_connect/proxy/<hostId>` base path for zero-DNS same-origin Durable Object tunnel!
+    const keptPath = cleanPath.startsWith('/_connect/proxy/') ? cleanPath : '';
+    return `${u.protocol}//${u.host}${keptPath}`;
+  };
   if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
     try {
       const u = new URL(trimmed);
@@ -87,7 +93,7 @@ export function normalizeHostUrl(raw: string): string {
       if (u.protocol === 'https:' && isIpOrLocalHost(u.host) && (u.port === '8790' || !u.port)) {
         u.protocol = 'http:';
       }
-      return `${u.protocol}//${u.host}`;
+      return buildClean(u);
     } catch {
       return trimmed;
     }
@@ -95,7 +101,7 @@ export function normalizeHostUrl(raw: string): string {
   const scheme = isIpOrLocalHost(trimmed) ? 'http' : 'https';
   try {
     const u = new URL(`${scheme}://${trimmed}`);
-    return `${u.protocol}//${u.host}`;
+    return buildClean(u);
   } catch {
     return `${scheme}://${trimmed}`;
   }
@@ -271,12 +277,13 @@ export async function resolveHostFromDiscovery(session: ConnectSession): Promise
       merged.push({ ...r, url: norm });
     };
 
-    if (data.online && data.tunnel_url) {
+    const preferredRemote = data.proxy_url || data.tunnel_url || '';
+    if (data.online && preferredRemote) {
       pushRoute({
-        id: 'cloudflare_tunnel',
-        kind: 'CLOUDFLARE_TUNNEL',
-        label: 'Cloudflare Tunnel',
-        url: data.tunnel_url,
+        id: data.proxy_url ? 'direct_ws_relay' : 'cloudflare_tunnel',
+        kind: data.proxy_url ? 'DIRECT_WS_RELAY' : 'CLOUDFLARE_TUNNEL',
+        label: data.proxy_url ? 'Jervis Instant Tunnel' : 'Cloudflare Tunnel',
+        url: preferredRemote,
         priority: 1,
         encrypted: true,
       });
@@ -331,8 +338,15 @@ export async function resolveHostFromDiscovery(session: ConnectSession): Promise
  */
 export function watchHostOnline(
   session: ConnectSession,
-  onHostOnline: (update: { tunnelUrl?: string; lanUrl?: string; hostName?: string }) => void
+  callbacks:
+    | ((update: { proxyUrl?: string; tunnelUrl?: string; lanUrl?: string; hostName?: string }) => void)
+    | {
+        onHostOnline?: (update: { proxyUrl?: string; tunnelUrl?: string; lanUrl?: string; hostName?: string }) => void;
+        onHostOffline?: () => void;
+        onLiveEvent?: (event: string, data: any) => void;
+      }
 ): () => void {
+  const handlers = typeof callbacks === 'function' ? { onHostOnline: callbacks } : callbacks;
   const disc = (session.discoveryUrl || detectDiscoveryOrigin() || '').replace(/\/+$/, '');
   if (!disc || !session.hostId || session.hostId === 'local-host') {
     return () => {};
@@ -340,6 +354,7 @@ export function watchHostOnline(
   const wsUrl = `${disc.replace(/^https:/, 'wss:').replace(/^http:/, 'ws:')}/_connect/watch/${encodeURIComponent(session.hostId)}`;
   let ws: WebSocket | null = null;
   let pingTimer: number | null = null;
+  let reconnectTimer: number | null = null;
   let closed = false;
 
   const connect = () => {
@@ -347,21 +362,31 @@ export function watchHostOnline(
     try {
       ws = new WebSocket(wsUrl);
       ws.onopen = () => {
+        if (pingTimer !== null) window.clearInterval(pingTimer);
         pingTimer = window.setInterval(() => {
           try {
             if (ws?.readyState === WebSocket.OPEN) ws.send('ping');
           } catch {
             // ignore
           }
-        }, 25000);
+        }, 22000);
       };
       ws.onmessage = (ev) => {
         if (ev.data === 'pong') return;
         try {
           const msg = JSON.parse(String(ev.data));
-          if (msg?.online && (msg?.tunnel_url || msg?.lan_url)) {
-            onHostOnline({
-              tunnelUrl: msg.tunnel_url || undefined,
+          if (msg?.type === 'live_event' && handlers.onLiveEvent) {
+            handlers.onLiveEvent(String(msg.event || 'state'), msg.data);
+            return;
+          }
+          if (msg?.type === 'host_offline' || msg?.online === false) {
+            handlers.onHostOffline?.();
+            return;
+          }
+          if (msg?.online && (msg?.proxy_url || msg?.tunnel_url || msg?.lan_url)) {
+            handlers.onHostOnline?.({
+              proxyUrl: msg.proxy_url || undefined,
+              tunnelUrl: msg.proxy_url || msg.tunnel_url || undefined,
               lanUrl: msg.lan_url || undefined,
               hostName: msg.host_name || undefined,
             });
@@ -375,9 +400,14 @@ export function watchHostOnline(
           window.clearInterval(pingTimer);
           pingTimer = null;
         }
+        if (!closed) {
+          reconnectTimer = window.setTimeout(connect, 1800);
+        }
       };
     } catch {
-      // fallback polling handles it cleanly
+      if (!closed) {
+        reconnectTimer = window.setTimeout(connect, 2500);
+      }
     }
   };
 
@@ -385,6 +415,7 @@ export function watchHostOnline(
   return () => {
     closed = true;
     if (pingTimer !== null) window.clearInterval(pingTimer);
+    if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
     try {
       ws?.close();
     } catch {
@@ -398,33 +429,44 @@ export async function probeAndSelectBestRoute(
   hintTunnelUrl?: string
 ): Promise<ConnectSession> {
   const pageIsHttps = typeof window !== 'undefined' && window.location.protocol === 'https:';
+  const disc = (session.discoveryUrl || detectDiscoveryOrigin() || '').replace(/\/+$/, '');
   const curUrl = session.activeBaseUrl ? normalizeHostUrl(session.activeBaseUrl) : '';
   const hintClean = hintTunnelUrl ? normalizeHostUrl(hintTunnelUrl) : '';
+  const sameOriginProxy =
+    disc && session.hostId && session.hostId !== 'local-host'
+      ? normalizeHostUrl(`${disc}/_connect/proxy/${encodeURIComponent(session.hostId)}`)
+      : '';
 
-  // FAST PATH 1: If WebSocket push gave us a fresh verified tunnel URL, probe it directly in 1 single round-trip!
-  if (hintClean && (!pageIsHttps || hintClean.startsWith('https://'))) {
-    const pHint = await probeRoute(hintClean, 2500);
-    if (pHint.ok) {
+  // FAST PATH 0: Permanent Same-Origin Zero-DNS Durable Object Proxy (`/_connect/proxy/:hostId`)!
+  // Zero DNS lookup, zero CORS preflight, zero random trycloudflare domain -> <250ms instant connect!
+  const instantTarget = hintClean || sameOriginProxy;
+  if (instantTarget && (!pageIsHttps || instantTarget.startsWith('https://'))) {
+    const pInstant = await probeRoute(instantTarget, 2400);
+    if (pInstant.ok) {
+      const isProxy = instantTarget.includes('/_connect/proxy/');
       const nextRoutes: HostRoute[] = [
         {
-          id: 'cloudflare_tunnel',
-          kind: 'CLOUDFLARE_TUNNEL',
-          label: 'Cloudflare Tunnel',
-          url: hintClean,
+          id: isProxy ? 'direct_ws_relay' : 'cloudflare_tunnel',
+          kind: isProxy ? 'DIRECT_WS_RELAY' : 'CLOUDFLARE_TUNNEL',
+          label: isProxy ? 'Jervis Instant Tunnel' : 'Cloudflare Tunnel',
+          url: instantTarget,
           priority: 1,
-          encrypted: hintClean.startsWith('https://'),
+          encrypted: instantTarget.startsWith('https://'),
           healthy: true,
-          latencyMs: pHint.latencyMs,
+          latencyMs: pInstant.latencyMs,
         },
-        ...(session.routes || []).filter((r) => !r.url.includes('trycloudflare.com') && normalizeHostUrl(r.url) !== hintClean),
+        ...(session.routes || []).filter(
+          (r) => !r.url.includes('trycloudflare.com') && normalizeHostUrl(r.url) !== instantTarget
+        ),
       ];
       const next: ConnectSession = {
         ...session,
-        activeBaseUrl: hintClean,
-        activeRouteKind: hintClean.startsWith('https://') ? 'CLOUDFLARE_TUNNEL' : 'DIRECT_LAN',
-        latencyMs: pHint.latencyMs,
-        hostId: pHint.hostId || session.hostId,
-        hostName: pHint.hostName || session.hostName,
+        discoveryUrl: disc || session.discoveryUrl,
+        activeBaseUrl: instantTarget,
+        activeRouteKind: isProxy ? 'DIRECT_WS_RELAY' : instantTarget.startsWith('https://') ? 'CLOUDFLARE_TUNNEL' : 'DIRECT_LAN',
+        latencyMs: pInstant.latencyMs,
+        hostId: pInstant.hostId || session.hostId,
+        hostName: pInstant.hostName || session.hostName,
         routes: nextRoutes,
         status: session.deviceToken ? 'ACTIVE' : 'LOCAL',
       };
@@ -433,9 +475,8 @@ export async function probeAndSelectBestRoute(
     }
   }
 
-  // FAST PATH 2: Race current activeBaseUrl IN PARALLEL with Cloudflare Worker discovery!
-  // If Desktop stayed open while phone was closed, activeBaseUrl succeeds in ~150ms immediately!
-  const canProbeCurrent = Boolean(curUrl) && (!pageIsHttps || curUrl.startsWith('https://'));
+  // FAST PATH 1: Race current activeBaseUrl IN PARALLEL with Cloudflare Worker discovery (if different from instantTarget)
+  const canProbeCurrent = Boolean(curUrl) && curUrl !== instantTarget && (!pageIsHttps || curUrl.startsWith('https://'));
   const curProbePromise: Promise<{ ok: boolean; latencyMs: number | null; hostId?: string; hostName?: string }> =
     canProbeCurrent ? probeRoute(curUrl, 2000) : Promise.resolve({ ok: false, latencyMs: null });
   const discPromise = resolveHostFromDiscovery(session);
@@ -445,7 +486,11 @@ export async function probeAndSelectBestRoute(
     const next: ConnectSession = {
       ...session,
       activeBaseUrl: curUrl,
-      activeRouteKind: curUrl.startsWith('https://') ? 'CLOUDFLARE_TUNNEL' : 'DIRECT_LAN',
+      activeRouteKind: curUrl.includes('/_connect/proxy/')
+        ? 'DIRECT_WS_RELAY'
+        : curUrl.startsWith('https://')
+          ? 'CLOUDFLARE_TUNNEL'
+          : 'DIRECT_LAN',
       latencyMs: curRes.latencyMs,
       hostId: curRes.hostId || session.hostId,
       hostName: curRes.hostName || session.hostName,
@@ -455,7 +500,7 @@ export async function probeAndSelectBestRoute(
     return next;
   }
 
-  // Current URL failed (laptop restarted with a new tunnel URL) -> discovery already finished in parallel!
+  // Fallback: probe remaining discovered routes (skipping ones just proved dead)
   const hydrated = await discPromise;
   const rawCandidates = hydrated.routes.length
     ? hydrated.routes
@@ -470,18 +515,17 @@ export async function probeAndSelectBestRoute(
         },
       ];
 
-  // On an HTTPS page (Cloudflare Workers), skip plain http:// routes which iOS Safari blocks as mixed content
   const candidates = pageIsHttps
     ? rawCandidates.filter((r) => r.url.startsWith('https://'))
     : rawCandidates;
-  // Skip re-probing the curUrl we just proved dead milliseconds ago
+  const alreadyTried = new Set([instantTarget, canProbeCurrent ? curUrl : ''].filter(Boolean));
   const toProbe = (candidates.length ? candidates : rawCandidates).filter(
-    (r) => !canProbeCurrent || normalizeHostUrl(r.url) !== curUrl
+    (r) => !alreadyTried.has(normalizeHostUrl(r.url))
   );
 
   const probed = await Promise.all(
     toProbe.map(async (r) => {
-      const p = await probeRoute(r.url, 2500);
+      const p = await probeRoute(r.url, 2200);
       return {
         ...r,
         healthy: p.ok,

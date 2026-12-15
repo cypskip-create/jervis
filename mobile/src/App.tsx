@@ -264,24 +264,27 @@ export function App() {
     };
   }, [refreshAll]);
 
-  // Instant T3-Connect-style WebSocket Push + Fast Fallback Reconnect:
-  // When laptop is closed/asleep (OFFLINE), opens a real-time WebSocket to Cloudflare Durable Object (`/_connect/watch`).
-  // The exact millisecond Jervis Desktop comes online, the Durable Object pushes the live tunnel URL in <50ms!
+  // Persistent Same-Origin WebSocket Watch + Live Stream Channel:
+  // Stays open across BOTH ONLINE & OFFLINE states when connected through Cloudflare Worker (`/_connect/watch/:hostId`):
+  //  - Receives `host_online` in <30ms the instant Desktop starts -> reconnects immediately!
+  //  - Receives `host_offline` the instant Desktop closes
+  //  - Receives real-time `quotes_tick` / `state` live updates natively over WebSocket (zero iOS SSE drops!)
   useEffect(() => {
-    if (authNeeded || session.status !== 'OFFLINE') return;
+    if (authNeeded || !session.hostId || session.hostId === 'local-host') return;
     let cancelled = false;
     let inFlight = false;
 
-    const tryReconnect = async (hintTunnelUrl?: string) => {
+    const tryReconnect = async (hintUrl?: string) => {
       if (cancelled || inFlight || document.visibilityState === 'hidden') return;
       inFlight = true;
       try {
-        const probed = await probeAndSelectBestRoute(sessionRef.current, hintTunnelUrl);
+        const probed = await probeAndSelectBestRoute(sessionRef.current, hintUrl);
         if (!cancelled && probed.status !== 'OFFLINE') {
+          const wasOffline = sessionRef.current.status === 'OFFLINE';
           sessionRef.current = probed;
           setSession(probed);
           setStreamEpoch((n) => n + 1);
-          showToast(`Reconnected to ${probed.hostName}`);
+          if (wasOffline) showToast(`Connected to ${probed.hostName}`);
           await refreshAll();
         }
       } finally {
@@ -289,14 +292,46 @@ export function App() {
       }
     };
 
-    // 1) Instant sub-50ms WebSocket push wake-up from Cloudflare Durable Object (probes pushed tunnelUrl directly!)
-    const stopWatch = watchHostOnline(sessionRef.current, (upd) => {
-      void tryReconnect(upd?.tunnelUrl);
+    const stopWatch = watchHostOnline(sessionRef.current, {
+      onHostOnline: (upd) => {
+        const target = upd?.proxyUrl || upd?.tunnelUrl;
+        if (sessionRef.current.status === 'OFFLINE' || (target && target !== sessionRef.current.activeBaseUrl)) {
+          void tryReconnect(target);
+        }
+      },
+      onHostOffline: () => {
+        if (!cancelled && sessionRef.current.status !== 'OFFLINE' && sessionRef.current.activeBaseUrl.includes('/_connect/proxy/')) {
+          const offline: ConnectSession = { ...sessionRef.current, status: 'OFFLINE', latencyMs: null };
+          sessionRef.current = offline;
+          setSession(offline);
+          setStreamLive(false);
+        }
+      },
+      onLiveEvent: (_ev, payload) => {
+        if (cancelled || !payload || typeof payload !== 'object') return;
+        setStreamLive(true);
+        setLastSyncedAt(Date.now());
+        setState((prev: any) => {
+          if (!prev) return payload;
+          const next = { ...prev };
+          if (payload.account && typeof payload.account === 'object') {
+            next.account = { ...(prev.account || {}), ...payload.account };
+          }
+          if (Array.isArray(payload.positions)) next.positions = payload.positions;
+          if (payload.system && typeof payload.system === 'object') {
+            next.system = { ...(prev.system || {}), ...payload.system };
+          }
+          if (payload.timestamp) next.timestamp = payload.timestamp;
+          return next;
+        });
+      },
     });
 
-    // 2) Fast 1.5s fallback poll in case WebSockets are restricted on cellular/corporate Wi-Fi
+    // Fast 1.5s fallback poll ONLY while OFFLINE
     const timer = window.setInterval(() => {
-      void tryReconnect();
+      if (sessionRef.current.status === 'OFFLINE') {
+        void tryReconnect();
+      }
     }, 1500);
 
     return () => {
@@ -304,7 +339,7 @@ export function App() {
       stopWatch();
       window.clearInterval(timer);
     };
-  }, [authNeeded, session.status, refreshAll, showToast]);
+  }, [authNeeded, session.hostId, refreshAll, showToast]);
 
   // Foreground HTTP/2 socket keepalive (every 25s) so iOS Safari's tunnel connection stays warm
   // and NEVER throws `Load failed` when you tap Close Position or Pause!
@@ -320,9 +355,10 @@ export function App() {
   }, [authNeeded, session.status, session.activeBaseUrl]);
 
   // Real-time SSE stream listening to ALL named events (`state`, `quotes_tick`, `news_tick`) + auto-reconnect
+  // (Skipped when on same-origin `/_connect/proxy/` since live ticks stream natively over the WebSocket!)
   useEffect(() => {
-    if (authNeeded || session.status === 'OFFLINE') {
-      setStreamLive(false);
+    if (authNeeded || session.status === 'OFFLINE' || (session.activeBaseUrl || '').includes('/_connect/proxy/')) {
+      if (authNeeded || session.status === 'OFFLINE') setStreamLive(false);
       return;
     }
     let es: EventSource | null = null;

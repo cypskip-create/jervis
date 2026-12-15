@@ -169,3 +169,23 @@ def test_jervis_connect_pairing_remote_guard_and_mobile_serving(tmp_path: Path) 
         assert mob_html.status_code == 200 and "Jervis" in mob_html.text
         mob_manifest = client.get("/mobile/manifest.webmanifest")
         assert mob_manifest.status_code == 200
+
+
+def test_direct_ws_relay_route_priority(tmp_path: Path) -> None:
+    from jervis_os.ops.connect_gateway import JervisConnectGateway
+
+    gw = JervisConnectGateway(tmp_path / "connect_ws.db", port=8790)
+    gw._direct_tunnel_connected = True
+    gw._direct_proxy_url = f"https://jervis-mobile.example.workers.dev/_connect/proxy/{gw.get_host_identity()['host_id']}"
+
+    routes = gw.discover_routes()
+    assert len(routes) >= 1
+    assert routes[0]["kind"] == "DIRECT_WS_RELAY"
+    assert routes[0]["url"] == gw._direct_proxy_url
+
+    status = gw.get_status()
+    assert status["direct_tunnel_connected"] is True
+    assert status["tunnel_provider"] == "direct_ws_relay"
+    assert status["tunnel_url"] == gw._direct_proxy_url
+    assert status["tunnel_running"] is True
+

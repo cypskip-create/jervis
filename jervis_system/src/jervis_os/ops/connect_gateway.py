@@ -220,6 +220,10 @@ class JervisConnectGateway:
         self._tunnel_live_url: str = os.getenv("JERVIS_TUNNEL_URL", "").strip()
         self._tunnel_verified_url: str = self._tunnel_live_url
         self._tunnel_error: str = ""
+        self._direct_ws_thread: threading.Thread | None = None
+        self._direct_tunnel_connected: bool = False
+        self._direct_proxy_url: str = ""
+        self._direct_tunnel_error: str = ""
         self._beacon_stop = threading.Event()
         self._beacon_thread: threading.Thread | None = None
         self._beacon_last_ok_at: str = ""
@@ -354,6 +358,18 @@ class JervisConnectGateway:
         ts_ip = _detect_tailscale_ip()
         routes: list[dict[str, Any]] = []
 
+        if self._direct_proxy_url:
+            routes.append(
+                {
+                    "id": "direct_ws_relay",
+                    "kind": "DIRECT_WS_RELAY",
+                    "label": "Jervis Instant Tunnel",
+                    "url": self._direct_proxy_url.rstrip("/"),
+                    "priority": 1,
+                    "encrypted": True,
+                    "active": self._direct_tunnel_connected,
+                }
+            )
         if lan_ip != "127.0.0.1":
             routes.append(
                 {
@@ -361,7 +377,7 @@ class JervisConnectGateway:
                     "kind": "DIRECT_LAN",
                     "label": "Wi-Fi (Local Network)",
                     "url": f"http://{lan_ip}:{self.port}",
-                    "priority": 1,
+                    "priority": 2,
                     "encrypted": False,
                     "active": True,
                 }
@@ -373,7 +389,7 @@ class JervisConnectGateway:
                     "kind": "TAILSCALE_MESH",
                     "label": "Tailscale",
                     "url": f"http://{ts_ip}:{self.port}",
-                    "priority": 2,
+                    "priority": 3,
                     "encrypted": True,
                     "active": True,
                 }
@@ -387,7 +403,7 @@ class JervisConnectGateway:
                     "kind": "CLOUDFLARE_TUNNEL",
                     "label": "Cloudflare Tunnel",
                     "url": live_tunnel.rstrip("/"),
-                    "priority": 3,
+                    "priority": 4,
                     "encrypted": True,
                     "active": True,
                 }
@@ -812,37 +828,32 @@ class JervisConnectGateway:
                 return True  # DoH unreachable -> rely on direct HTTPS 200 OK check
 
             def _verify_and_beacon(candidate_url: str) -> None:
-                """Wait until BOTH global DNS resolves AND HTTPS `/api/connect/ping` returns 200 OK before notifying phone!"""
+                """Check DoH FIRST (prevents Windows local DNS from caching NXDOMAIN!), then verify HTTPS 200 OK before beaconing."""
                 parsed = urllib.parse.urlparse(candidate_url)
                 hostname = parsed.hostname or ""
                 ping_url = f"{candidate_url.rstrip('/')}/api/connect/ping"
-                deadline_v = time.monotonic() + 25.0
-                http_ok = False
+                deadline_v = time.monotonic() + 30.0
                 dns_ok = False
                 while time.monotonic() < deadline_v and not self._beacon_stop.is_set():
-                    if not http_ok:
-                        try:
-                            req = urllib.request.Request(ping_url, headers={"User-Agent": "JervisConnect/2.0"})
-                            with urllib.request.urlopen(req, timeout=2.0) as resp:
-                                if 200 <= resp.status < 300:
-                                    http_ok = True
-                        except Exception:
-                            pass
-                    if http_ok and not dns_ok and hostname:
+                    # Step 1: Check global DNS via DoH FIRST so Windows OS resolver never caches premature NXDOMAIN!
+                    if not dns_ok and hostname:
                         dns_ok = _is_dns_globally_propagated(hostname)
-                    if http_ok and (dns_ok or not hostname):
-                        with self._lock:
-                            if self._tunnel_live_url == candidate_url:
-                                self._tunnel_verified_url = candidate_url
-                        self.push_discovery_heartbeat(online=True)
-                        return
-                    time.sleep(0.35)
-                # Fallback if local check succeeded even if external DoH timed out
-                if http_ok:
-                    with self._lock:
-                        if self._tunnel_live_url == candidate_url:
-                            self._tunnel_verified_url = candidate_url
-                    self.push_discovery_heartbeat(online=True)
+                        if not dns_ok:
+                            time.sleep(0.5)
+                            continue
+                    # Step 2: Now probe HTTPS /api/connect/ping cleanly
+                    try:
+                        req = urllib.request.Request(ping_url, headers={"User-Agent": "JervisConnect/2.0"})
+                        with urllib.request.urlopen(req, timeout=2.5) as resp:
+                            if 200 <= resp.status < 300:
+                                with self._lock:
+                                    if self._tunnel_live_url == candidate_url:
+                                        self._tunnel_verified_url = candidate_url
+                                self.push_discovery_heartbeat(online=True)
+                                return
+                    except Exception:
+                        pass
+                    time.sleep(0.5)
 
             def _watch_stdout() -> None:
                 if proc.stdout is None:
@@ -890,8 +901,12 @@ class JervisConnectGateway:
         """Publish ephemeral 6-digit code -> live tunnel route to Cloudflare Worker for code-only pairing."""
         ident = self.get_host_identity()
         lan_ip = _detect_lan_ipv4()
-        tunnel_url = self._tunnel_live_url or ident.get("custom_tunnel_url") or (
-            primary_url if primary_url.startswith("https://") else ""
+        tunnel_url = (
+            self._direct_proxy_url
+            or self._tunnel_verified_url
+            or self._tunnel_live_url
+            or ident.get("custom_tunnel_url")
+            or (primary_url if primary_url.startswith("https://") else "")
         )
         payload = {
             "code": code,
@@ -921,8 +936,8 @@ class JervisConnectGateway:
         secret = self._get_beacon_secret()
         lan_ip = _detect_lan_ipv4()
         ts_ip = _detect_tailscale_ip()
-        # NEVER beacon an unverified brand-new trycloudflare hostname (avoids iOS 120s NXDOMAIN negative DNS cache!)
-        tunnel_url = self._tunnel_verified_url or ident.get("custom_tunnel_url") or ""
+        # Prefer permanent zero-DNS Direct WebSocket Proxy URL; otherwise only verified trycloudflare URL!
+        tunnel_url = self._direct_proxy_url or self._tunnel_verified_url or ident.get("custom_tunnel_url") or ""
         if online and not tunnel_url and self._tunnel_live_url:
             return False
         payload = {
@@ -955,31 +970,220 @@ class JervisConnectGateway:
             self._beacon_last_error = str(exc)[:140]
             return False
 
+    def _start_direct_ws_tunnel(self) -> None:
+        """Maintain a persistent sub-second outbound WebSocket tunnel to the user's Cloudflare Worker Durable Object.
+
+        Eliminates random trycloudflare subdomains, DNS propagation delays, iOS NXDOMAIN lockouts, and CORS preflights!
+        """
+        if self._direct_ws_thread is not None and self._direct_ws_thread.is_alive():
+            return
+
+        def _thread_main() -> None:
+            import asyncio
+
+            try:
+                import httpx
+                import websockets
+            except Exception as exc:
+                self._direct_tunnel_error = f"Missing ws/httpx dep: {exc}"
+                return
+
+            async def _runner() -> None:
+                backoff = 0.5
+                while not self._beacon_stop.is_set():
+                    ident = self.get_host_identity()
+                    worker_url = (ident.get("discovery_worker_url") or "").strip().rstrip("/")
+                    if not worker_url.startswith("https://"):
+                        await asyncio.sleep(3.0)
+                        continue
+
+                    host_id = ident["host_id"]
+                    secret = self._get_beacon_secret()
+                    lan_ip = _detect_lan_ipv4()
+                    lan_url = f"http://{lan_ip}:{self.port}" if lan_ip != "127.0.0.1" else ""
+                    qs = urllib.parse.urlencode(
+                        {
+                            "secret": secret,
+                            "host_name": ident["host_name"],
+                            "lan_url": lan_url,
+                            "port": str(self.port),
+                        }
+                    )
+                    ws_url = f"{worker_url.replace('https://', 'wss://', 1)}/_connect/tunnel/{urllib.parse.quote(host_id)}?{qs}"
+                    local_base = f"http://127.0.0.1:{self.port}"
+
+                    # Wait until local FastAPI/Uvicorn is actually listening before announcing host online!
+                    local_ready = False
+                    try:
+                        async with httpx.AsyncClient(base_url=local_base, timeout=1.2) as probe_http:
+                            r_p = await probe_http.get("/api/connect/ping")
+                            local_ready = 200 <= r_p.status_code < 300
+                    except Exception:
+                        local_ready = False
+                    if not local_ready:
+                        await asyncio.sleep(0.15)
+                        continue
+
+                    try:
+                        async with (
+                            httpx.AsyncClient(base_url=local_base, timeout=22.0) as local_http,
+                            websockets.connect(ws_url, ping_interval=20, ping_timeout=15, max_size=8 * 1024 * 1024) as ws,
+                        ):
+                            backoff = 0.5
+                            self._direct_tunnel_connected = True
+                            self._direct_proxy_url = f"{worker_url}/_connect/proxy/{host_id}"
+                            self._direct_tunnel_error = ""
+                            self._beacon_last_ok_at = utc_now_iso()
+                            self._beacon_last_error = ""
+                            watcher_count = 0
+                            live_task: asyncio.Task[None] | None = None
+
+                            async def _handle_http_req(msg: dict[str, Any]) -> None:
+                                req_id = str(msg.get("id") or "")
+                                method = str(msg.get("method") or "GET").upper()
+                                path = str(msg.get("path") or "/")
+                                fwd_hdrs = dict(msg.get("headers") or {})
+                                fwd_hdrs["x-jervis-remote"] = "1"
+                                body_str = msg.get("body") or ""
+                                try:
+                                    r = await local_http.request(
+                                        method,
+                                        path,
+                                        headers=fwd_hdrs,
+                                        content=body_str.encode("utf-8") if (body_str and method not in {"GET", "HEAD"}) else None,
+                                    )
+                                    resp_hdrs = {}
+                                    ct = r.headers.get("content-type")
+                                    if ct:
+                                        resp_hdrs["Content-Type"] = ct
+                                    payload = {
+                                        "type": "http_res",
+                                        "id": req_id,
+                                        "status": r.status_code,
+                                        "headers": resp_hdrs,
+                                        "body": r.text,
+                                    }
+                                except Exception as exc:
+                                    payload = {
+                                        "type": "http_res",
+                                        "id": req_id,
+                                        "status": 502,
+                                        "headers": {"Content-Type": "application/json"},
+                                        "body": json.dumps({"ok": False, "error": f"LOCAL_PROXY_ERROR: {exc}"}),
+                                    }
+                                try:
+                                    await ws.send(json.dumps(payload))
+                                except Exception:
+                                    pass
+
+                            async def _live_pusher() -> None:
+                                """Push live lightweight state ticks ONLY while at least one phone is actively watching!"""
+                                last_sig = ""
+                                while not self._beacon_stop.is_set() and watcher_count > 0:
+                                    try:
+                                        r = await local_http.get("/api/state", timeout=4.0)
+                                        if r.status_code == 200:
+                                            st = r.json()
+                                            acct = st.get("account") or {}
+                                            pos = st.get("positions") or []
+                                            sig = f"{acct.get('equity')}|{acct.get('floating_pnl')}|{len(pos)}|{(st.get('system') or {}).get('mode')}"
+                                            if sig != last_sig:
+                                                last_sig = sig
+                                                await ws.send(
+                                                    json.dumps(
+                                                        {
+                                                            "type": "live_event",
+                                                            "event": "quotes_tick",
+                                                            "data": {
+                                                                "account": acct,
+                                                                "positions": pos,
+                                                                "system": st.get("system"),
+                                                                "timestamp": st.get("timestamp"),
+                                                            },
+                                                        }
+                                                    )
+                                                )
+                                    except Exception:
+                                        pass
+                                    await asyncio.sleep(2.0)
+
+                            try:
+                                while not self._beacon_stop.is_set():
+                                    try:
+                                        raw = await asyncio.wait_for(ws.recv(), timeout=1.0)
+                                    except TimeoutError:
+                                        continue
+                                    if isinstance(raw, bytes):
+                                        raw = raw.decode("utf-8", errors="ignore")
+                                    if raw == "pong":
+                                        continue
+                                    try:
+                                        msg = json.loads(raw)
+                                    except Exception:
+                                        continue
+                                    if not isinstance(msg, dict):
+                                        continue
+                                    mtype = msg.get("type")
+                                    if mtype == "http_req":
+                                        asyncio.create_task(_handle_http_req(msg))
+                                    elif mtype in {"tunnel_ready", "watchers"}:
+                                        watcher_count = int(msg.get("watchers", msg.get("count", 0)) or 0)
+                                        if watcher_count > 0 and (live_task is None or live_task.done()):
+                                            live_task = asyncio.create_task(_live_pusher())
+                                        elif watcher_count <= 0 and live_task is not None and not live_task.done():
+                                            live_task.cancel()
+                            finally:
+                                if live_task is not None and not live_task.done():
+                                    live_task.cancel()
+                    except Exception as exc:
+                        self._direct_tunnel_error = str(exc)[:140]
+                    finally:
+                        self._direct_tunnel_connected = False
+
+                    if not self._beacon_stop.is_set():
+                        await asyncio.sleep(backoff)
+                        backoff = min(3.0, backoff * 1.6)
+
+            try:
+                asyncio.run(_runner())
+            except Exception:
+                pass
+
+        self._direct_ws_thread = threading.Thread(target=_thread_main, name="jervis-direct-ws-tunnel", daemon=True)
+        self._direct_ws_thread.start()
+
     def start_background_connect(self, *, auto_tunnel: bool = True) -> None:
-        """Auto-manage outbound cloudflared tunnel + Cloudflare discovery heartbeat (zero terminal needed)."""
+        """Auto-manage instant Direct WebSocket Tunnel (zero DNS!) + optional cloudflared fallback."""
+        self._beacon_stop.clear()
+        # 1. Start Direct Durable Object WebSocket Tunnel immediately (~250ms, zero DNS, zero trycloudflare!)
+        self._start_direct_ws_tunnel()
+
         if self._beacon_thread is not None and self._beacon_thread.is_alive():
             return
-        self._beacon_stop.clear()
 
         def _loop() -> None:
             while not self._beacon_stop.is_set():
                 try:
-                    if auto_tunnel:
+                    # Only spawn cloudflared backup if user hasn't configured a discovery worker OR direct tunnel isn't connected after initial grace
+                    ident = self.get_host_identity()
+                    has_worker = (ident.get("discovery_worker_url") or "").startswith("https://")
+                    if auto_tunnel and not has_worker:
                         proc_dead = self._tunnel_proc is None or self._tunnel_proc.poll() is not None
                         if proc_dead:
                             self.start_cloudflare_quick_tunnel(auto_install=True)
-                    if self._tunnel_verified_url or not auto_tunnel:
+                    if self._direct_tunnel_connected or self._tunnel_verified_url or not auto_tunnel:
                         self.push_discovery_heartbeat(online=True)
                 except Exception:
                     pass
-                self._beacon_stop.wait(12.0)
+                self._beacon_stop.wait(15.0)
 
         self._beacon_thread = threading.Thread(target=_loop, name="jervis-connect-beacon", daemon=True)
         self._beacon_thread.start()
 
     def stop_background_connect(self) -> None:
-        """Gracefully notify discovery worker offline and terminate managed cloudflared tunnel."""
+        """Gracefully notify discovery worker offline and terminate managed tunnels."""
         self._beacon_stop.set()
+        self._direct_tunnel_connected = False
         try:
             self.push_discovery_heartbeat(online=False)
         except Exception:
@@ -989,15 +1193,24 @@ class JervisConnectGateway:
     def get_status(self, *, request_base_url: str | None = None) -> dict[str, Any]:
         ident = self.get_host_identity()
         devices = self.list_devices()
-        tunnel_running = self._tunnel_proc is not None and self._tunnel_proc.poll() is None
+        cf_running = self._tunnel_proc is not None and self._tunnel_proc.poll() is None
+        tunnel_running = self._direct_tunnel_connected or cf_running
+        active_tunnel_url = (
+            self._direct_proxy_url
+            if self._direct_tunnel_connected
+            else (self._tunnel_verified_url or self._tunnel_live_url or ident["custom_tunnel_url"])
+        )
         return {
             **ident,
             "port": self.port,
             "routes": self.discover_routes(request_base_url=request_base_url),
             "cloudflared_installed": find_cloudflared_exe() is not None,
+            "direct_tunnel_connected": self._direct_tunnel_connected,
+            "direct_tunnel_error": self._direct_tunnel_error,
             "tunnel_running": tunnel_running,
-            "tunnel_url": self._tunnel_live_url or ident["custom_tunnel_url"],
-            "tunnel_error": self._tunnel_error,
+            "tunnel_provider": "direct_ws_relay" if self._direct_tunnel_connected else ("cloudflared" if cf_running else "none"),
+            "tunnel_url": active_tunnel_url,
+            "tunnel_error": self._tunnel_error or (self._direct_tunnel_error if not tunnel_running else ""),
             "beacon_last_ok_at": self._beacon_last_ok_at,
             "beacon_last_error": self._beacon_last_error,
             "devices_total": len(devices),
