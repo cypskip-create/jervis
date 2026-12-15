@@ -16,7 +16,7 @@ import { ComposerSheet } from './components/ComposerSheet';
 import { EnvironmentsSheet, WelcomeConnectScreen } from './components/EnvironmentsSheet';
 import { QuickOrderSheet } from './components/QuickOrderSheet';
 import { WorkspaceTab, WorkspaceTabDock } from './components/WorkspaceTabDock';
-import { ConnectionStatusDot, DotState } from './components/ui/T3Primitives';
+import { ConnectionStatusDot, DotState, resetBodyScrollLockIfIdle } from './components/ui/T3Primitives';
 import { BotsScreen } from './screens/BotsScreen';
 import { HomeScreen } from './screens/HomeScreen';
 import { MarketsScreen } from './screens/MarketsScreen';
@@ -28,6 +28,26 @@ export interface MarketFeedBundle {
   news: any[];
   predictions: any;
   liveTicks: Record<string, any>;
+}
+
+export interface PriceAlertRule {
+  id: string;
+  symbol: string;
+  target: number;
+  direction: 'above' | 'below';
+  createdAt: number;
+}
+
+const PRICE_ALERTS_KEY = 'jervis_price_alerts_v1';
+
+function loadPriceAlerts(): PriceAlertRule[] {
+  try {
+    const raw = localStorage.getItem(PRICE_ALERTS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
 export function App() {
@@ -85,8 +105,20 @@ export function App() {
   const [quickOrderSymbol, setQuickOrderSymbol] = useState<string | null>(null);
   const [marketFocusSymbol, setMarketFocusSymbol] = useState<string | null>(null);
   const [fearGreed, setFearGreed] = useState<any>(null);
+  const [priceAlerts, setPriceAlerts] = useState<PriceAlertRule[]>(() => loadPriceAlerts());
+  const [pullDist, setPullDist] = useState(0);
+  const pullStartRef = useRef<number | null>(null);
   const [toast, setToast] = useState('');
   const toastTimer = useRef<number | null>(null);
+
+  const savePriceAlerts = useCallback((next: PriceAlertRule[]) => {
+    setPriceAlerts(next);
+    try {
+      localStorage.setItem(PRICE_ALERTS_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -101,8 +133,67 @@ export function App() {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem('jervis_theme_v2', theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', theme === 'dark' ? '#0e1116' : '#f6f7f9');
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#09090b' : '#f6f7f9');
   }, [theme]);
+
+  // Safety guard: whenever switching tabs, ensure body scroll is unlocked if no sheet is open
+  useEffect(() => {
+    resetBodyScrollLockIfIdle();
+  }, [tab]);
+
+  // Live Price Alert Evaluator (checks every incoming WebSocket tick & market refresh!)
+  useEffect(() => {
+    if (priceAlerts.length === 0) return;
+    const mkts = marketBundle.markets || {};
+    const liveTicks = marketBundle.liveTicks || {};
+    const priceLookup = new Map<string, number>();
+    const lists = [
+      mkts?.forex?.quotes,
+      mkts?.commodities,
+      mkts?.global_indices,
+      mkts?.us_equities,
+      mkts?.crypto?.quotes,
+      mkts?.nse_kenya?.stocks,
+    ];
+    for (const arr of lists) {
+      if (!Array.isArray(arr)) continue;
+      for (const q of arr) {
+        if (q?.symbol && Number.isFinite(Number(q.price))) {
+          priceLookup.set(String(q.symbol).toUpperCase(), Number(q.price));
+        }
+      }
+    }
+    for (const [sym, tk] of Object.entries(liveTicks)) {
+      const px = Number(tk?.price ?? tk?.bid ?? 0);
+      if (px > 0) priceLookup.set(sym.toUpperCase(), px);
+    }
+
+    const remaining: PriceAlertRule[] = [];
+    const triggered: PriceAlertRule[] = [];
+    for (const rule of priceAlerts) {
+      const px = priceLookup.get(rule.symbol.toUpperCase());
+      if (px != null && px > 0) {
+        const hit =
+          (rule.direction === 'above' && px >= rule.target) ||
+          (rule.direction === 'below' && px <= rule.target);
+        if (hit) {
+          triggered.push(rule);
+          continue;
+        }
+      }
+      remaining.push(rule);
+    }
+    if (triggered.length > 0) {
+      savePriceAlerts(remaining);
+      const first = triggered[0];
+      showToast(`Price Alert: ${first.symbol} crossed ${first.direction} ${first.target}`);
+      try {
+        navigator.vibrate?.([35, 60, 35]);
+      } catch {
+        // ignore
+      }
+    }
+  }, [marketBundle.liveTicks, marketBundle.markets, priceAlerts, savePriceAlerts, showToast]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-text-size', textSize);
@@ -577,8 +668,41 @@ export function App() {
         </div>
       </header>
 
-      {/* Main Screen Content */}
-      <main className="t3-main">
+      {/* Main Screen Content (with subtle Pull-to-Refresh at scroll top) */}
+      <main
+        className="t3-main"
+        onTouchStart={(e) => {
+          if (window.scrollY <= 0 && e.touches.length === 1) {
+            pullStartRef.current = e.touches[0].clientY;
+          } else {
+            pullStartRef.current = null;
+          }
+        }}
+        onTouchMove={(e) => {
+          if (pullStartRef.current == null || window.scrollY > 0) return;
+          const dy = e.touches[0].clientY - pullStartRef.current;
+          if (dy > 12) {
+            setPullDist(Math.min(72, Math.round((dy - 12) * 0.55)));
+          } else {
+            setPullDist(0);
+          }
+        }}
+        onTouchEnd={() => {
+          if (pullDist >= 48 && !refreshing) {
+            void refreshAll({ forceMt5Sync: true });
+            showToast('Syncing live data…');
+          }
+          pullStartRef.current = null;
+          setPullDist(0);
+        }}
+      >
+        <div
+          className="t3-ptr-pill"
+          style={{ height: pullDist > 0 ? Math.min(34, pullDist) : 0, opacity: pullDist > 8 ? 1 : 0 }}
+        >
+          <RefreshCw size={12} style={pullDist >= 48 ? { transform: 'rotate(180deg)', transition: 'transform 160ms ease' } : undefined} />
+          <span>{pullDist >= 48 ? 'Release to refresh' : 'Pull to refresh'}</span>
+        </div>
         {session.status === 'OFFLINE' && (
           <div className="t3-notice t3-notice-warn">
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
@@ -653,6 +777,19 @@ export function App() {
               onAskCopilot={(q) => {
                 setComposeInitialPrompt({ mode: 'copilot', text: q });
                 setComposeOpen(true);
+              }}
+              priceAlerts={priceAlerts}
+              onAddPriceAlert={(symbol, target, direction) => {
+                const next: PriceAlertRule[] = [
+                  ...priceAlerts,
+                  { id: `${symbol}-${Date.now()}`, symbol: symbol.toUpperCase(), target, direction, createdAt: Date.now() },
+                ];
+                savePriceAlerts(next);
+                showToast(`Alert set: ${symbol.toUpperCase()} ${direction} ${target}`);
+              }}
+              onRemovePriceAlert={(id) => {
+                savePriceAlerts(priceAlerts.filter((a) => a.id !== id));
+                showToast('Price alert removed');
               }}
             />
           )}

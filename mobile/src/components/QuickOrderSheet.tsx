@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { CheckCircle2, ShieldAlert } from 'lucide-react';
 import { JervisApiClient } from '../lib/api';
-import { Button, ListRow, ListSection, SegmentedControl, Sheet } from './ui/T3Primitives';
+import { Button, ListRow, ListSection, SegmentedControl, Sheet, SlideToConfirm } from './ui/T3Primitives';
 
 const QUICK_SYMBOLS = ['EURUSD', 'GBPUSD', 'USDJPY', 'XAUUSD', 'NAS100', 'AUDJPY', 'USDCHF'];
 const RISK_PRESETS = [0.25, 0.5, 0.75, 1.0];
@@ -210,9 +210,13 @@ export function QuickOrderSheet({
       )}
 
       {preview && approved && (
-        <Button tone={direction === 'BUY' ? 'primary' : 'danger'} fullWidth disabled={busy} onClick={runSubmit}>
-          {busy ? 'Sending to MT5…' : `Confirm ${direction} ${symbol.toUpperCase()}`}
-        </Button>
+        <SlideToConfirm
+          tone={direction === 'BUY' ? 'primary' : 'danger'}
+          disabled={busy}
+          label={`Slide to ${direction} ${symbol.toUpperCase()}`}
+          confirmLabel="Sending to MT5…"
+          onConfirm={runSubmit}
+        />
       )}
     </Sheet>
   );

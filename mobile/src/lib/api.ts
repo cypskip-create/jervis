@@ -99,6 +99,12 @@ export class JervisApiClient {
   forceSync = () => this.request('/api/sync', { method: 'POST' });
   getClosedTrades = (limit = 25) => this.request(`/api/observatory/trades?limit=${limit}`);
   getAnalytics = (bot = 'all') => this.request(`/api/observatory/analytics?bot=${encodeURIComponent(bot)}`);
+  getObservatoryCalendar = (bot = 'all', year?: number, month?: number) =>
+    this.request(
+      `/api/observatory/calendar?bot=${encodeURIComponent(bot)}${year ? `&year=${year}` : ''}${month ? `&month=${month}` : ''}`
+    );
+  getBybitDemoStatus = () => this.request('/api/bots-lab/crypto-majors/bybit-demo');
+  testBybitDemo = () => this.request('/api/bots-lab/crypto-majors/bybit-demo/test', { method: 'POST' });
   getBriefing = () =>
     this.request('/api/intelligence/briefing', { method: 'POST', body: JSON.stringify({ allow_llm_call: false }) });
 

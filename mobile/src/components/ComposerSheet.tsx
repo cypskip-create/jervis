@@ -42,7 +42,7 @@ export function ComposerSheet({
       id: 0,
       role: 'assistant',
       kind: 'markdown',
-      data: 'Type any ticker (`XAUUSD`, `SCOM`, `BTCUSDT`) for live autocomplete, tap a quick command above, or switch to **Ask Copilot**.',
+      data: 'Type any ticker (`XAUUSD`, `SCOM`, `BTCUSDT`) for live autocomplete, tap a quick command above, or switch to **Ask Jervis**.',
     },
   ]);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -197,7 +197,7 @@ export function ComposerSheet({
     <Sheet
       open={open}
       onClose={onClose}
-      title={mode === 'command' ? 'Terminal Command' : 'Jervis Copilot'}
+      title={mode === 'command' ? 'Terminal Command' : 'Ask Jervis'}
       stickyTop={
         <>
           <SegmentedControl
@@ -205,7 +205,7 @@ export function ComposerSheet({
             onChange={setMode}
             options={[
               { id: 'command', label: 'Command <GO>' },
-              { id: 'copilot', label: 'Ask Copilot' },
+              { id: 'copilot', label: 'Ask Jervis' },
             ]}
           />
           {mode === 'command' ? (

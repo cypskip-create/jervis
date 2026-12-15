@@ -45,6 +45,8 @@ export function BotsScreen({
   const [selectedMt5Id, setSelectedMt5Id] = useState<string | null>(null);
   const [selectedBot, setSelectedBot] = useState<any>(null);
   const [botDetail, setBotDetail] = useState<any>(null);
+  const [bybitLive, setBybitLive] = useState<any>(null);
+  const [bybitTesting, setBybitTesting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // Inline lab settings editor
@@ -97,9 +99,17 @@ export function BotsScreen({
   const openBotDetail = async (b: any) => {
     setSelectedBot(b);
     setBotDetail(null);
+    setBybitLive(null);
     try {
       const detail = await api.getLabBot(b.bot_id);
       setBotDetail(detail);
+      if (b.bot_id === 'crypto_majors_autobot' && labStatus?.bybit_demo?.enabled) {
+        setBybitTesting(true);
+        api.testBybitDemo()
+          .then((res) => setBybitLive(res))
+          .catch(() => null)
+          .finally(() => setBybitTesting(false));
+      }
     } catch {
       // ignore
     }
@@ -245,7 +255,7 @@ export function BotsScreen({
             const pf = Number(b.graduation?.profit_factor ?? 0);
             const winRate = Number(b.graduation?.win_rate_pct ?? 0);
             const title = cleanLabel(b.display_name || b.name || b.bot_id).split(' (')[0];
-            const bybitOn = b.bot_id === 'crypto_majors_autobot' && labStatus?.bybit_demo_config?.enabled;
+            const bybitOn = b.bot_id === 'crypto_majors_autobot' && Boolean(labStatus?.bybit_demo?.enabled);
 
             return (
               <button key={b.bot_id} type="button" className="t3-bot-card" onClick={() => openBotDetail(b)}>
@@ -506,7 +516,7 @@ export function BotsScreen({
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
                   <div>
                     <div className="t3-hero-label">
-                      Isolated Paper Wallet {selectedBot.bot_id === 'crypto_majors_autobot' && labStatus?.bybit_demo_config?.enabled ? '· Bybit Demo Live' : ''}
+                      Isolated Paper Wallet {selectedBot.bot_id === 'crypto_majors_autobot' && labStatus?.bybit_demo?.enabled ? '· Bybit Demo Live' : ''}
                     </div>
                     <div className="t3-hero-value t3-mono" style={{ marginTop: 2 }}>
                       ${Number(detailBot?.equity_usd ?? selectedBot.equity_usd ?? 1000).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -594,6 +604,61 @@ export function BotsScreen({
                   Run 1 cycle
                 </Button>
               </div>
+
+              {/* Live Bybit Demo Exchange Telemetry inside Crypto Majors Bot */}
+              {selectedBot.bot_id === 'crypto_majors_autobot' && (
+                <ListSection
+                  title="Bybit Demo exchange link"
+                  trailing={
+                    <span className={`t3-pill ${labStatus?.bybit_demo?.enabled ? 't3-pill-pos' : 't3-pill-neutral'}`}>
+                      {labStatus?.bybit_demo?.enabled ? `ACTIVE (${labStatus?.bybit_demo?.leverage ?? 2}×)` : 'OFF'}
+                    </span>
+                  }
+                >
+                  <ListRow
+                    title="Environment"
+                    detail={String(labStatus?.bybit_demo?.environment || 'api-demo.bybit.com')}
+                  />
+                  {bybitLive?.ok && (
+                    <>
+                      <ListRow
+                        title="Demo Equity"
+                        detail={`$${Number(bybitLive.equity_usd ?? bybitLive.total_equity_usd ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                      />
+                      <ListRow
+                        title="Available Balance"
+                        detail={`$${Number(bybitLive.available_usd ?? bybitLive.available_balance_usd ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                      />
+                      <ListRow
+                        title="Exchange Open Positions"
+                        detail={String(bybitLive.open_positions_count ?? (Array.isArray(bybitLive.positions) ? bybitLive.positions.length : 0))}
+                      />
+                    </>
+                  )}
+                  <div style={{ padding: '10px 14px' }}>
+                    <Button
+                      tone="secondary"
+                      size="compact"
+                      fullWidth
+                      disabled={bybitTesting}
+                      onClick={async () => {
+                        setBybitTesting(true);
+                        try {
+                          const res = await api.testBybitDemo();
+                          setBybitLive(res);
+                          onToast(res?.ok ? `Bybit Demo synced ($${Number(res.equity_usd ?? 0).toFixed(0)})` : res?.error || 'Bybit check failed');
+                        } catch (e: any) {
+                          onToast(e.message || 'Bybit sync failed');
+                        } finally {
+                          setBybitTesting(false);
+                        }
+                      }}
+                    >
+                      {bybitTesting ? 'Syncing Bybit Demo…' : 'Sync Bybit Demo Balance'}
+                    </Button>
+                  </div>
+                </ListSection>
+              )}
 
               {/* Live Editable Bot Settings right on phone */}
               {selectedBot.bot_id === 'polymarket_autobot' && (

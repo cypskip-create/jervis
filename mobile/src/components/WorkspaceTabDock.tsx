@@ -61,7 +61,7 @@ export function WorkspaceTabDock({
         <motion.button
           type="button"
           className="t3-compose-fab"
-          aria-label="Command and Copilot"
+          aria-label="Command and Ask Jervis"
           whileTap={{ scale: 0.91 }}
           transition={{ type: 'spring', stiffness: 480, damping: 28 }}
           onClick={onCompose}

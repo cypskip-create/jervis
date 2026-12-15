@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { CandlestickChart, ExternalLink, LineChart, PlusCircle, Search, Sparkles, Star, X } from 'lucide-react';
-import { MarketFeedBundle } from '../App';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Bell, CandlestickChart, ExternalLink, LineChart, PlusCircle, Search, Sparkles, Star, Trash2, X } from 'lucide-react';
+import { MarketFeedBundle, PriceAlertRule } from '../App';
 import { JervisApiClient } from '../lib/api';
 import { CandleChart, ScrubbedPoint } from '../components/CandleChart';
 import { StructuredOutput } from '../components/StructuredOutput';
@@ -51,6 +51,9 @@ export function MarketsScreen({
   onClearFocusSymbol,
   onOpenQuickOrder,
   onAskCopilot,
+  priceAlerts = [],
+  onAddPriceAlert,
+  onRemovePriceAlert,
 }: {
   api: JervisApiClient;
   bundle: MarketFeedBundle;
@@ -58,10 +61,16 @@ export function MarketsScreen({
   onClearFocusSymbol?: () => void;
   onOpenQuickOrder: (symbol: string) => void;
   onAskCopilot: (question: string) => void;
+  priceAlerts?: PriceAlertRule[];
+  onAddPriceAlert?: (symbol: string, target: number, direction: 'above' | 'below') => void;
+  onRemovePriceAlert?: (id: string) => void;
 }) {
   const [seg, setSeg] = useState<Segment>('fx');
   const [search, setSearch] = useState('');
   const [watchlist, setWatchlist] = useState<string[]>(() => loadWatchlist());
+  const [alertPriceInput, setAlertPriceInput] = useState('');
+  const prevPricesRef = useRef<Record<string, number>>({});
+  const [flashMap, setFlashMap] = useState<Record<string, 'up' | 'dn'>>({});
 
   // Asset Tearsheet + Chart Sheet
   const [selectedQuote, setSelectedQuote] = useState<any>(null);
@@ -118,6 +127,27 @@ export function MarketsScreen({
     return dedup;
   }, [mkts, liveTicks]);
 
+  // Subtle green/red micro-flash whenever live ticks move a symbol's price
+  useEffect(() => {
+    const nextFlash: Record<string, 'up' | 'dn'> = {};
+    let changed = false;
+    for (const q of allQuotes) {
+      const sym = String(q.symbol || '');
+      const px = Number(q.price ?? q.last ?? 0);
+      if (!sym || !Number.isFinite(px) || px <= 0) continue;
+      const prev = prevPricesRef.current[sym];
+      if (prev != null && prev !== px) {
+        nextFlash[sym] = px > prev ? 'up' : 'dn';
+        changed = true;
+      }
+      prevPricesRef.current[sym] = px;
+    }
+    if (!changed) return;
+    setFlashMap(nextFlash);
+    const t = window.setTimeout(() => setFlashMap({}), 460);
+    return () => window.clearTimeout(t);
+  }, [allQuotes]);
+
   const toggleStar = (sym: string) => {
     setWatchlist((prev) => {
       const next = prev.includes(sym) ? prev.filter((s) => s !== sym) : [sym, ...prev];
@@ -149,6 +179,7 @@ export function MarketsScreen({
     setScrubPoint(null);
     setTearsheet(null);
     setStudyData(null);
+    setAlertPriceInput('');
     void loadChart(q.symbol, tf);
   };
 
@@ -382,7 +413,10 @@ export function MarketsScreen({
                         <Sparkline values={q.sparkline} positive={chg >= 0} width={48} height={20} />
                       )}
                       <div style={{ textAlign: 'right' }}>
-                        <div className="t3-mono" style={{ fontSize: 13, fontWeight: 600 }}>
+                        <div
+                          className={`t3-mono ${flashMap[q.symbol] === 'up' ? 't3-tick-up' : flashMap[q.symbol] === 'dn' ? 't3-tick-dn' : ''}`}
+                          style={{ fontSize: 13, fontWeight: 600, padding: '0 3px' }}
+                        >
                           {fmtQuotePrice(price, q.digits)}
                         </div>
                         <div
@@ -636,7 +670,7 @@ export function MarketsScreen({
                   )}
                 </div>
 
-                {/* Action buttons: Quick Trade + Ask Copilot */}
+                {/* Action buttons: Quick Trade + Ask Jervis */}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <Button
                     tone="primary"
@@ -660,9 +694,61 @@ export function MarketsScreen({
                       onAskCopilot(`Analyze ${sym} setup, key levels, and macro bias right now`);
                     }}
                   >
-                    <Sparkles size={14} /> Ask Copilot
+                    <Sparkles size={14} /> Ask Jervis
                   </Button>
                 </div>
+
+                {/* Price Alert Quick Setter */}
+                {onAddPriceAlert && (() => {
+                  const symAlerts = priceAlerts.filter((a) => a.symbol === selectedQuote.symbol);
+                  const livePx = Number(chartDetail?.quote?.price ?? selectedQuote.price ?? 0);
+                  return (
+                    <ListSection title={`Price alerts${symAlerts.length ? ` (${symAlerts.length} active)` : ''}`}>
+                      <div className="t3-input-row" style={{ gap: 8 }}>
+                        <Bell size={14} color="var(--color-foreground-muted)" style={{ flexShrink: 0 }} />
+                        <input
+                          className="t3-input-field t3-mono"
+                          inputMode="decimal"
+                          placeholder={livePx > 0 ? `Target (now ${fmtQuotePrice(livePx, selectedQuote.digits)})` : 'Target price'}
+                          value={alertPriceInput}
+                          onChange={(e) => setAlertPriceInput(e.target.value)}
+                        />
+                        <Button
+                          tone="secondary"
+                          size="compact"
+                          disabled={!alertPriceInput.trim() || !Number.isFinite(Number(alertPriceInput))}
+                          onClick={() => {
+                            const tgt = Number(alertPriceInput);
+                            if (!Number.isFinite(tgt) || tgt <= 0) return;
+                            const dir: 'above' | 'below' = livePx > 0 && tgt < livePx ? 'below' : 'above';
+                            onAddPriceAlert(selectedQuote.symbol, tgt, dir);
+                            setAlertPriceInput('');
+                          }}
+                        >
+                          Set Alert
+                        </Button>
+                      </div>
+                      {symAlerts.map((a) => (
+                        <ListRow
+                          key={a.id}
+                          title={`${a.direction === 'above' ? 'Crosses above' : 'Drops below'} ${a.target}`}
+                          trailing={
+                            onRemovePriceAlert && (
+                              <button
+                                type="button"
+                                aria-label="Delete alert"
+                                onClick={() => onRemovePriceAlert(a.id)}
+                                style={{ color: 'var(--color-foreground-muted)', padding: 4 }}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )
+                          }
+                        />
+                      ))}
+                    </ListSection>
+                  );
+                })()}
 
                 {/* Clean 2x2 Key Stats Grid */}
                 <div className="t3-stat-grid-2">
@@ -827,7 +913,7 @@ export function MarketsScreen({
                   onAskCopilot(`Analyze the trading impact of this headline on my portfolio: "${title}"`);
                 }}
               >
-                <Sparkles size={14} /> Copilot Impact
+                <Sparkles size={14} /> Ask Jervis Impact
               </Button>
               {selectedNews.url && (
                 <a

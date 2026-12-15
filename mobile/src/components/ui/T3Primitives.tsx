@@ -207,6 +207,32 @@ function getViewportHeight(): number {
   return Math.round(window.visualViewport?.height || window.innerHeight || 780);
 }
 
+// Reference-counted body scroll lock: prevents overlapping/chained sheets from EVER permanently locking page scroll!
+let activeSheetLocks = 0;
+
+function lockBodyScroll(): void {
+  activeSheetLocks += 1;
+  if (activeSheetLocks === 1) {
+    document.body.style.overflow = 'hidden';
+  }
+}
+
+function unlockBodyScroll(): void {
+  activeSheetLocks = Math.max(0, activeSheetLocks - 1);
+  if (activeSheetLocks === 0) {
+    document.body.style.overflow = '';
+    document.documentElement.style.overflow = '';
+  }
+}
+
+export function resetBodyScrollLockIfIdle(): void {
+  if (activeSheetLocks <= 0) {
+    activeSheetLocks = 0;
+    document.body.style.overflow = '';
+    document.documentElement.style.overflow = '';
+  }
+}
+
 /**
  * Rock-solid Native iOS-style Draggable Bottom Sheet:
  * - Uses pure pixel GPU `translate3d` + Apple UIKit spring bezier (zero Framer Motion string/dvh bugs on iOS Safari!)
@@ -307,12 +333,16 @@ export function Sheet({
     return () => window.clearTimeout(timer);
   }, [open, initialDetent]);
 
-  // Lock background scroll & track iOS visualViewport keyboard height while rendered
+  // Reference-counted scroll lock ONLY while `open === true` (unlocks immediately when closing starts!)
+  useEffect(() => {
+    if (!open) return;
+    lockBodyScroll();
+    return () => unlockBodyScroll();
+  }, [open]);
+
+  // Track iOS visualViewport keyboard height & Escape key while rendered
   useEffect(() => {
     if (!rendered) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-
     const updateVh = () => setVh(getViewportHeight());
     window.addEventListener('resize', updateVh);
     window.visualViewport?.addEventListener('resize', updateVh);
@@ -323,7 +353,6 @@ export function Sheet({
     window.addEventListener('keydown', onKeyDown);
 
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('resize', updateVh);
       window.visualViewport?.removeEventListener('resize', updateVh);
       window.removeEventListener('keydown', onKeyDown);
@@ -566,5 +595,124 @@ export function Sparkline({
       <polygon points={areaPts} fill={`url(#${gradId})`} />
       <polyline fill="none" stroke={stroke} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" points={pts} />
     </svg>
+  );
+}
+
+/**
+ * Robinhood / Coinbase-style Slide-to-Confirm safety slider for live order execution & emergency flatten.
+ * Prevents accidental fat-finger taps while feeling tactile and fast.
+ */
+export function SlideToConfirm({
+  label,
+  confirmLabel = 'Executing…',
+  tone = 'primary',
+  disabled = false,
+  onConfirm,
+}: {
+  label: string;
+  confirmLabel?: string;
+  tone?: 'primary' | 'danger';
+  disabled?: boolean;
+  onConfirm: () => void | Promise<void>;
+}) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const [progress, setProgress] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const dragState = useRef<{ active: boolean; pointerId: number; startX: number; maxPx: number }>({
+    active: false,
+    pointerId: -1,
+    startX: 0,
+    maxPx: 200,
+  });
+
+  const thumbSize = 40;
+
+  const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (disabled || confirmed) return;
+    const rect = trackRef.current?.getBoundingClientRect();
+    const maxPx = Math.max(80, (rect?.width || 260) - thumbSize - 8);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragState.current = { active: true, pointerId: e.pointerId, startX: e.clientX, maxPx };
+    setDragging(true);
+  };
+
+  const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragState.current;
+    if (!st.active || st.pointerId !== e.pointerId) return;
+    const dx = Math.max(0, Math.min(st.maxPx, e.clientX - st.startX));
+    setProgress(dx / st.maxPx);
+  };
+
+  const onUp = async (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragState.current;
+    if (!st.active || st.pointerId !== e.pointerId) return;
+    st.active = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    setDragging(false);
+    const dx = Math.max(0, Math.min(st.maxPx, e.clientX - st.startX));
+    const ratio = dx / st.maxPx;
+    if (ratio >= 0.78) {
+      setProgress(1);
+      setConfirmed(true);
+      try {
+        navigator.vibrate?.(18);
+      } catch {
+        // ignore
+      }
+      try {
+        await onConfirm();
+      } finally {
+        window.setTimeout(() => {
+          setConfirmed(false);
+          setProgress(0);
+        }, 450);
+      }
+    } else {
+      setProgress(0);
+    }
+  };
+
+  const maxOffset = Math.max(0, (trackRef.current?.clientWidth || 260) - thumbSize - 8);
+  const translateX = Math.round(progress * maxOffset);
+
+  return (
+    <div
+      ref={trackRef}
+      className={`t3-slider t3-slider-${tone} ${disabled ? 't3-slider-disabled' : ''}`}
+      role="slider"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(progress * 100)}
+    >
+      <div
+        className="t3-slider-fill"
+        style={{
+          width: `${Math.min(100, Math.round(progress * 100))}%`,
+          transition: dragging ? 'none' : 'width 240ms cubic-bezier(0.32, 0.72, 0, 1)',
+        }}
+      />
+      <span className="t3-slider-label" style={{ opacity: Math.max(0.18, 1 - progress * 1.15) }}>
+        {confirmed ? confirmLabel : label}
+      </span>
+      <div
+        className="t3-slider-thumb"
+        onPointerDown={onDown}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        onPointerCancel={onUp}
+        style={{
+          transform: `translate3d(${translateX}px, 0, 0)`,
+          transition: dragging ? 'none' : 'transform 260ms cubic-bezier(0.32, 0.72, 0, 1)',
+        }}
+      >
+        <ChevronRight size={18} strokeWidth={2.4} />
+      </div>
+    </div>
   );
 }

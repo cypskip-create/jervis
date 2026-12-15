@@ -5,7 +5,10 @@ import {
   ArrowDownRight,
   ArrowUpRight,
   Calendar,
+  CalendarDays,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   FlaskConical,
   OctagonAlert,
   PlusCircle,
@@ -16,7 +19,8 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { JervisApiClient } from '../lib/api';
-import { Button, ConnectionStatusDot, ListRow, ListSection, Sheet, Sparkline, ToggleSwitch } from '../components/ui/T3Primitives';
+import { CandleChart } from '../components/CandleChart';
+import { Button, ConnectionStatusDot, ListRow, ListSection, Sheet, Skeleton, SlideToConfirm, Sparkline, ToggleSwitch } from '../components/ui/T3Primitives';
 
 function fmtUsd(v: number | undefined | null): string {
   if (v == null || Number.isNaN(Number(v))) return '$0.00';
@@ -88,13 +92,69 @@ export function HomeScreen({
   onOpenCopilotPrompt: (prompt: string) => void;
 }) {
   const [selectedPos, setSelectedPos] = useState<any>(null);
+  const [posBars, setPosBars] = useState<any[]>([]);
+  const [posBarsLoading, setPosBarsLoading] = useState(false);
   const [selectedLabPos, setSelectedLabPos] = useState<any>(null);
   const [selectedClosed, setSelectedClosed] = useState<any>(null);
   const [selectedNewsEv, setSelectedNewsEv] = useState<any>(null);
   const [flattenOpen, setFlattenOpen] = useState(false);
   const [flattenPhrase, setFlattenPhrase] = useState('');
+  const [calOpen, setCalOpen] = useState(false);
+  const [calYm, setCalYm] = useState(() => {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth() + 1 };
+  });
+  const [calData, setCalData] = useState<any>(null);
+  const [calLoading, setCalLoading] = useState(false);
+  const [calDay, setCalDay] = useState<any>(null);
   const [busy, setBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!selectedPos) {
+      setPosBars([]);
+      return;
+    }
+    const sym = String(selectedPos.canonical_symbol || selectedPos.broker_symbol || selectedPos.symbol || '').toUpperCase();
+    if (!sym) return;
+    let cancelled = false;
+    setPosBarsLoading(true);
+    api
+      .getHistoricalBars(sym, 'H1', 60)
+      .then((res) => {
+        if (!cancelled) setPosBars(Array.isArray(res?.bars) ? res.bars : []);
+      })
+      .catch(() => {
+        if (!cancelled) setPosBars([]);
+      })
+      .finally(() => {
+        if (!cancelled) setPosBarsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, selectedPos]);
+
+  useEffect(() => {
+    if (!calOpen) return;
+    let cancelled = false;
+    setCalLoading(true);
+    setCalDay(null);
+    api
+      .getObservatoryCalendar('all', calYm.year, calYm.month)
+      .then((res) => {
+        if (!cancelled) setCalData(res?.calendar || res || null);
+      })
+      .catch(() => {
+        if (!cancelled) setCalData(null);
+      })
+      .finally(() => {
+        if (!cancelled) setCalLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, calOpen, calYm.year, calYm.month]);
 
   useEffect(() => {
     const t = window.setInterval(() => setNowMs(Date.now()), 5000);
@@ -317,7 +377,7 @@ export function HomeScreen({
           onClick={() => onOpenCopilotPrompt('Give me a concise portfolio risk and open trades briefing')}
         >
           <Sparkles size={15} strokeWidth={1.9} />
-          <span>AI Brief</span>
+          <span>Ask Jervis</span>
         </button>
         <button
           type="button"
@@ -475,17 +535,24 @@ export function HomeScreen({
         </ListSection>
       )}
 
-      {/* Performance Summary (Observatory KPIs) */}
-      {kpis && (
-        <ListSection title={`Desk performance (${kpis.total_trades ?? 0} closed)`}>
+      {/* Performance Summary + P&L Calendar Heatmap */}
+      <ListSection title={kpis ? `Desk performance (${kpis.total_trades ?? 0} closed)` : 'Desk journal'}>
+        {kpis && (
           <ListRow
             icon={<TrendingUp size={15} />}
             title={`Net P&L ${fmtSignedUsd(kpis.net_pnl)} (${Number(kpis.return_pct || 0).toFixed(2)}%)`}
             description={`Win ${Number(kpis.win_rate || 0).toFixed(1)}% · PF ${Number(kpis.profit_factor || 0).toFixed(2)} · Sharpe ${Number(kpis.sharpe_ratio || 0).toFixed(2)}`}
             detail={`${kpis.wins ?? 0}W / ${kpis.losses ?? 0}L`}
           />
-        </ListSection>
-      )}
+        )}
+        <ListRow
+          icon={<CalendarDays size={15} />}
+          title="Monthly P&L Calendar"
+          description="Daily profit heatmap, win rate & R-multiple breakdown"
+          chevron
+          onClick={() => setCalOpen(true)}
+        />
+      </ListSection>
 
       {/* Recent Closed Trades */}
       {closedTrades.length > 0 && (
@@ -575,7 +642,7 @@ export function HomeScreen({
         </ListSection>
       )}
 
-      {/* Live MT5 Position Action Sheet */}
+      {/* Live MT5 Position Action Sheet (with Live Interactive Entry / SL / TP Chart!) */}
       <Sheet
         open={!!selectedPos}
         onClose={() => setSelectedPos(null)}
@@ -583,22 +650,48 @@ export function HomeScreen({
       >
         {selectedPos && (
           <>
+            <div className="t3-hero-card">
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+                <div>
+                  <div className="t3-hero-label">
+                    {String(selectedPos.direction || selectedPos.side || '').toUpperCase()} {selectedPos.quantity ?? selectedPos.volume_lots ?? ''} lots · {selectedPos.bot_id || 'MT5'}
+                  </div>
+                  <div
+                    className="t3-hero-value t3-mono"
+                    style={{
+                      color:
+                        Number(selectedPos.unrealized_pnl ?? selectedPos.unrealized_pnl_usd ?? selectedPos.profit ?? 0) >= 0
+                          ? 'var(--color-connected)'
+                          : 'var(--color-danger-foreground)',
+                    }}
+                  >
+                    {fmtSignedUsd(selectedPos.unrealized_pnl ?? selectedPos.unrealized_pnl_usd ?? selectedPos.profit)}
+                  </div>
+                </div>
+                <span className="t3-pill t3-pill-neutral t3-mono">
+                  {Number(selectedPos.r_multiple ?? 0) >= 0 ? '+' : ''}
+                  {Number(selectedPos.r_multiple ?? 0).toFixed(2)}R
+                </span>
+              </div>
+              {posBarsLoading ? (
+                <Skeleton height={184} radius={10} />
+              ) : (
+                <CandleChart
+                  bars={posBars}
+                  mode="candles"
+                  height={188}
+                  digits={Number(selectedPos.entry_price) >= 100 ? 2 : 4}
+                  entryPrice={Number(selectedPos.entry_price) || null}
+                  stopLoss={Number(selectedPos.stop_loss) || null}
+                  takeProfit={Number(selectedPos.take_profit) || null}
+                />
+              )}
+            </div>
+
             <ListSection title="Live trade telemetry">
-              <ListRow title="Bot / EA" detail={String(selectedPos.bot_id || 'MT5')} />
-              <ListRow title="Direction" detail={String(selectedPos.direction || selectedPos.side || '—').toUpperCase()} />
-              <ListRow title="Volume" detail={`${selectedPos.quantity ?? selectedPos.volume_lots ?? '—'} lots`} />
-              <ListRow title="Entry price" detail={fmtPrice(selectedPos.entry_price)} />
-              <ListRow title="Current price" detail={fmtPrice(selectedPos.current_price)} />
+              <ListRow title="Entry → Current" detail={`${fmtPrice(selectedPos.entry_price)} → ${fmtPrice(selectedPos.current_price)}`} />
               <ListRow title="Stop loss" detail={fmtPrice(selectedPos.stop_loss)} />
               <ListRow title="Take profit" detail={fmtPrice(selectedPos.take_profit)} />
-              <ListRow
-                title="Unrealized P&L"
-                detail={fmtSignedUsd(selectedPos.unrealized_pnl ?? selectedPos.unrealized_pnl_usd ?? selectedPos.profit)}
-              />
-              <ListRow
-                title="R-Multiple / Progress"
-                detail={`${Number(selectedPos.r_multiple ?? 0).toFixed(2)}R (${Number(selectedPos.progress_pct ?? 0).toFixed(1)}%)`}
-              />
               <ListRow
                 title="Risk"
                 detail={`${Number(selectedPos.risk_pct ?? 0).toFixed(2)}% ($${Number(selectedPos.risk_usd ?? 0).toFixed(0)})`}
@@ -608,29 +701,28 @@ export function HomeScreen({
 
             {selectedPos.entry_reason && (
               <ListSection title="Entry thesis">
-                <div style={{ padding: '10px 13px', fontSize: 12.5, color: 'var(--color-foreground-secondary)', lineHeight: 1.48 }}>
+                <div style={{ padding: '10px 14px', fontSize: 12.5, color: 'var(--color-foreground-secondary)', lineHeight: 1.48 }}>
                   {selectedPos.entry_reason}
                 </div>
               </ListSection>
             )}
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <Button
                 tone="secondary"
                 fullWidth
                 disabled={busy}
                 onClick={() => handleClosePosition(String(selectedPos.position_id || selectedPos.ticket), 50)}
               >
-                Close 50%
+                Close 50% Partial
               </Button>
-              <Button
+              <SlideToConfirm
                 tone="danger"
-                fullWidth
                 disabled={busy}
-                onClick={() => handleClosePosition(String(selectedPos.position_id || selectedPos.ticket), 100)}
-              >
-                Close 100%
-              </Button>
+                label="Slide to Close 100%"
+                confirmLabel="Closing position…"
+                onConfirm={() => handleClosePosition(String(selectedPos.position_id || selectedPos.ticket), 100)}
+              />
             </div>
           </>
         )}
@@ -726,28 +818,127 @@ export function HomeScreen({
                 onOpenCopilotPrompt(`How could ${ev.currency} ${ev.title} (forecast ${ev.forecast || 'N/A'}, previous ${ev.previous || 'N/A'}) impact my open positions?`);
               }}
             >
-              Ask Copilot Impact Analysis
+              Ask Jervis Impact Analysis
             </Button>
           </>
+        )}
+      </Sheet>
+
+      {/* Monthly P&L Calendar Heatmap Sheet */}
+      <Sheet open={calOpen} onClose={() => setCalOpen(false)} title="Monthly P&L Calendar">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 2px' }}>
+          <button
+            type="button"
+            className="t3-icon-circle"
+            aria-label="Previous month"
+            onClick={() =>
+              setCalYm((prev) => (prev.month === 1 ? { year: prev.year - 1, month: 12 } : { year: prev.year, month: prev.month - 1 }))
+            }
+          >
+            <ChevronLeft size={15} />
+          </button>
+          <div style={{ textAlign: 'center' }}>
+            <div style={{ fontSize: 14, fontWeight: 700 }}>
+              {new Date(calYm.year, calYm.month - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' })}
+            </div>
+            {calData && (
+              <div
+                className="t3-mono"
+                style={{
+                  fontSize: 11.5,
+                  color: Number(calData.month_net_pnl ?? 0) >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
+                }}
+              >
+                {fmtSignedUsd(calData.month_net_pnl ?? 0)} · {calData.month_trades ?? 0} trades
+              </div>
+            )}
+          </div>
+          <button
+            type="button"
+            className="t3-icon-circle"
+            aria-label="Next month"
+            onClick={() =>
+              setCalYm((prev) => (prev.month === 12 ? { year: prev.year + 1, month: 1 } : { year: prev.year, month: prev.month + 1 }))
+            }
+          >
+            <ChevronRight size={15} />
+          </button>
+        </div>
+
+        {calLoading ? (
+          <Skeleton height={220} radius={14} />
+        ) : (
+          <div className="t3-section-card">
+            <div className="t3-cal-grid">
+              {['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((d, i) => (
+                <div key={i} className="t3-cal-dow">
+                  {d}
+                </div>
+              ))}
+              {(calData?.weeks || []).flatMap((w: any) => w.days || []).map((cell: any, idx: number) => {
+                const pnl = Number(cell.net_pnl ?? 0);
+                const hasTrades = Number(cell.trades ?? 0) > 0;
+                const cls = !cell.in_month
+                  ? ''
+                  : hasTrades
+                    ? pnl >= 0
+                      ? 't3-cal-pos'
+                      : 't3-cal-neg'
+                    : '';
+                return (
+                  <button
+                    key={cell.date || idx}
+                    type="button"
+                    className={`t3-cal-cell ${cls}`}
+                    style={{
+                      opacity: cell.in_month ? 1 : 0.25,
+                      borderColor: calDay?.date === cell.date ? 'var(--color-foreground)' : undefined,
+                    }}
+                    onClick={() => cell.in_month && setCalDay(cell)}
+                  >
+                    <span className="t3-cal-day t3-mono">{cell.day}</span>
+                    {hasTrades && cell.in_month && (
+                      <span
+                        className="t3-cal-pnl t3-mono"
+                        style={{ color: pnl >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)' }}
+                      >
+                        {pnl >= 0 ? '+' : ''}
+                        {Math.abs(pnl) >= 1000 ? `${(pnl / 1000).toFixed(1)}k` : Math.round(pnl)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {calDay && (
+          <ListSection title={`Session · ${calDay.date}`}>
+            <ListRow title="Net P&L" detail={fmtSignedUsd(calDay.net_pnl)} />
+            <ListRow title="Trades / Win Rate" detail={`${calDay.trades} · ${calDay.win_rate}%`} />
+            <ListRow title="Total R" detail={`${Number(calDay.total_r ?? 0) >= 0 ? '+' : ''}${Number(calDay.total_r ?? 0).toFixed(2)}R`} />
+          </ListSection>
         )}
       </Sheet>
 
       {/* Safe Emergency Flatten Confirmation Sheet */}
       <Sheet open={flattenOpen} onClose={() => { setFlattenOpen(false); setFlattenPhrase(''); }} title="Emergency Flatten All">
         <div className="t3-notice t3-notice-danger">
-          Closes ALL open MT5 positions immediately and pauses new entries. Type FLATTEN below to confirm.
+          Closes ALL open MT5 positions immediately and pauses new entries. Type FLATTEN below, then slide to execute.
         </div>
         <input
           className="t3-standalone-input t3-mono"
-          placeholder="Type FLATTEN to confirm"
+          placeholder="Type FLATTEN to unlock slider"
           value={flattenPhrase}
           onChange={(e) => setFlattenPhrase(e.target.value)}
         />
-        <Button
+        <SlideToConfirm
           tone="danger"
-          fullWidth
           disabled={busy || flattenPhrase.trim().toUpperCase() !== 'FLATTEN'}
-          onClick={async () => {
+          label="Slide to Flatten All MT5"
+          confirmLabel="Flattening…"
+          onConfirm={async () => {
             setBusy(true);
             try {
               await api.emergencyFlatten('FLATTEN', 'Mobile Emergency Flatten');
@@ -761,9 +952,7 @@ export function HomeScreen({
               setBusy(false);
             }
           }}
-        >
-          Confirm Emergency Flatten
-        </Button>
+        />
       </Sheet>
     </>
   );

@@ -9,33 +9,34 @@
 :root,
 [data-theme='dark'] {
   color-scheme: dark;
-  --color-screen: #0e1116;
-  --color-sheet: rgba(19, 23, 31, 0.98);
-  --color-sheet-solid: #13171f;
-  --color-card: #151921;
-  --color-grouped-card: #181c25;
-  --color-row-hover: #1f2531;
-  --color-composer-panel: rgba(19, 23, 31, 0.96);
-  --color-composer-surface: rgba(27, 32, 43, 0.96);
-  --color-composer-border: rgba(255, 255, 255, 0.09);
+  /* Official T3 Code True Neutral Dark (Zinc-950 — zero blue/charcoal tint) */
+  --color-screen: #09090b;
+  --color-sheet: rgba(12, 12, 14, 0.98);
+  --color-sheet-solid: #0c0c0e;
+  --color-card: #111113;
+  --color-grouped-card: #131316;
+  --color-row-hover: #1a1a1e;
+  --color-composer-panel: rgba(12, 12, 14, 0.96);
+  --color-composer-surface: #18181b;
+  --color-composer-border: #27272a;
 
-  --color-foreground: #f2f4f7;
-  --color-foreground-secondary: #a6b0bf;
-  --color-foreground-muted: #768091;
-  --color-foreground-tertiary: #596272;
+  --color-foreground: #f4f4f5;
+  --color-foreground-secondary: #a1a1aa;
+  --color-foreground-muted: #71717a;
+  --color-foreground-tertiary: #52525b;
 
-  --color-border: rgba(255, 255, 255, 0.08);
-  --color-border-subtle: rgba(255, 255, 255, 0.065);
-  --color-separator: rgba(255, 255, 255, 0.065);
+  --color-border: #27272a;
+  --color-border-subtle: rgba(255, 255, 255, 0.08);
+  --color-separator: rgba(255, 255, 255, 0.08);
 
   --color-primary: #3b82f6;
   --color-primary-foreground: #ffffff;
   --color-primary-text: #60a5fa;
-  --color-prominent-action: #f2f4f7;
-  --color-prominent-action-foreground: #0e1116;
-  --color-secondary: #1b202b;
-  --color-secondary-foreground: #f2f4f7;
-  --color-secondary-border: rgba(255, 255, 255, 0.09);
+  --color-prominent-action: #f4f4f5;
+  --color-prominent-action-foreground: #09090b;
+  --color-secondary: #18181b;
+  --color-secondary-foreground: #f4f4f5;
+  --color-secondary-border: #27272a;
 
   --color-connected: #22c58b;
   --color-connected-bg: rgba(34, 197, 139, 0.12);
@@ -45,27 +46,27 @@
   --color-danger: rgba(240, 82, 82, 0.12);
   --color-danger-border: rgba(240, 82, 82, 0.28);
   --color-danger-foreground: #f05252;
-  --color-update: rgba(59, 130, 246, 0.13);
+  --color-update: rgba(59, 130, 246, 0.14);
   --color-update-foreground: #60a5fa;
 
-  --color-input: #12161e;
-  --color-input-border: rgba(255, 255, 255, 0.1);
-  --color-placeholder: #687284;
+  --color-input: #111113;
+  --color-input-border: #27272a;
+  --color-placeholder: #71717a;
 
-  --color-header: rgba(14, 17, 22, 0.84);
-  --color-header-border: rgba(255, 255, 255, 0.065);
-  --color-glass-surface: rgba(22, 27, 36, 0.86);
-  --color-glass-border: rgba(255, 255, 255, 0.1);
-  --color-glass-active: rgba(255, 255, 255, 0.1);
-  --color-backdrop: rgba(4, 6, 10, 0.62);
-  --color-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --color-header: rgba(9, 9, 11, 0.86);
+  --color-header-border: rgba(255, 255, 255, 0.075);
+  --color-glass-surface: rgba(20, 20, 23, 0.86);
+  --color-glass-border: rgba(255, 255, 255, 0.11);
+  --color-glass-active: rgba(255, 255, 255, 0.11);
+  --color-backdrop: rgba(0, 0, 0, 0.68);
+  --color-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.32);
 
-  --color-icon: #e2e6ee;
-  --color-icon-muted: #7c8596;
-  --color-chevron: rgba(148, 163, 184, 0.45);
+  --color-icon: #e4e4e7;
+  --color-icon-muted: #71717a;
+  --color-chevron: rgba(161, 161, 170, 0.45);
 
   --color-switch-on: #22c58b;
-  --color-switch-off: #2c3342;
+  --color-switch-off: #27272a;
 
   --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif;
   --font-mono: ui-monospace, 'SFMono-Regular', 'SF Mono', Menlo, Consolas, monospace;
@@ -1639,6 +1640,184 @@ button {
   bottom: 0;
   border-radius: 99px;
   transition: width 260ms ease, left 260ms ease;
+}
+
+/* ── Slide-to-Confirm Safety Slider ──────────────────────────────────────── */
+.t3-slider {
+  position: relative;
+  width: 100%;
+  height: 48px;
+  border-radius: 9999px;
+  background: var(--color-secondary);
+  border: 0.5px solid var(--color-border);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+}
+
+.t3-slider-danger {
+  background: var(--color-danger);
+  border-color: var(--color-danger-border);
+}
+
+.t3-slider-disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.t3-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  background: var(--color-primary);
+  opacity: 0.24;
+  pointer-events: none;
+}
+
+.t3-slider-danger .t3-slider-fill {
+  background: var(--color-danger-foreground);
+  opacity: 0.32;
+}
+
+.t3-slider-label {
+  position: relative;
+  z-index: 1;
+  font-size: calc(12.5px * var(--text-scale));
+  font-weight: 600;
+  color: var(--color-foreground);
+  pointer-events: none;
+  padding-left: 28px;
+}
+
+.t3-slider-danger .t3-slider-label {
+  color: var(--color-danger-foreground);
+}
+
+.t3-slider-thumb {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  width: 40px;
+  height: 40px;
+  border-radius: 9999px;
+  background: var(--color-prominent-action);
+  color: var(--color-prominent-action-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  cursor: grab;
+  z-index: 2;
+  touch-action: none;
+}
+
+.t3-slider-danger .t3-slider-thumb {
+  background: var(--color-danger-foreground);
+  color: #ffffff;
+}
+
+/* ── Monthly P&L Calendar Heatmap ────────────────────────────────────────── */
+.t3-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  padding: 10px 14px 12px;
+}
+
+.t3-cal-dow {
+  text-align: center;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-foreground-muted);
+  padding-bottom: 3px;
+}
+
+.t3-cal-cell {
+  min-height: 40px;
+  padding: 4px 2px;
+  border-radius: 9px;
+  background: var(--color-secondary);
+  border: 0.5px solid transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  transition: transform 120ms ease, border-color 120ms ease;
+}
+
+.t3-cal-cell:active {
+  transform: scale(0.95);
+}
+
+.t3-cal-pos {
+  background: var(--color-connected-bg);
+  border-color: rgba(34, 197, 139, 0.25);
+}
+
+.t3-cal-neg {
+  background: var(--color-danger);
+  border-color: var(--color-danger-border);
+}
+
+.t3-cal-day {
+  font-size: 10px;
+  color: var(--color-foreground-muted);
+  line-height: 1;
+}
+
+.t3-cal-pnl {
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+/* ── Live Price Tick Flash & Pull-to-Refresh Pill ────────────────────────── */
+.t3-tick-up {
+  animation: t3TickUp 450ms ease;
+}
+
+.t3-tick-dn {
+  animation: t3TickDn 450ms ease;
+}
+
+@keyframes t3TickUp {
+  0% {
+    color: var(--color-connected);
+    background: var(--color-connected-bg);
+    border-radius: 5px;
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+@keyframes t3TickDn {
+  0% {
+    color: var(--color-danger-foreground);
+    background: var(--color-danger);
+    border-radius: 5px;
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+.t3-ptr-pill {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--color-foreground-muted);
+  overflow: hidden;
+  transition: height 180ms ease, opacity 180ms ease;
 }
 
 /* ── Skeleton Shimmer & Subtle Micro-Motion ──────────────────────────────── */
