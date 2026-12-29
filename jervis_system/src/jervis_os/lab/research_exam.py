@@ -804,3 +804,127 @@ def token_adjusted_breakeven_hit_rate(
         "breakeven_hit_rate_pct": round(p_be * 100.0, 2),
     }
 
+
+EXAM_CUTOFF_DATE = "2026-11-01"
+
+
+def sharpe_losing_year_probability(sharpe: float) -> float:
+    """Probability of a losing year for a Gaussian return stream with annualized Sharpe ratio (@0xNevsky Part 2)."""
+    return round(NormalDist().cdf(-float(sharpe)) * 100.0, 2)
+
+
+def run_coach_trade_autopsy(
+    closed_trades: Sequence[dict[str, Any]],
+    *,
+    max_slippage_gap_pct: float = 0.10,
+    lessons_path: Path | None = None,
+) -> dict[str, Any]:
+    """Coach Nightly Trade Autopsy (@0xNevsky Part 4: slippage gap, win/PF, 1 testable lesson, 3-win skill graduation)."""
+    trades = list(closed_trades)
+    total = len(trades)
+    if total == 0:
+        return {
+            "trades_analyzed": 0,
+            "win_rate_pct": 0.0,
+            "profit_factor": 0.0,
+            "net_pnl_usd": 0.0,
+            "avg_slippage_gap_pct": 0.0,
+            "slippage_kill_switch_tripped": False,
+            "exam_cutoff_date": EXAM_CUTOFF_DATE,
+            "top_exit_reason": "NONE",
+            "lesson_of_the_day": "No closed isolated-lab paper trades yet — run paper cycles to build a statistically valid autopsy sample.",
+            "graduated_skills": [],
+            "sharpe_losing_year_ref": {
+                "sharpe_0_5": sharpe_losing_year_probability(0.5),
+                "sharpe_1_0": sharpe_losing_year_probability(1.0),
+                "sharpe_2_0": sharpe_losing_year_probability(2.0),
+                "sharpe_3_0": sharpe_losing_year_probability(3.0),
+            },
+            "updated_at": utc_now_iso(),
+        }
+
+    pnls = [float(t.get("realized_pnl_usd", t.get("net_pnl_usd", 0.0)) or 0.0) for t in trades]
+    wins = [p for p in pnls if p > 0.0]
+    losses = [abs(p) for p in pnls if p < 0.0]
+    win_rate = (len(wins) / total) * 100.0
+    gross_win = sum(wins)
+    gross_loss = sum(losses)
+    pf = (gross_win / gross_loss) if gross_loss > 1e-9 else (3.0 if gross_win > 0 else 0.0)
+    net_pnl = sum(pnls)
+
+    # Measure expected vs actual fill drift if present; else infer conservative 0.03% paper baseline
+    slip_gaps: list[float] = []
+    exit_counts: dict[str, int] = {}
+    for t in trades:
+        exp_px = float(t.get("expected_fill_price") or 0.0)
+        act_px = float(t.get("entry_price") or 0.0)
+        if exp_px > 0.0 and act_px > 0.0:
+            slip_gaps.append(abs(act_px - exp_px) / exp_px * 100.0)
+        elif t.get("slippage_pct") is not None:
+            slip_gaps.append(abs(float(t["slippage_pct"])))
+        reason = str(t.get("exit_reason") or "CLOSED").upper()
+        exit_counts[reason] = exit_counts.get(reason, 0) + 1
+
+    avg_slip = sum(slip_gaps) / len(slip_gaps) if slip_gaps else 0.03
+    slip_tripped = avg_slip > float(max_slippage_gap_pct)
+    top_exit = max(exit_counts, key=lambda k: exit_counts[k]) if exit_counts else "CLOSED"
+
+    # Generate ONE concrete, testable Coach lesson (per @0xNevsky Part 4)
+    if slip_tripped:
+        lesson = f"Slippage gap ({avg_slip:.3f}%) breached {max_slippage_gap_pct:.2f}% kill bar — switch entries to passive post-only limit orders or tighten max spread cap."
+        lesson_key = "PASSIVE_MAKER_SLIPPAGE_GUARD"
+    elif win_rate < 40.0 and pf < 1.1:
+        lesson = f"Win rate ({win_rate:.1f}%) & PF ({pf:.2f}) are below hurdle — raise closed-candle confluence entry floor from 70 to 78 and block VOLATILE cones."
+        lesson_key = "RAISE_CONFLUENCE_THRESHOLD"
+    elif "STOP" in top_exit and len(losses) >= len(wins):
+        lesson = f"Most exits hit {top_exit} — widen initial stop to 1.5× ATR14 and auto-trail SL to entry once T1 (+1.5R) fills."
+        lesson_key = "T1_BREAKEVEN_AUTO_TRAIL"
+    else:
+        lesson = f"Edge holding (WR {win_rate:.1f}%, PF {pf:.2f}) — preserve Champion parameters and hold 5/5 confluence runners to T2 (+3.6R)."
+        lesson_key = "HOLD_5OF5_RUNNERS_TO_T2"
+
+    # Track 3-win skill graduation if a writable path is supplied
+    graduated: list[dict[str, Any]] = []
+    if lessons_path is not None:
+        try:
+            lessons_path.parent.mkdir(parents=True, exist_ok=True)
+            ledger = json.loads(lessons_path.read_text(encoding="utf-8")) if lessons_path.exists() else {}
+            rec = ledger.get(lesson_key, {"lesson": lesson, "wins": 0, "runs": 0, "graduated": False})
+            rec["runs"] = int(rec.get("runs", 0)) + 1
+            if net_pnl > 0.0 and not slip_tripped:
+                rec["wins"] = int(rec.get("wins", 0)) + 1
+            rec["graduated"] = rec["wins"] >= 3
+            rec["lesson"] = lesson
+            rec["updated_at"] = utc_now_iso()
+            ledger[lesson_key] = rec
+            lessons_path.write_text(json.dumps(ledger, indent=2), encoding="utf-8")
+            graduated = [{"id": k, **v} for k, v in ledger.items() if v.get("graduated")]
+        except Exception:
+            pass
+
+    return {
+        "trades_analyzed": total,
+        "wins": len(wins),
+        "losses": len(losses),
+        "win_rate_pct": round(win_rate, 1),
+        "profit_factor": round(pf, 2),
+        "net_pnl_usd": round(net_pnl, 2),
+        "avg_slippage_gap_pct": round(avg_slip, 3),
+        "max_slippage_gap_pct": float(max_slippage_gap_pct),
+        "slippage_kill_switch_tripped": slip_tripped,
+        "exam_cutoff_date": EXAM_CUTOFF_DATE,
+        "top_exit_reason": top_exit,
+        "exit_breakdown": exit_counts,
+        "lesson_key": lesson_key,
+        "lesson_of_the_day": lesson,
+        "graduated_skills": graduated,
+        "sharpe_losing_year_ref": {
+            "sharpe_0_5": sharpe_losing_year_probability(0.5),
+            "sharpe_1_0": sharpe_losing_year_probability(1.0),
+            "sharpe_2_0": sharpe_losing_year_probability(2.0),
+            "sharpe_3_0": sharpe_losing_year_probability(3.0),
+        },
+        "updated_at": utc_now_iso(),
+    }
+
+

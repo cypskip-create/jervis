@@ -506,6 +506,53 @@ def build_quant_upgrades_router(supervisor: JervisSupervisor) -> APIRouter:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, **bandit.select_next_focus()}
 
+    @router.get("/wall/kill-switches")
+    def api_wall_kill_switches(
+        slippage_gap_pct: float | None = Query(default=None, ge=0.0, le=5.0),
+        errors_last_hour: int = Query(default=0, ge=0, le=100),
+        promotions_30d: int = Query(default=0, ge=0, le=50),
+    ) -> dict[str, Any]:
+        acct = supervisor._last_account
+        dd_pct = abs(float(getattr(acct, "drawdown_pct", 0.0) or 0.0))
+        daily_pnl = float(getattr(acct, "daily_total_pnl", 0.0) or 0.0)
+        eq = max(1.0, float(getattr(acct, "equity", 10_000.0) or 10_000.0))
+        loss_today_pct = max(0.0, (-daily_pnl / eq) * 100.0)
+        slip = float(slippage_gap_pct) if slippage_gap_pct is not None else 0.03
+        return {
+            "ok": True,
+            **wall.evaluate_six_kill_switches(
+                drawdown_pct=dd_pct,
+                loss_today_pct=loss_today_pct,
+                slippage_gap_pct=slip,
+                minutes_since_data=0.5,
+                errors_last_hour=errors_last_hour,
+                promotions_30d=promotions_30d,
+                auto_drop_kill_file=False,
+            ),
+        }
+
+    @router.get("/research/autopsy")
+    def api_research_autopsy(limit: int = Query(default=50, ge=5, le=200)) -> dict[str, Any]:
+        from ...bots.manager import BotLabManager
+        from ...lab.research_exam import run_coach_trade_autopsy
+
+        mgr = getattr(supervisor, "_bots_lab_manager", None)
+        if mgr is None:
+            mgr = BotLabManager(supervisor=supervisor)
+            supervisor._bots_lab_manager = mgr
+        closed: list[dict[str, Any]] = []
+        for bot in mgr.bots.values():
+            st = bot.get_status()
+            closed.extend(list(st.get("recent_trades") or []))
+        if not closed:
+            closed = list(supervisor.store.list_closed_trades(limit=limit))
+        res = run_coach_trade_autopsy(
+            closed[:limit],
+            max_slippage_gap_pct=wall.config.max_slippage_gap_pct,
+            lessons_path=data_dir / "research" / "coach_lessons.json",
+        )
+        return {"ok": True, **res}
+
     @router.get("/mcp/manifest")
     def api_mcp_manifest() -> dict[str, Any]:
         return {"ok": True, **get_mcp_manifest()}

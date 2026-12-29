@@ -31,6 +31,9 @@ export type StructuredKind =
   | 'calc'
   | 'split_trim'
   | 'tail_no'
+  | 'pine'
+  | 'autopsy'
+  | 'kill_switches'
   | 'generic';
 
 function humanizeKey(k: string): string {
@@ -2027,17 +2030,20 @@ function LrlIfvgView({ data }: { data: any }) {
         <div className="t3-struct-card">
           <div className="t3-struct-head"><div className="t3-struct-title">5-Point Setup Checklist</div></div>
           <div className="t3-struct-list">
-            {conds.map((c, i) => (
-              <div key={i} className="t3-struct-item">
-                <div>
-                  <div className="t3-struct-title">{c.condition || c.name || `Rule ${i + 1}`}</div>
-                  {c.detail && <div className="t3-struct-sub">{c.detail}</div>}
+            {conds.map((c, i) => {
+              const ok = Boolean(c.met ?? c.passed);
+              return (
+                <div key={i} className="t3-struct-item">
+                  <div>
+                    <div className="t3-struct-title">{c.rule || c.condition || c.name || `Rule ${i + 1}`}</div>
+                    {c.detail && <div className="t3-struct-sub">{c.detail}</div>}
+                  </div>
+                  <span className={`t3-pill ${ok ? 't3-pill-pos' : 't3-pill-neutral'}`}>
+                    {ok ? 'PASS' : 'WAIT'}
+                  </span>
                 </div>
-                <span className={`t3-pill ${c.passed ? 't3-pill-pos' : 't3-pill-neutral'}`}>
-                  {c.passed ? 'PASS' : 'WAIT'}
-                </span>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -2308,6 +2314,7 @@ function CalcView({ data }: { data: any }) {
   const d = data?.payload || data || {};
   const borrow = d.short_borrow_analysis || {};
   const be = d.breakeven_analysis || {};
+  const tolls = d.market_impact_tolls || {};
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div className="t3-hero-card">
@@ -2342,6 +2349,12 @@ function CalcView({ data }: { data: any }) {
           <div className="t3-kv-cell">
             <span className="t3-kv-k">Est. Liq Price</span>
             <span className="t3-kv-v t3-mono">{fmtScalar(d.est_liquidation_price)}</span>
+          </div>
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">4 Tolls (Spr+Fee+Slip+√Imp)</span>
+            <span className="t3-kv-v t3-mono">
+              {tolls.total_four_tolls_pct != null ? `${tolls.total_four_tolls_pct}% (√imp ${tolls.sqrt_impact_pct}%)` : '—'}
+            </span>
           </div>
           <div className="t3-kv-cell">
             <span className="t3-kv-k">Short Borrow / Day</span>
@@ -2456,6 +2469,324 @@ function TailNoView({ data }: { data: any }) {
   );
 }
 
+/** 21. Closed-Candle 5-Factor Confluence Desk (PINE / SCAN6 — @framexin + LuxAlgo/PineTS) */
+function PineConfluenceView({ data }: { data: any }) {
+  const [showJson, setShowJson] = useState(false);
+  const [showPine, setShowPine] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const d = data?.payload || data || {};
+  const setups: any[] = Array.isArray(d.setups) ? d.setups : d.confluence_score != null ? [d] : [];
+  const top = setups[0] || d.top_setup || null;
+  const tp = top?.trade_plan || {};
+  const factors: any[] = Array.isArray(top?.factors) ? top.factors : [];
+  const rawJson = top?.candle_json_packet ? JSON.stringify(top.candle_json_packet, null, 2) : '';
+  const pineCode = String(top?.pinets_script || '');
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {top && (
+        <div className="t3-hero-card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+            <div>
+              <div className="t3-hero-label">
+                {top.symbol} · {top.timeframe || d.timeframe || 'M15'} Closed-Candle Desk
+              </div>
+              <div
+                className="t3-hero-value"
+                style={{
+                  marginTop: 2,
+                  color:
+                    top.signal === 'LONG'
+                      ? 'var(--color-connected)'
+                      : top.signal === 'SHORT'
+                        ? 'var(--color-danger-foreground)'
+                        : undefined,
+                }}
+              >
+                {top.signal || 'SKIP'} · {top.confluence_score ?? 0}/100
+              </div>
+            </div>
+            <span
+              className={`t3-pill t3-mono ${
+                top.signal === 'LONG' ? 't3-pill-pos' : top.signal === 'SHORT' ? 't3-pill-neg' : 't3-pill-warn'
+              }`}
+            >
+              {top.factors_passed || '0/5'} · Gate ≥{top.threshold ?? 70}
+            </span>
+          </div>
+
+          <div className="t3-rr-grid">
+            <div className="t3-rr-cell">
+              <span className="t3-kv-k">Entry</span>
+              <span className="t3-kv-v t3-mono">{fmtScalar(tp.entry)}</span>
+            </div>
+            <div className="t3-rr-cell">
+              <span className="t3-kv-k">1R Stop</span>
+              <span className="t3-kv-v t3-mono" style={{ color: 'var(--color-danger-foreground)' }}>
+                {fmtScalar(tp.stop_loss_1r)}
+              </span>
+            </div>
+            <div className="t3-rr-cell">
+              <span className="t3-kv-k">T1 (Auto-BE)</span>
+              <span className="t3-kv-v t3-mono" style={{ color: 'var(--color-connected)' }}>
+                {fmtScalar(tp.t1_be_trail)}
+              </span>
+            </div>
+            <div className="t3-rr-cell">
+              <span className="t3-kv-k">T2 Runner</span>
+              <span className="t3-kv-v t3-mono" style={{ color: 'var(--color-connected)' }}>
+                {fmtScalar(tp.t2_runner)}
+              </span>
+            </div>
+          </div>
+          {tp.auto_be_rule && (
+            <div style={{ fontSize: 11.5, color: 'var(--color-foreground-secondary)' }}>{tp.auto_be_rule}</div>
+          )}
+        </div>
+      )}
+
+      {setups.length > 1 && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head">
+            <div>
+              <div className="t3-struct-title">6-Pair Live Scoreboard ({d.timeframe || 'M15'})</div>
+              <div className="t3-struct-sub">
+                {d.actionable_count ?? 0} actionable · {d.skip_count ?? 0} skipped (&lt;{d.threshold ?? 70})
+              </div>
+            </div>
+            <span className="t3-pill t3-pill-info t3-mono">PINE</span>
+          </div>
+          <div className="t3-struct-list">
+            {setups.map((s, i) => {
+              const sig = String(s.signal || 'SKIP');
+              const cls = sig === 'LONG' ? 't3-pill-pos' : sig === 'SHORT' ? 't3-pill-neg' : 't3-pill-neutral';
+              const stp = s.trade_plan || {};
+              return (
+                <div key={s.symbol || i} className="t3-struct-item">
+                  <div style={{ minWidth: 0 }}>
+                    <div className="t3-struct-title t3-mono">
+                      {s.symbol} · {s.confluence_score ?? 0}/100 ({s.factors_passed || '0/5'})
+                    </div>
+                    <div className="t3-struct-sub t3-mono">
+                      {s.candle_json_packet?.body_wick?.candle_type || 'CLOSED'} · RVOL {s.candle_json_packet?.relative_volume?.rvol ?? '—'}× · Entry {fmtScalar(stp.entry)} · SL {fmtScalar(stp.stop_loss_1r)}
+                    </div>
+                  </div>
+                  <span className={`t3-pill ${cls}`}>{sig}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {factors.length > 0 && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head">
+            <div className="t3-struct-title">5-Factor Confluence Breakdown ({top?.symbol})</div>
+            <span className="t3-struct-sub t3-mono">{top?.bias}</span>
+          </div>
+          <div className="t3-struct-list">
+            {factors.map((f, i) => (
+              <div key={i} className="t3-struct-item">
+                <div>
+                  <div className="t3-struct-title">{f.factor}</div>
+                  <div className="t3-struct-sub t3-mono">{f.detail}</div>
+                </div>
+                <span className={`t3-pill t3-mono ${f.passed ? 't3-pill-pos' : 't3-pill-neutral'}`}>
+                  {f.score}/{f.max}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {rawJson && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head">
+            <button
+              type="button"
+              className="t3-struct-title"
+              style={{ textAlign: 'left', flex: 1 }}
+              onClick={() => setShowJson((v) => !v)}
+            >
+              Raw Closed-Candle JSON Packet {showJson ? '▾' : '▸'}
+            </button>
+          </div>
+          {showJson && (
+            <pre
+              className="t3-mono"
+              style={{ margin: 0, padding: '10px 12px', fontSize: 10.5, lineHeight: 1.4, overflowX: 'auto', color: 'var(--color-foreground-secondary)' }}
+            >
+              {rawJson}
+            </pre>
+          )}
+        </div>
+      )}
+
+      {pineCode && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head">
+            <button
+              type="button"
+              className="t3-struct-title"
+              style={{ textAlign: 'left', flex: 1 }}
+              onClick={() => setShowPine((v) => !v)}
+            >
+              LuxAlgo/PineTS Indicator Script {showPine ? '▾' : '▸'}
+            </button>
+            <button
+              type="button"
+              className="t3-chip"
+              onClick={() => {
+                navigator.clipboard?.writeText(pineCode).catch(() => {});
+                setCopied(true);
+                window.setTimeout(() => setCopied(false), 1800);
+              }}
+            >
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+          {showPine && (
+            <pre
+              className="t3-mono"
+              style={{ margin: 0, padding: '10px 12px', fontSize: 10.5, lineHeight: 1.4, overflowX: 'auto', color: 'var(--color-foreground-secondary)' }}
+            >
+              {pineCode}
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 22. Coach Nightly Trade Autopsy & Skill Graduation (AUTOPSY — @0xNevsky Part 4) */
+function CoachAutopsyView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const slipTripped = !!d.slippage_kill_switch_tripped;
+  const grads: any[] = Array.isArray(d.graduated_skills) ? d.graduated_skills : [];
+  const sref = d.sharpe_losing_year_ref || {};
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-hero-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+          <div>
+            <div className="t3-hero-label">Coach Nightly Trade Autopsy ({d.trades_analyzed ?? 0} trades)</div>
+            <div className="t3-hero-value t3-mono" style={{ marginTop: 2 }}>
+              WR {d.win_rate_pct ?? 0}% · PF {d.profit_factor ?? 0}
+            </div>
+          </div>
+          <span className={`t3-pill ${slipTripped ? 't3-pill-neg' : 't3-pill-pos'}`}>
+            {slipTripped ? 'SLIP BREACH' : 'FILLS OK'}
+          </span>
+        </div>
+        <div className="t3-hero-stats">
+          <div>
+            <div className="t3-stat-k">Net P&amp;L</div>
+            <div className="t3-stat-v t3-mono">${fmtScalar(d.net_pnl_usd)}</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">Slip Gap</div>
+            <div className="t3-stat-v t3-mono">{d.avg_slippage_gap_pct ?? 0}%</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">Exam Cutoff</div>
+            <div className="t3-stat-v t3-mono">{d.exam_cutoff_date || '2026-11-01'}</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="t3-struct-card" style={{ padding: 12, gap: 6 }}>
+        <div className="t3-struct-title">Testable Lesson of the Day</div>
+        <div style={{ fontSize: 12.5, color: 'var(--color-foreground-secondary)', lineHeight: 1.5 }}>
+          {d.lesson_of_the_day || 'No lesson generated yet.'}
+        </div>
+      </div>
+
+      {grads.length > 0 && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head">
+            <div className="t3-struct-title">Graduated Playbook Skills (3+ Wins)</div>
+            <span className="t3-pill t3-pill-pos">{grads.length}</span>
+          </div>
+          <div className="t3-struct-list">
+            {grads.map((g, i) => (
+              <div key={g.id || i} className="t3-struct-item">
+                <div>
+                  <div className="t3-struct-title">{g.id}</div>
+                  <div className="t3-struct-sub">{g.lesson}</div>
+                </div>
+                <span className="t3-pill t3-pill-pos t3-mono">{g.wins}W</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {sref.sharpe_1_0 != null && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head"><div className="t3-struct-title">Sharpe vs. Losing-Year Odds</div></div>
+          <div className="t3-kv-grid">
+            <div className="t3-kv-cell"><span className="t3-kv-k">Sharpe 0.5</span><span className="t3-kv-v t3-mono">{sref.sharpe_0_5}%</span></div>
+            <div className="t3-kv-cell"><span className="t3-kv-k">Sharpe 1.0</span><span className="t3-kv-v t3-mono">{sref.sharpe_1_0}%</span></div>
+            <div className="t3-kv-cell"><span className="t3-kv-k">Sharpe 2.0</span><span className="t3-kv-v t3-mono">{sref.sharpe_2_0}%</span></div>
+            <div className="t3-kv-cell"><span className="t3-kv-k">Sharpe 3.0</span><span className="t3-kv-v t3-mono">{sref.sharpe_3_0}%</span></div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 23. Deterministic 6-Trigger Kill Switches (KILLSW — @0xNevsky Part 6) */
+function KillSwitchesView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const checks: any[] = Array.isArray(d.checks) ? d.checks : [];
+  const flatten = !!d.should_flatten_all;
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-hero-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div>
+            <div className="t3-hero-label">Deterministic 6-Trigger Kill Switches</div>
+            <div className="t3-hero-value" style={{ marginTop: 2, color: flatten ? 'var(--color-danger-foreground)' : 'var(--color-connected)' }}>
+              {flatten ? 'FLATTEN TRIGGERED' : 'ALL 6 ARMED & CLEAR'}
+            </div>
+          </div>
+          <span className={`t3-pill ${flatten ? 't3-pill-neg' : 't3-pill-pos'} t3-mono`}>
+            {d.tripped_count ?? 0}/6 Tripped
+          </span>
+        </div>
+        <div style={{ fontSize: 11.5, color: 'var(--color-foreground-secondary)' }}>
+          Code-only safety wall · Live MT5 EAs remain insulated ({d.apply_to_live_mt5_eas ? 'Opted-in' : 'Protected'}).
+        </div>
+      </div>
+
+      <div className="t3-struct-card">
+        <div className="t3-struct-head"><div className="t3-struct-title">Live Threshold Checks</div></div>
+        <div className="t3-struct-list">
+          {checks.map((c, i) => (
+            <div key={c.id || i} className="t3-struct-item">
+              <div>
+                <div className="t3-struct-title">{c.label}</div>
+                <div className="t3-struct-sub t3-mono">
+                  Current: {c.value}{c.unit} · Limit: {c.limit}{c.unit}
+                </div>
+              </div>
+              <span className={`t3-pill ${c.tripped ? 't3-pill-neg' : 't3-pill-pos'}`}>
+                {c.tripped ? 'TRIPPED' : 'OK'}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function StructuredOutput({ kind, data }: { kind: StructuredKind; data: any }) {
   if (kind === 'wall') return <WallView data={data} />;
   if (kind === 'majors') return <CryptoMajorsView data={data} />;
@@ -2484,5 +2815,8 @@ export function StructuredOutput({ kind, data }: { kind: StructuredKind; data: a
   if (kind === 'calc') return <CalcView data={data} />;
   if (kind === 'split_trim') return <SplitTrimView data={data} />;
   if (kind === 'tail_no') return <TailNoView data={data} />;
+  if (kind === 'pine') return <PineConfluenceView data={data} />;
+  if (kind === 'autopsy') return <CoachAutopsyView data={data} />;
+  if (kind === 'kill_switches') return <KillSwitchesView data={data} />;
   return <GenericDataView data={data} />;
 }

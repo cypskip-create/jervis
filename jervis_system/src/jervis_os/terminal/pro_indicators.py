@@ -606,3 +606,275 @@ def compute_lrl_ifvg(
         ],
     }
 
+
+def _ema_series(values: Sequence[float], period: int) -> list[float]:
+    if not values:
+        return []
+    k = 2.0 / (max(1, int(period)) + 1.0)
+    out = [float(values[0])]
+    for v in values[1:]:
+        out.append(float(v) * k + out[-1] * (1.0 - k))
+    return out
+
+
+def evaluate_closed_candle_confluence(
+    bars: Sequence[dict[str, Any]],
+    *,
+    symbol: str = "BTCUSDT",
+    timeframe: str = "M15",
+    min_score: int = 70,
+    swing_lookback: int = 12,
+) -> dict[str, Any]:
+    """Closed-Candle JSON Packet & 5-Factor Confluence Desk (@framexin + LuxAlgo/PineTS).
+
+    Turns the latest CLOSED candle into a deterministic, non-repainting JSON packet
+    (body/wick ratio, relative volume, EMA 9/21/50 + session VWAP alignment, and
+    Break of Structure) and scores LONG vs SHORT confluence from 0 to 100 across 5 factors:
+      1. Candle Body/Wick Conviction (0-20)
+      2. Relative Volume Surge (0-20)
+      3. EMA 9/21/50 Stack Alignment (0-20)
+      4. Session VWAP Alignment (0-20)
+      5. Break of Structure (BOS) / Engulfing Confirmation (0-20)
+
+    Anything scoring < min_score (default 70) is automatically SKIPped. Passing setups lock
+    Entry, a 1R volatility Stop, T1 (+1.5R with auto-trail SL to entry/BE), and T2 (+3.5R
+    runner when 5/5 confluence aligns).
+    """
+    closed = list(bars[:-1]) if len(bars) > 56 else list(bars)
+    if len(closed) < 55:
+        return {
+            "available": False,
+            "symbol": symbol.upper(),
+            "timeframe": timeframe.upper(),
+            "reason": "Need at least 55 closed bars for EMA 9/21/50 + BOS scoring.",
+        }
+
+    opens = [float(b["open"]) for b in closed]
+    highs = [float(b["high"]) for b in closed]
+    lows = [float(b["low"]) for b in closed]
+    closes = [float(b["close"]) for b in closed]
+    vols = [max(1.0, float(b.get("volume") or 1.0)) for b in closed]
+
+    ema9 = _ema_series(closes, 9)[-1]
+    ema21 = _ema_series(closes, 21)[-1]
+    ema50 = _ema_series(closes, 50)[-1]
+    atrs = _atr(closed, 14)
+    atr14 = max(1e-9, atrs[-1])
+
+    # Session VWAP over recent 32 closed bars (~8 hours on 15m)
+    vwap_slice = closed[-min(32, len(closed)) :]
+    pv_sum = sum(((float(b["high"]) + float(b["low"]) + float(b["close"])) / 3.0) * max(1.0, float(b.get("volume") or 1.0)) for b in vwap_slice)
+    v_sum = max(1.0, sum(max(1.0, float(b.get("volume") or 1.0)) for b in vwap_slice))
+    session_vwap = pv_sum / v_sum
+
+    # Latest closed candle anatomy
+    o, h, l_v, c = opens[-1], highs[-1], lows[-1], closes[-1]
+    prev_o, prev_h, prev_l, prev_c = opens[-2], highs[-2], lows[-2], closes[-2]
+    rng = max(h - l_v, 1e-9)
+    body = abs(c - o)
+    body_pct = (body / rng) * 100.0
+    upper_wick_pct = ((h - max(o, c)) / rng) * 100.0
+    lower_wick_pct = ((min(o, c) - l_v) / rng) * 100.0
+    bull_candle = c > o
+    bear_candle = c < o
+    bull_engulf = bull_candle and prev_c < prev_o and c >= prev_o and o <= prev_c
+    bear_engulf = bear_candle and prev_c > prev_o and c <= prev_o and o >= prev_c
+
+    if bull_engulf:
+        candle_type = "ENGULFING_BULL"
+    elif bear_engulf:
+        candle_type = "ENGULFING_BEAR"
+    elif body_pct >= 62.0:
+        candle_type = "IMPULSE_BULL" if bull_candle else "IMPULSE_BEAR"
+    elif lower_wick_pct >= 55.0:
+        candle_type = "HAMMER_REJECT_LOW"
+    elif upper_wick_pct >= 55.0:
+        candle_type = "SHOOTING_STAR_REJECT_HIGH"
+    else:
+        candle_type = "BALANCED"
+
+    # Relative Volume vs prior 20 closed bars
+    avg_vol20 = max(1.0, sum(vols[-21:-1]) / 20.0)
+    rvol = vols[-1] / avg_vol20
+    vol_regime = "SURGE" if rvol >= 1.6 else ("ELEVATED" if rvol >= 1.2 else ("NORMAL" if rvol >= 0.8 else "DRY"))
+
+    # EMA stack & VWAP alignment
+    bull_stack = ema9 > ema21 > ema50
+    bear_stack = ema9 < ema21 < ema50
+    ema_stack = "BULL_STACK" if bull_stack else ("BEAR_STACK" if bear_stack else ("BULL_TILT" if ema9 > ema21 else "BEAR_TILT"))
+    above_vwap = c > session_vwap
+
+    # Break of Structure (BOS) against prior swing window (excluding last bar)
+    lb = max(6, min(int(swing_lookback), len(closed) - 5))
+    prior_high = max(highs[-lb - 1 : -1])
+    prior_low = min(lows[-lb - 1 : -1])
+    bull_bos = c > prior_high
+    bear_bos = c < prior_low
+    bos_dir = "BULL_BOS" if bull_bos else ("BEAR_BOS" if bear_bos else "NONE")
+
+    def _score_side(side: str) -> tuple[int, list[dict[str, Any]]]:
+        is_long = side == "LONG"
+        factors: list[dict[str, Any]] = []
+
+        # 1. Body/Wick Conviction (0-20)
+        if (is_long and bull_engulf) or (not is_long and bear_engulf):
+            f1 = 20
+        elif (is_long and bull_candle and body_pct >= 60.0) or (not is_long and bear_candle and body_pct >= 60.0):
+            f1 = 18
+        elif (is_long and (bull_candle or lower_wick_pct >= 50.0) and body_pct >= 40.0) or (
+            not is_long and (bear_candle or upper_wick_pct >= 50.0) and body_pct >= 40.0
+        ):
+            f1 = 14
+        elif (is_long and bull_candle) or (not is_long and bear_candle):
+            f1 = 10
+        else:
+            f1 = 4
+        factors.append({"factor": "Body/Wick Conviction", "score": f1, "max": 20, "passed": f1 >= 14, "detail": f"{candle_type} · body {body_pct:.0f}%"})
+
+        # 2. Relative Volume Surge (0-20)
+        if rvol >= 1.7:
+            f2 = 20
+        elif rvol >= 1.3:
+            f2 = 16
+        elif rvol >= 1.0:
+            f2 = 12
+        else:
+            f2 = 6
+        factors.append({"factor": "Relative Volume", "score": f2, "max": 20, "passed": f2 >= 14, "detail": f"{rvol:.2f}× 20-bar avg ({vol_regime})"})
+
+        # 3. EMA 9/21/50 Stack Alignment (0-20)
+        if (is_long and bull_stack and c > ema9) or (not is_long and bear_stack and c < ema9):
+            f3 = 20
+        elif (is_long and bull_stack) or (not is_long and bear_stack):
+            f3 = 16
+        elif (is_long and ema9 > ema21 and c > ema21) or (not is_long and ema9 < ema21 and c < ema21):
+            f3 = 12
+        else:
+            f3 = 4
+        factors.append({"factor": "EMA 9/21/50 Stack", "score": f3, "max": 20, "passed": f3 >= 14, "detail": ema_stack})
+
+        # 4. Session VWAP Alignment (0-20)
+        vwap_dist_pct = ((c - session_vwap) / max(session_vwap, 1e-9)) * 100.0
+        if (is_long and above_vwap and c >= ema21) or (not is_long and not above_vwap and c <= ema21):
+            f4 = 20
+        elif (is_long and above_vwap) or (not is_long and not above_vwap):
+            f4 = 15
+        else:
+            f4 = 4
+        factors.append({"factor": "Session VWAP", "score": f4, "max": 20, "passed": f4 >= 14, "detail": f"{vwap_dist_pct:+.2f}% vs VWAP"})
+
+        # 5. Break of Structure (BOS) / Engulfing Confirmation (0-20)
+        if (is_long and bull_bos and bull_engulf) or (not is_long and bear_bos and bear_engulf):
+            f5 = 20
+        elif (is_long and bull_bos) or (not is_long and bear_bos):
+            f5 = 18
+        elif (is_long and c > prev_h and bull_candle) or (not is_long and c < prev_l and bear_candle):
+            f5 = 14
+        else:
+            f5 = 4
+        factors.append({"factor": "Structure BOS", "score": f5, "max": 20, "passed": f5 >= 14, "detail": bos_dir})
+
+        return sum(f["score"] for f in factors), factors
+
+    long_score, long_factors = _score_side("LONG")
+    short_score, short_factors = _score_side("SHORT")
+    if long_score >= short_score:
+        best_side, score, factors = "LONG", long_score, long_factors
+    else:
+        best_side, score, factors = "SHORT", short_score, short_factors
+
+    passed_factors = sum(1 for f in factors if f["passed"])
+    signal = best_side if score >= int(min_score) else "SKIP"
+
+    # Execution bracket: 1R volatility stop, T1 (+1.5R -> Auto-Trail SL to Entry), T2 (+3.5R runner for 5/5)
+    stop_dist = max(1.35 * atr14, c * 0.0025)
+    entry = c
+    if best_side == "LONG":
+        stop_loss = min(l_v - 0.15 * atr14, entry - stop_dist)
+        one_r = max(entry - stop_loss, 1e-9)
+        t1 = entry + 1.5 * one_r
+        t2 = entry + (3.6 if passed_factors == 5 else 2.8) * one_r
+    else:
+        stop_loss = max(h + 0.15 * atr14, entry + stop_dist)
+        one_r = max(stop_loss - entry, 1e-9)
+        t1 = entry - 1.5 * one_r
+        t2 = entry - (3.6 if passed_factors == 5 else 2.8) * one_r
+
+    raw_packet = {
+        "symbol": symbol.upper(),
+        "timeframe": timeframe.upper(),
+        "bar_closed": True,
+        "ohlcv": {
+            "open": round(o, 6),
+            "high": round(h, 6),
+            "low": round(l_v, 6),
+            "close": round(c, 6),
+            "volume": round(vols[-1], 2),
+        },
+        "body_wick": {
+            "body_pct": round(body_pct, 1),
+            "upper_wick_pct": round(upper_wick_pct, 1),
+            "lower_wick_pct": round(lower_wick_pct, 1),
+            "candle_type": candle_type,
+        },
+        "relative_volume": {"rvol": round(rvol, 2), "regime": vol_regime},
+        "ma_vwap": {
+            "ema9": round(ema9, 6),
+            "ema21": round(ema21, 6),
+            "ema50": round(ema50, 6),
+            "session_vwap": round(session_vwap, 6),
+            "stack": ema_stack,
+            "above_vwap": above_vwap,
+        },
+        "structure_bos": {
+            "bos": bos_dir,
+            "prior_swing_high": round(prior_high, 6),
+            "prior_swing_low": round(prior_low, 6),
+        },
+        "atr14": round(atr14, 6),
+    }
+
+    pinets_script = (
+        f"// LuxAlgo/PineTS + TradingView Pine v6 — 5-Factor Closed-Candle Packet ({symbol.upper()} {timeframe.upper()})\n"
+        "//@version=6\n"
+        'indicator("Jervis 5-Factor Closed-Candle Confluence", overlay=true)\n'
+        "ema9 = ta.ema(close, 9)\n"
+        "ema21 = ta.ema(close, 21)\n"
+        "ema50 = ta.ema(close, 50)\n"
+        "vwapVal = ta.vwap(hlc3)\n"
+        "rvol = volume / math.max(ta.sma(volume, 20), 1.0)\n"
+        "atr14 = ta.atr(14)\n"
+        "bosLong = close > ta.highest(high[1], 12)\n"
+        "bosShort = close < ta.lowest(low[1], 12)\n"
+        "plot(ema9, 'EMA9', color=color.aqua)\n"
+        "plot(ema21, 'EMA21', color=color.orange)\n"
+        "plot(ema50, 'EMA50', color=color.purple)\n"
+        "plot(vwapVal, 'VWAP', color=color.yellow)\n"
+    )
+
+    return {
+        "available": True,
+        "symbol": symbol.upper(),
+        "timeframe": timeframe.upper(),
+        "signal": signal,
+        "bias": best_side,
+        "confluence_score": int(score),
+        "threshold": int(min_score),
+        "factors_passed": f"{passed_factors}/5",
+        "factors_passed_count": passed_factors,
+        "is_runner_5of5": passed_factors == 5 and score >= 85,
+        "factors": factors,
+        "trade_plan": {
+            "entry": round(entry, 6),
+            "stop_loss_1r": round(stop_loss, 6),
+            "t1_be_trail": round(t1, 6),
+            "t2_runner": round(t2, 6),
+            "risk_1r_dist": round(one_r, 6),
+            "auto_be_rule": "Auto-trail Stop Loss to Entry (breakeven) the instant T1 hits.",
+            "runner_rule": "Hold runner to T2 (+3.6R) when 5/5 confluence aligns; otherwise take clean -1.0R stop lock.",
+        },
+        "candle_json_packet": raw_packet,
+        "pinets_script": pinets_script,
+    }
+
+

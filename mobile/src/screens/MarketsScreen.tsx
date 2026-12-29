@@ -7,7 +7,7 @@ import { StructuredKind, StructuredOutput } from '../components/StructuredOutput
 import { Button, ListRow, ListSection, SegmentedControl, Sheet, Skeleton, Sparkline } from '../components/ui/T3Primitives';
 
 type Segment = 'fx' | 'crypto' | 'nse' | 'poly' | 'news';
-type AssetTab = 'chart' | 'teach' | 'fib' | 'debate' | 'cone' | 'lrl' | 'book' | 'vap' | 'ovol' | 'analog';
+type AssetTab = 'chart' | 'teach' | 'fib' | 'debate' | 'pine' | 'cone' | 'lrl' | 'book' | 'vap' | 'ovol' | 'analog';
 type Timeframe = 'M15' | 'H1' | 'H4' | 'D1';
 
 const WATCHLIST_KEY = 'jervis_mobile_watchlist_v1';
@@ -222,6 +222,7 @@ export function MarketsScreen({
       if (nextTab === 'teach') setStudyData(await api.getTeachMarkup(selectedQuote.symbol, tf));
       if (nextTab === 'fib') setStudyData(await api.getZeiiermanFib(selectedQuote.symbol, tf));
       if (nextTab === 'debate') setStudyData(await api.runDebate(selectedQuote.symbol));
+      if (nextTab === 'pine') setStudyData(await api.getSuitePine(selectedQuote.symbol, tf));
       if (nextTab === 'cone') setStudyData(await api.getSuiteCone(selectedQuote.symbol, tf === 'M15' ? 'H1' : tf));
       if (nextTab === 'lrl') setStudyData(await api.getLrlIfvg(selectedQuote.symbol, tf));
       if (nextTab === 'book') setStudyData(await api.getSuiteBook(selectedQuote.symbol));
@@ -393,6 +394,13 @@ export function MarketsScreen({
 
       {/* Quick Bloomberg Pro Suite Strip */}
       <div className="t3-chips" aria-label="Bloomberg Pro Suite">
+        <button
+          type="button"
+          className="t3-chip t3-mono"
+          onClick={() => openSuite('6-Pair Closed-Candle Desk (PINE)', 'pine', () => api.getSuitePine(undefined, 'M15'))}
+        >
+          PINE 6-Pair
+        </button>
         <button
           type="button"
           className="t3-chip t3-mono"
@@ -647,6 +655,7 @@ export function MarketsScreen({
               <div className="t3-chips">
                 {(
                   [
+                    ['pine', 'Pine 5-Factor'],
                     ['cone', 'Kronos Cone'],
                     ['lrl', 'LRL + iFVG'],
                     ['book', 'L2 Book'],
@@ -904,6 +913,7 @@ export function MarketsScreen({
                     assetTab === 'debate' ||
                     assetTab === 'teach' ||
                     assetTab === 'fib' ||
+                    assetTab === 'pine' ||
                     assetTab === 'cone' ||
                     assetTab === 'lrl' ||
                     assetTab === 'book' ||

@@ -42,6 +42,10 @@ class WallConfig:
     fat_finger_size_multiple: float = 3.0  # Reject orders > 3x normal risk size (Opus-5.6 guard)
     enable_stepped_dd_brake: bool = True  # <5%:1x | 5-10%:0.5x | 10-15%:0.25x | >=15%:0x
     hard_dd_flat_pct: float = 15.0
+    max_slippage_gap_pct: float = 0.10  # >0.10% live-vs-backtest fill drift trips kill switch
+    max_stale_minutes_kill: float = 5.0  # >5 min stale market feed trips kill switch
+    max_errors_per_hour_kill: int = 3  # >=3 order errors/hr trips kill switch
+    max_promotions_30d_kill: int = 2  # >2 strategy promotions/30d trips kill switch
     coach_promotion_cooldown_days: float = 7.0  # Max 1 strategy promotion per week
     apply_to_live_mt5_eas: bool = False  # NEVER interferes with working MT5 EAs by default
 
@@ -93,6 +97,113 @@ class DeterministicWall:
         if dd >= 5.0:
             return 0.50
         return 1.0
+
+    def evaluate_six_kill_switches(
+        self,
+        *,
+        drawdown_pct: float = 0.0,
+        loss_today_pct: float = 0.0,
+        slippage_gap_pct: float = 0.0,
+        minutes_since_data: float = 0.0,
+        errors_last_hour: int = 0,
+        promotions_30d: int = 0,
+        auto_drop_kill_file: bool = False,
+    ) -> dict[str, Any]:
+        """Deterministic 6-Trigger Kill Switch (@0xNevsky Part 6 — code decides, never AI)."""
+        checks = [
+            {
+                "id": "DRAWDOWN_15PCT",
+                "label": "Portfolio Drawdown >= 15%",
+                "value": round(abs(float(drawdown_pct)), 2),
+                "limit": self.config.hard_dd_flat_pct,
+                "unit": "%",
+                "tripped": abs(float(drawdown_pct)) >= self.config.hard_dd_flat_pct,
+            },
+            {
+                "id": "DAILY_LOSS_2PCT",
+                "label": "Daily Loss > 2.0%",
+                "value": round(abs(float(loss_today_pct)), 2),
+                "limit": self.config.max_daily_loss_pct,
+                "unit": "%",
+                "tripped": abs(float(loss_today_pct)) > self.config.max_daily_loss_pct,
+            },
+            {
+                "id": "SLIPPAGE_DRIFT_10BPS",
+                "label": "Live vs Backtest Fill Drift > 0.10%",
+                "value": round(abs(float(slippage_gap_pct)), 3),
+                "limit": self.config.max_slippage_gap_pct,
+                "unit": "%",
+                "tripped": abs(float(slippage_gap_pct)) > self.config.max_slippage_gap_pct,
+            },
+            {
+                "id": "STALE_FEED_5M",
+                "label": "Stale Market Feed > 5 min",
+                "value": round(max(0.0, float(minutes_since_data)), 2),
+                "limit": self.config.max_stale_minutes_kill,
+                "unit": "min",
+                "tripped": float(minutes_since_data) > self.config.max_stale_minutes_kill,
+            },
+            {
+                "id": "ORDER_ERRORS_3HR",
+                "label": "Order Errors >= 3 / hour",
+                "value": int(errors_last_hour),
+                "limit": self.config.max_errors_per_hour_kill,
+                "unit": "err/hr",
+                "tripped": int(errors_last_hour) >= self.config.max_errors_per_hour_kill,
+            },
+            {
+                "id": "PROMOTION_CHURN_30D",
+                "label": "Strategy Promotions > 2 / 30d",
+                "value": int(promotions_30d),
+                "limit": self.config.max_promotions_30d_kill,
+                "unit": "promos",
+                "tripped": int(promotions_30d) > self.config.max_promotions_30d_kill,
+            },
+        ]
+        tripped = [c for c in checks if c["tripped"]]
+        should_flatten = len(tripped) > 0 or self.is_kill_file_present()
+        if auto_drop_kill_file and tripped and not self.is_kill_file_present():
+            reasons = ", ".join(c["id"] for c in tripped)
+            self.trigger_kill_file(f"Auto 6-Trigger Kill Switch: {reasons}")
+        return {
+            "should_flatten_all": should_flatten,
+            "kill_file_present": self.is_kill_file_present(),
+            "tripped_count": len(tripped),
+            "tripped_ids": [c["id"] for c in tripped],
+            "checks": checks,
+            "apply_to_live_mt5_eas": self.config.apply_to_live_mt5_eas,
+            "checked_at": utc_now_iso(),
+        }
+
+    def token_bucket_microprice_gate(
+        self,
+        *,
+        bid_px: float,
+        ask_px: float,
+        bid_sz: float,
+        ask_sz: float,
+        normal_spread_bps: float = 2.0,
+        tokens_available: float = 1.0,
+    ) -> dict[str, Any]:
+        """Stoikov microprice + 5x spread anomaly + token-bucket order throttle gate (@0xNevsky Part 5)."""
+        denom = max(float(bid_sz) + float(ask_sz), 1e-12)
+        mpx = (float(bid_px) * float(ask_sz) + float(ask_px) * float(bid_sz)) / denom
+        mid = 0.5 * (float(bid_px) + float(ask_px))
+        spread_bps = ((float(ask_px) - float(bid_px)) / max(mid, 1e-12)) * 10_000.0
+        if spread_bps > self.config.max_spread_multiple * max(float(normal_spread_bps), 0.1):
+            verdict = "SPREAD_TOO_WIDE"
+        elif float(tokens_available) < 1.0:
+            verdict = "THROTTLED"
+        else:
+            verdict = "SEND"
+        return {
+            "verdict": verdict,
+            "microprice": round(mpx, 6),
+            "mid": round(mid, 6),
+            "microprice_edge_bps": round(((mpx - mid) / max(mid, 1e-12)) * 10_000.0, 3),
+            "spread_bps": round(spread_bps, 3),
+            "max_spread_bps": round(self.config.max_spread_multiple * max(float(normal_spread_bps), 0.1), 3),
+        }
 
     def check_order(
         self,
@@ -256,6 +367,10 @@ class DeterministicWall:
                 "max_marginal_cvar_pct": self.config.max_marginal_cvar_pct,
                 "fat_finger_size_multiple": self.config.fat_finger_size_multiple,
                 "hard_dd_flat_pct": self.config.hard_dd_flat_pct,
+                "max_slippage_gap_pct": self.config.max_slippage_gap_pct,
+                "max_stale_minutes_kill": self.config.max_stale_minutes_kill,
+                "max_errors_per_hour_kill": self.config.max_errors_per_hour_kill,
+                "max_promotions_30d_kill": self.config.max_promotions_30d_kill,
                 "coach_promotion_cooldown_days": self.config.coach_promotion_cooldown_days,
             },
             "ladder_definitions": list(LADDER_RUNGS),

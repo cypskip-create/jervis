@@ -261,6 +261,16 @@ def build_bots_lab_router(supervisor: JervisSupervisor) -> APIRouter:
     def api_crypto_majors_opentape(coin: str) -> dict[str, Any]:
         return {"ok": True, **manager.crypto_majors_bot.evaluate_opentape_signals(coin)}
 
+    @router.get("/crypto-majors/pine-scan")
+    def api_crypto_majors_pine_scan(
+        timeframe: str = Query(default="M15"),
+        min_score: int = Query(default=70, ge=40, le=95),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            **manager.crypto_majors_bot.scan_six_pair_confluence(timeframe=timeframe, min_score=min_score),
+        }
+
     @router.get("/crypto-majors/bybit-demo")
     def api_bybit_demo_status() -> dict[str, Any]:
         return {"ok": True, "bybit_demo": manager.bybit_demo.public_status()}

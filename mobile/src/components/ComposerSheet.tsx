@@ -13,6 +13,7 @@ interface Entry {
 }
 
 const QUICK_COMMANDS = [
+  'PINE',
   'MON',
   'PIT',
   'CONE',
@@ -22,6 +23,8 @@ const QUICK_COMMANDS = [
   'PROP',
   'PLAYBOOK',
   'OPENTAPE',
+  'AUTOPSY',
+  'KILLSW',
   'WALL',
   'MORN',
   'MAJORS',
@@ -59,7 +62,7 @@ export function ComposerSheet({
       id: 0,
       role: 'assistant',
       kind: 'markdown',
-      data: 'Type any ticker (`XAUUSD`, `BTCUSDT CONE`, `NVDA OVOL`, `NAS100 LRL`), tap a quick command above, or switch to **Ask Jervis**.',
+      data: 'Type any ticker (`XAUUSD`, `PINE`, `BTCUSDT PINE`, `NVDA OVOL`, `AUTOPSY`), tap a quick command above, or switch to **Ask Jervis**.',
     },
   ]);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -124,14 +127,13 @@ export function ComposerSheet({
         const first = toks[0] || '';
         const last = toks[toks.length - 1] || '';
         const hasTwo = toks.length >= 2;
+        const symFns = ['MON', 'VCP', 'BOOK', 'BIG', 'VAP', 'HVT', 'BETA', 'SEAG', 'CALC', 'OVOL', 'VOLSURF', 'CONE', 'KRONOS', 'ANALOG', 'LRL', 'IFVG', 'PINE', 'PINETS', 'SCAN6'];
         const symArg = hasTwo
-          ? ['MON', 'VCP', 'BOOK', 'BIG', 'VAP', 'HVT', 'BETA', 'SEAG', 'CALC', 'OVOL', 'VOLSURF', 'CONE', 'KRONOS', 'ANALOG', 'LRL', 'IFVG'].includes(first)
+          ? symFns.includes(first)
             ? toks[1]
             : first
           : '';
-        const fnKey = hasTwo && ['BOOK', 'BIG', 'VAP', 'HVT', 'BETA', 'SEAG', 'CALC', 'OVOL', 'VOLSURF', 'CONE', 'KRONOS', 'ANALOG', 'LRL', 'IFVG'].includes(last)
-          ? last
-          : first;
+        const fnKey = hasTwo && symFns.includes(last) ? last : first;
 
         if (up === 'MORN' || up === 'MORNING') {
           const r = await api.getMorningSheet();
@@ -140,6 +142,15 @@ export function ComposerSheet({
         } else if (up === 'WALL') {
           kind = 'wall';
           data = await api.getWallStatus();
+        } else if (fnKey === 'PINE' || fnKey === 'PINETS' || fnKey === 'SCAN6') {
+          kind = 'pine';
+          data = await api.getSuitePine(symArg || undefined, 'M15');
+        } else if (up === 'AUTOPSY' || up === 'COACH') {
+          kind = 'autopsy';
+          data = await api.getCoachAutopsy();
+        } else if (up === 'KILLSW' || up === 'KILLSWITCH') {
+          kind = 'kill_switches';
+          data = await api.getWallKillSwitches();
         } else if (fnKey === 'MON' || fnKey === 'MONITOR') {
           kind = 'mon';
           data = await api.getSuiteMon(symArg || 'ALL');

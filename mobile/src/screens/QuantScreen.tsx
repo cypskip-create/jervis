@@ -290,6 +290,14 @@ export function QuantScreen({
               tone="secondary"
               size="compact"
               fullWidth
+              onClick={() => openModule(`${sym} (${tf}) · Pine 5-Factor`, 'pine', () => api.getSuitePine(sym, tf))}
+            >
+              <Target size={13} /> Pine 5-Factor
+            </Button>
+            <Button
+              tone="secondary"
+              size="compact"
+              fullWidth
               onClick={() => openModule(`${sym} (${tf}) · Kronos Cone`, 'cone', () => api.getSuiteCone(sym, tf))}
             >
               <Activity size={13} /> Kronos Cone
@@ -366,23 +374,30 @@ export function QuantScreen({
             >
               <SlidersHorizontal size={13} /> ATM TP/SL
             </Button>
-            <Button
-              tone="secondary"
-              size="compact"
-              fullWidth
-              onClick={() => openModule(`${sym} · Skeptic OOS Exam`, 'skeptic', () => api.runSkepticExam(sym))}
-            >
-              Skeptic OOS
-            </Button>
           </div>
+          <Button
+            tone="secondary"
+            size="compact"
+            fullWidth
+            onClick={() => openModule(`${sym} · Skeptic OOS Exam`, 'skeptic', () => api.runSkepticExam(sym))}
+          >
+            Run Skeptic OOS Stress Exam ({sym})
+          </Button>
         </div>
       </ListSection>
 
       {/* Bloomberg Terminal Pro Suite */}
       <ListSection
         title="Bloomberg Terminal Pro Suite"
-        footer="Hyperliquid Monitor, AI Trading Pit, Prop-Firm 2-Bullet MC, Weekly VCP Bases, Futures ORB & OpenTape."
+        footer="6-Pair Closed-Candle Desk, Hyperliquid Monitor, AI Trading Pit, Coach Autopsy, Prop MC, VCP & OpenTape."
       >
+        <ListRow
+          icon={<Target size={15} />}
+          title="6-Pair Closed-Candle Desk (PINE)"
+          description="BTC/ETH/SOL/LINK/AVAX/SUI 5-factor JSON score (≥70 gate · T1 BE)"
+          chevron
+          onClick={() => openModule('6-Pair Closed-Candle Desk (PINE)', 'pine', () => api.getSuitePine(undefined, 'M15'))}
+        />
         <ListRow
           icon={<BarChart3 size={15} />}
           title="Bloomberg Monitor (MON)"
@@ -426,6 +441,13 @@ export function QuantScreen({
           onClick={() => openModule('OpenTape Free Data Hub', 'opentape', () => api.getSuiteOpentape(false))}
         />
         <ListRow
+          icon={<FileText size={15} />}
+          title="Coach Nightly Trade Autopsy (AUTOPSY)"
+          description="Fill slippage drift vs 0.10%, daily lesson & 3-win skill graduation"
+          chevron
+          onClick={() => openModule('Coach Trade Autopsy (AUTOPSY)', 'autopsy', () => api.getCoachAutopsy())}
+        />
+        <ListRow
           icon={<Sparkles size={15} />}
           title="Opus Luck Bar & Focus Bandit"
           description="Multiple-testing Sharpe hurdle & Thompson Sampling next arm"
@@ -438,7 +460,7 @@ export function QuantScreen({
               ]);
               return {
                 title: 'Autonomous Research Calibration',
-                summary: `Recommended next focus: ${bandit.selected_arm || bandit.next_focus || '—'} · Hurdle Sharpe: ${luck.required_sharpe ?? luck.luck_bar_sharpe ?? '—'}`,
+                summary: `Recommended next focus: ${bandit.chosen_focus || bandit.selected_arm || '—'} · Hurdle t-stat: ${luck.required_t_stat ?? '—'}`,
                 luck_bar: luck,
                 focus_bandit: bandit,
               };
@@ -463,6 +485,13 @@ export function QuantScreen({
           }
           chevron
           onClick={() => openModule('Risk Wall Rules & Ladder', 'wall', () => api.getWallStatus())}
+        />
+        <ListRow
+          icon={<ShieldAlert size={15} />}
+          title="6-Trigger Kill Switches (KILLSW)"
+          description="DD ≥15%, Daily Loss >2%, Drift >0.10%, Stale >5m, Errs ≥3/hr"
+          chevron
+          onClick={() => openModule('6-Trigger Kill Switches', 'kill_switches', () => api.getWallKillSwitches())}
         />
         <div style={{ padding: '10px 12px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
           <Button

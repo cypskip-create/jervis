@@ -656,6 +656,15 @@ class BloombergTerminalSuite:
         margin_req = notional / max(1.0, float(leverage))
         liq_est = px * (1.0 - 0.9 / max(1.0, float(leverage))) if side == "LONG" else px * (1.0 + 0.9 / max(1.0, float(leverage)))
 
+        # Square-root market impact & 4-toll breakdown (@0xNevsky Part 2: spread + fees + slippage + impact)
+        daily_vol_usd = max(float(getattr(q, "volume", 0.0) or 0.0), 25_000_000.0)
+        daily_sigma_pct = 3.0 if sym.endswith("USDT") else 1.2
+        participation = min(1.0, notional / daily_vol_usd)
+        market_impact_pct = daily_sigma_pct * math.sqrt(max(participation, 0.0))
+        spread_est_pct = 0.02 if sym.endswith("USDT") else 0.015
+        slippage_est_pct = 0.03
+        total_four_tolls_pct = float(fee_roundtrip_pct) + spread_est_pct + slippage_est_pct + market_impact_pct
+
         # Short borrow drag (@GoshawkTrades: high-CTB shorts are time bets, not just directional)
         daily_borrow_pct = max(0.0, float(annual_borrow_pct)) / 365.0
         daily_borrow_usd = notional * (daily_borrow_pct / 100.0)
@@ -666,7 +675,7 @@ class BloombergTerminalSuite:
         be = token_adjusted_breakeven_hit_rate(
             win_pct=win_pct,
             loss_pct=loss_pct,
-            trade_cost_pct=fee_roundtrip_pct,
+            trade_cost_pct=total_four_tolls_pct,
             token_cost_usd=token_cost_usd,
             position_notional_usd=max(notional, 1.0),
         )
@@ -682,6 +691,16 @@ class BloombergTerminalSuite:
             "notional_usd": round(notional, 2),
             "margin_required_usd": round(margin_req, 2),
             "est_liquidation_price": round(liq_est, 6),
+            "market_impact_tolls": {
+                "daily_vol_pct": daily_sigma_pct,
+                "daily_volume_usd": round(daily_vol_usd, 0),
+                "participation_pct": round(participation * 100.0, 5),
+                "spread_pct": spread_est_pct,
+                "fees_pct": round(float(fee_roundtrip_pct), 3),
+                "slippage_pct": slippage_est_pct,
+                "sqrt_impact_pct": round(market_impact_pct, 4),
+                "total_four_tolls_pct": round(total_four_tolls_pct, 4),
+            },
             "short_borrow_analysis": {
                 "annual_borrow_pct": round(float(annual_borrow_pct), 2),
                 "daily_borrow_pct": round(daily_borrow_pct, 3),
@@ -1091,5 +1110,45 @@ class BloombergTerminalSuite:
             "symbol": sym,
             "analog_outlook": analog,
             "opentape_strategies": six,
+            "updated_at": utc_now_iso(),
+        }
+
+    # ------------------------------------------------------------------ PINE / SCAN6 <GO>
+    def scan_six_pair_confluence(
+        self,
+        *,
+        symbol: str | None = None,
+        timeframe: str = "M15",
+        min_score: int = 70,
+    ) -> dict[str, Any]:
+        """PINE / SCAN6 <GO>: Closed-Candle JSON Packet & 5-Factor Confluence Desk (@framexin + LuxAlgo/PineTS)."""
+        from .pro_indicators import evaluate_closed_candle_confluence
+
+        tf = timeframe.upper().strip() or "M15"
+        default_pairs = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "LINKUSDT", "AVAXUSDT", "SUIUSDT")
+        targets = (symbol.upper().strip(),) if (symbol and symbol.strip() and symbol.strip().upper() != "ALL") else default_pairs
+
+        setups: list[dict[str, Any]] = []
+        for sym in targets:
+            bars = self.market_hub.get_historical_bars(sym, count=140, timeframe=tf)
+            ev = evaluate_closed_candle_confluence(bars, symbol=sym, timeframe=tf, min_score=min_score)
+            setups.append(ev)
+
+        setups.sort(key=lambda x: (x.get("signal") != "SKIP", int(x.get("confluence_score") or 0)), reverse=True)
+        actionable = [s for s in setups if s.get("signal") in {"LONG", "SHORT"}]
+        return {
+            "desk": "Closed-Candle 5-Factor Confluence Desk (PineTS JSON Engine)",
+            "timeframe": tf,
+            "threshold": int(min_score),
+            "pairs_scanned": len(setups),
+            "actionable_count": len(actionable),
+            "skip_count": len(setups) - len(actionable),
+            "top_setup": setups[0] if setups else None,
+            "setups": setups,
+            "rules": [
+                "Closed candles only — zero repainting, zero chart-screenshot guessing.",
+                "5 factors (0-20 each): Body/Wick, Relative Volume, EMA 9/21/50 Stack, Session VWAP, BOS.",
+                "Auto-SKIP any setup scoring < 70; lock Entry, 1R Stop, T1 (+1.5R auto-BE trail), T2 (+3.6R runner).",
+            ],
             "updated_at": utc_now_iso(),
         }

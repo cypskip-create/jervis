@@ -630,6 +630,11 @@ class TerminalFunctionsEngine:
             "ANALOG": "ANALOG",
             "PLAYBOOK": "PLAYBOOK",
             "ORB": "PLAYBOOK",
+            "PINE": "PINE",
+            "SCAN6": "PINE",
+            "PINETS": "PINE",
+            "AUTOPSY": "AUTOPSY",
+            "KILLSW": "KILLSW",
         }
 
         if len(tokens) == 1:
@@ -885,6 +890,16 @@ class TerminalFunctionsEngine:
                     "function": "ANALOG",
                     "title": f"{first} — OpenTape 6D k-NN Analog Outlook & 6 Spot Rules (ANALOG)",
                     "payload": self.suite.run_analog_outlook(first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn in ("PINE", "PINETS", "SCAN6"):
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "PINE",
+                    "title": f"{first} — Closed-Candle 5-Factor Confluence & PineTS JSON Packet (PINE)",
+                    "payload": self.suite.scan_six_pair_confluence(symbol=first, timeframe="M15"),
                     "timestamp": utc_now_iso(),
                 }
             if fn == "ALTD":
@@ -1412,6 +1427,35 @@ class TerminalFunctionsEngine:
         elif fn == "PLAYBOOK":
             payload = self.suite.get_futures_orb_playbook()
             title = "Out-of-Sample Verified Futures ORB & IB Playbook (PLAYBOOK)"
+        elif fn == "PINE":
+            payload = self.suite.scan_six_pair_confluence(timeframe="M15")
+            title = "6-Pair Closed-Candle 5-Factor Confluence Desk (PINE / LuxAlgo PineTS)"
+        elif fn == "AUTOPSY":
+            from ..bots.manager import BotLabManager
+            from ..lab.research_exam import run_coach_trade_autopsy
+
+            mgr = getattr(self.supervisor, "_bots_lab_manager", None)
+            if mgr is None:
+                mgr = BotLabManager(supervisor=self.supervisor)
+                self.supervisor._bots_lab_manager = mgr
+            closed: list[dict[str, Any]] = []
+            for bot in mgr.bots.values():
+                closed.extend(list(bot.get_status().get("recent_trades") or []))
+            if not closed:
+                closed = list(self.supervisor.store.list_closed_trades(limit=50))
+            payload = run_coach_trade_autopsy(closed[:50])
+            title = "Coach Nightly Trade Autopsy & Skill Graduation (AUTOPSY)"
+        elif fn == "KILLSW":
+            from ..risk.wall import DeterministicWall
+
+            wall = DeterministicWall(sentinel_dir=self.supervisor.config.data_dir / "wall")
+            acct = self.supervisor._last_account
+            dd_pct = abs(float(getattr(acct, "drawdown_pct", 0.0) or 0.0))
+            daily_pnl = float(getattr(acct, "daily_total_pnl", 0.0) or 0.0)
+            eq = max(1.0, float(getattr(acct, "equity", 10_000.0) or 10_000.0))
+            loss_today_pct = max(0.0, (-daily_pnl / eq) * 100.0)
+            payload = wall.evaluate_six_kill_switches(drawdown_pct=dd_pct, loss_today_pct=loss_today_pct)
+            title = "Deterministic 6-Trigger Kill Switches (KILLSW)"
         elif fn in {"BOTSLAB", "PMBOT", "MEME", "PUMP", "MAJORS", "DEPLOY", "CONNECT", "COT", "VIXC", "FUND", "13F", "WALL", "MORN", "VELA"}:
             from ..bots.manager import BotLabManager
             from ..ops.connect_gateway import JervisConnectGateway

@@ -661,6 +661,10 @@ def create_app(
             ("CONE", "FUNC", "Kronos 100-Path Probabilistic Cone & Bracket-EV Filter", "BTCUSDT CONE"),
             ("ANALOG", "FUNC", "OpenTape 6D k-NN Historical Analog Outlook & 6 Spot Rules", "BTCUSDT ANALOG"),
             ("PLAYBOOK", "FUNC", "7 Out-of-Sample Verified Futures ORB & IB Algo Templates", "PLAYBOOK"),
+            ("PINE", "FUNC", "6-Pair Closed-Candle 5-Factor Confluence Desk (LuxAlgo/PineTS JSON)", "PINE"),
+            ("SCAN6", "FUNC", "Scan BTC/ETH/SOL/LINK/AVAX/SUI Closed-Candle Confluence (0-100)", "SCAN6"),
+            ("AUTOPSY", "FUNC", "Coach Nightly Trade Autopsy & 3-Win Skill Graduation", "AUTOPSY"),
+            ("KILLSW", "FUNC", "Deterministic 6-Trigger Kill Switches (DD, Daily Loss, Drift, Stale)", "KILLSW"),
             ("LAYOUT 6", "LAYOUT", "Switch Workbench to Hyperliquid Multi-Panel Terminal", "LAYOUT 6"),
             ("LAYOUT 7", "LAYOUT", "Switch Workbench to AI Trading Pit & Options Vol Desk", "LAYOUT 7"),
             ("BOTS", "FUNC", "Autonomous MT5 Bot Fleet & Controls", "BOTS"),
@@ -2443,6 +2447,19 @@ def create_app(
     @app.get("/api/terminal/suite/analog/{symbol}")
     def api_suite_analog(symbol: str) -> dict[str, Any]:
         return {"ok": True, **supervisor.terminal.suite.run_analog_outlook(symbol)}
+
+    @app.get("/api/terminal/suite/pine")
+    def api_suite_pine(
+        symbol: str | None = Query(default=None),
+        timeframe: str = Query(default="M15"),
+        min_score: int = Query(default=70, ge=40, le=95),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            **supervisor.terminal.suite.scan_six_pair_confluence(
+                symbol=symbol, timeframe=timeframe, min_score=min_score
+            ),
+        }
 
     app.include_router(build_quant_upgrades_router(supervisor))
     app.include_router(build_bots_lab_router(supervisor))

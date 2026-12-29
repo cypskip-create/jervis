@@ -244,6 +244,8 @@ export class JervisApiClient {
     this.request(`/api/bots-lab/crypto-majors/cone/${encodeURIComponent(coin)}?horizon=${horizon}&n_paths=${nPaths}`);
   getCryptoOpentape = (coin: string) =>
     this.request(`/api/bots-lab/crypto-majors/opentape/${encodeURIComponent(coin)}`);
+  getCryptoPineScan = (timeframe = 'M15', minScore = 70) =>
+    this.request(`/api/bots-lab/crypto-majors/pine-scan?timeframe=${encodeURIComponent(timeframe)}&min_score=${minScore}`);
   getPolyLeaderboard = (limit = 12) => this.request(`/api/bots-lab/polymarket/leaderboard?limit=${limit}`);
   classifyPolyWallet = (wallet: string) => this.request(`/api/bots-lab/polymarket/classify/${encodeURIComponent(wallet)}`);
   followPolyWallet = (wallet: string) =>
@@ -273,6 +275,7 @@ export class JervisApiClient {
   getInstitutionalSnapshot = () => this.request('/api/quant-os/institutional/snapshot');
   getMorningSheet = () => this.request('/api/quant-os/morning-sheet');
   getWallStatus = () => this.request('/api/quant-os/wall/status');
+  getWallKillSwitches = () => this.request('/api/quant-os/wall/kill-switches');
   triggerWallKill = (reason = 'Mobile Risk Wall KILL') =>
     this.request('/api/quant-os/wall/kill', { method: 'POST', body: JSON.stringify({ reason }) });
   clearWallKill = () =>
@@ -291,6 +294,7 @@ export class JervisApiClient {
     const qs = recordArm != null && won != null ? `?record_arm=${encodeURIComponent(recordArm)}&won=${won}` : '';
     return this.request(`/api/quant-os/research/focus-bandit${qs}`);
   };
+  getCoachAutopsy = (limit = 50) => this.request(`/api/quant-os/research/autopsy?limit=${limit}`);
   runDebate = (symbol: string) =>
     this.request('/api/terminal/v3/debate', { method: 'POST', body: JSON.stringify({ symbol }) });
   runSkepticExam = (symbol: string) =>
@@ -363,6 +367,11 @@ export class JervisApiClient {
     this.request(`/api/terminal/suite/cone/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}&horizon=${horizon}&n_paths=${nPaths}`);
   getSuiteAnalog = (symbol: string) =>
     this.request(`/api/terminal/suite/analog/${encodeURIComponent(symbol)}`);
+  getSuitePine = (symbol?: string, timeframe = 'M15', minScore = 70) => {
+    const q = new URLSearchParams({ timeframe, min_score: String(minScore) });
+    if (symbol && symbol.trim()) q.set('symbol', symbol.trim().toUpperCase());
+    return this.request(`/api/terminal/suite/pine?${q.toString()}`);
+  };
 
   // --- Jervis Connect Gateway ---
   getConnectStatus = () => this.request('/api/connect/status');

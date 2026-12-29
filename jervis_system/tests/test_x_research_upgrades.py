@@ -366,3 +366,89 @@ def test_bloomberg_suite_terminal_commands_and_bots_lab_api(tmp_path: Path) -> N
     # 4. Verify LRL + iFVG standalone function
     lrl = compute_lrl_ifvg(_make_bars(80), symbol="NAS100")
     assert lrl["available"] is True and len(lrl["condition_dashboard"]) == 5
+
+
+def test_framexin_pinets_confluence_coach_autopsy_and_six_kill_switches(tmp_path: Path) -> None:
+    from jervis_os.lab.research_exam import run_coach_trade_autopsy, sharpe_losing_year_probability
+    from jervis_os.terminal.pro_indicators import evaluate_closed_candle_confluence
+
+    # 1. Strong bullish closed-candle breakout -> high 5-factor score (>=70) & LONG bracket
+    bars = _make_bars(90, drift=0.004)
+    # Construct a decisive closed bullish engulfing + volume surge + BOS bar at index -2 (since _closed_bars drops last forming bar)
+    prev_h = max(b["high"] for b in bars[-15:-2])
+    bars[-3]["open"] = prev_h - 0.1
+    bars[-3]["close"] = prev_h - 0.6
+    bars[-2]["open"] = prev_h - 0.7
+    bars[-2]["low"] = prev_h - 0.8
+    bars[-2]["high"] = prev_h + 2.6
+    bars[-2]["close"] = prev_h + 2.4
+    bars[-2]["volume"] = 9000.0
+    ev = evaluate_closed_candle_confluence(bars, symbol="SOLUSDT", timeframe="M15")
+    assert ev["available"] is True
+    assert ev["signal"] == "LONG"
+    assert ev["confluence_score"] >= 70
+    assert ev["trade_plan"]["stop_loss_1r"] < ev["trade_plan"]["entry"] < ev["trade_plan"]["t1_be_trail"] < ev["trade_plan"]["t2_runner"]
+    assert ev["candle_json_packet"]["bar_closed"] is True
+    assert "ta.ema(close, 9)" in ev["pinets_script"]
+
+    # 2. 6-Trigger Kill Switches + Stoikov Microprice Token-Bucket Gate
+    wall = DeterministicWall(tmp_path / "wall_ks")
+    clean_ks = wall.evaluate_six_kill_switches(drawdown_pct=2.0, loss_today_pct=0.5, slippage_gap_pct=0.02, minutes_since_data=1.0)
+    assert clean_ks["should_flatten_all"] is False and clean_ks["tripped_count"] == 0
+
+    tripped_ks = wall.evaluate_six_kill_switches(drawdown_pct=15.5, slippage_gap_pct=0.14, errors_last_hour=3)
+    assert tripped_ks["should_flatten_all"] is True and tripped_ks["tripped_count"] == 3
+    assert set(tripped_ks["tripped_ids"]) == {"DRAWDOWN_15PCT", "SLIPPAGE_DRIFT_10BPS", "ORDER_ERRORS_3HR"}
+
+    gate_ok = wall.token_bucket_microprice_gate(bid_px=100.00, ask_px=100.10, bid_sz=9.0, ask_sz=1.0, normal_spread_bps=5.0, tokens_available=2.0)
+    assert gate_ok["verdict"] == "SEND" and abs(gate_ok["microprice"] - 100.09) < 1e-4
+    gate_wide = wall.token_bucket_microprice_gate(bid_px=100.00, ask_px=101.00, bid_sz=5.0, ask_sz=5.0, normal_spread_bps=5.0)
+    assert gate_wide["verdict"] == "SPREAD_TOO_WIDE"
+
+    # 3. Coach Nightly Trade Autopsy + 3-win skill graduation + Sharpe losing-year odds
+    assert abs(sharpe_losing_year_probability(1.0) - 15.87) < 0.1
+    assert abs(sharpe_losing_year_probability(2.0) - 2.28) < 0.1
+    lessons_file = tmp_path / "coach_lessons.json"
+    sample_trades = [
+        {"realized_pnl_usd": 45.0, "expected_fill_price": 100.0, "entry_price": 100.02, "exit_reason": "TAKE_PROFIT"},
+        {"realized_pnl_usd": -15.0, "expected_fill_price": 100.0, "entry_price": 100.03, "exit_reason": "STOP_LOSS"},
+        {"realized_pnl_usd": 60.0, "expected_fill_price": 100.0, "entry_price": 100.02, "exit_reason": "TAKE_PROFIT"},
+    ]
+    for _ in range(3):
+        aut = run_coach_trade_autopsy(sample_trades, lessons_path=lessons_file)
+    assert aut["trades_analyzed"] == 3 and aut["slippage_kill_switch_tripped"] is False
+    assert len(aut["graduated_skills"]) >= 1
+
+    # 4. End-to-end API & <GO> command verification (PINE, SCAN6, AUTOPSY, KILLSW, CALC 4-tolls)
+    cfg = SystemConfig(
+        data_dir=tmp_path / "data_fx",
+        venue_mode=VenueMode.SANDBOX,
+        bridge_mode=BridgeIsolationMode.ISOLATED_SANDBOX,
+    )
+    sup = JervisSupervisor(cfg)
+    sup.market_hub.allow_network = False
+    sup.news_wire.allow_network = False
+    sup.terminal.predictions.allow_network = False
+    app = create_app(sup, start_background_loop=False)
+    client = TestClient(app)
+
+    for cmd in ("PINE", "SCAN6", "BTCUSDT PINE", "AUTOPSY", "KILLSW"):
+        r = client.post("/api/terminal/command", json={"command": cmd})
+        assert r.status_code == 200 and r.json()["ok"] is True, f"Command {cmd} failed: {r.text}"
+
+    r_pine = client.get("/api/terminal/suite/pine?timeframe=M15")
+    assert r_pine.status_code == 200 and r_pine.json()["pairs_scanned"] == 6
+    assert any(s["symbol"] == "SUIUSDT" for s in r_pine.json()["setups"])
+
+    r_calc = client.get("/api/terminal/suite/calc?symbol=BTCUSDT")
+    assert r_calc.status_code == 200 and "market_impact_tolls" in r_calc.json()
+    assert r_calc.json()["market_impact_tolls"]["total_four_tolls_pct"] > 0.0
+
+    for url in (
+        "/api/quant-os/wall/kill-switches",
+        "/api/quant-os/research/autopsy",
+        "/api/bots-lab/crypto-majors/pine-scan",
+    ):
+        r = client.get(url)
+        assert r.status_code == 200 and r.json()["ok"] is True, f"GET {url} failed: {r.text}"
+

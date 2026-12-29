@@ -389,6 +389,30 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
             "updated_at": utc_now_iso(),
         }
 
+    def scan_six_pair_confluence(self, *, timeframe: str = "M15", min_score: int = 70) -> dict[str, Any]:
+        """Run @framexin + LuxAlgo/PineTS closed-candle 5-factor confluence scan across BTC, ETH, SOL, LINK, AVAX & SUI."""
+        from ..terminal.pro_indicators import evaluate_closed_candle_confluence
+
+        tf = timeframe.upper().strip() or "M15"
+        iv = "15m" if tf == "M15" else ("1h" if tf == "H1" else ("4h" if tf == "H4" else "1d"))
+        pairs = ("BTCUSDT", "ETHUSDT", "SOLUSDT", "LINKUSDT", "AVAXUSDT", "SUIUSDT")
+        setups: list[dict[str, Any]] = []
+        for sym in pairs:
+            bars = self._fetch_klines_closed(sym, iv, 120) if self.allow_network else []
+            if len(bars) < 60:
+                bars = self.market_hub.get_historical_bars(sym, count=140, timeframe=tf)
+            setups.append(evaluate_closed_candle_confluence(bars, symbol=sym, timeframe=tf, min_score=min_score))
+        setups.sort(key=lambda x: (x.get("signal") != "SKIP", int(x.get("confluence_score") or 0)), reverse=True)
+        return {
+            "desk": "Crypto Majors 6-Pair Closed-Candle Desk (PineTS 5-Factor)",
+            "timeframe": tf,
+            "threshold": int(min_score),
+            "pairs_scanned": len(setups),
+            "actionable_count": sum(1 for s in setups if s.get("signal") in {"LONG", "SHORT"}),
+            "setups": setups,
+            "updated_at": utc_now_iso(),
+        }
+
     def _fetch_klines_closed(self, sym: str, interval: str, count: int) -> list[dict[str, float]]:
         """Fetch strictly CLOSED OHLCV bars from live Binance Futures (cached; offline uses market_hub)."""
         if not self.allow_network:

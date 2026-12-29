@@ -61,7 +61,7 @@ export function BotsScreen({
   const [cmKronosBrake, setCmKronosBrake] = useState(true);
 
   // Pro tool sheets
-  const [toolSheet, setToolSheet] = useState<'poly' | 'split_trim' | 'tail_no' | 'kronos' | 'meme' | 'pump' | null>(null);
+  const [toolSheet, setToolSheet] = useState<'poly' | 'split_trim' | 'tail_no' | 'kronos' | 'pine6' | 'autopsy' | 'meme' | 'pump' | null>(null);
   const [toolData, setToolData] = useState<any>(null);
   const [toolLoading, setToolLoading] = useState(false);
   const [walletInput, setWalletInput] = useState('');
@@ -69,6 +69,7 @@ export function BotsScreen({
   const [auditAddr, setAuditAddr] = useState('');
   const [splitClip, setSplitClip] = useState('25');
   const [kronosCoin, setKronosCoin] = useState('BTC');
+  const [pineTf, setPineTf] = useState<'M15' | 'H1' | 'H4' | 'D1'>('M15');
 
   useEffect(() => {
     const t = window.setInterval(() => setNowMs(Date.now()), 5000);
@@ -143,7 +144,10 @@ export function BotsScreen({
     }
   };
 
-  const openTool = async (tool: 'poly' | 'split_trim' | 'tail_no' | 'kronos' | 'meme' | 'pump', coinOverride?: string) => {
+  const openTool = async (
+    tool: 'poly' | 'split_trim' | 'tail_no' | 'kronos' | 'pine6' | 'autopsy' | 'meme' | 'pump',
+    coinOverride?: string
+  ) => {
     setToolSheet(tool);
     setToolData(null);
     setToolLoading(true);
@@ -151,6 +155,8 @@ export function BotsScreen({
       if (tool === 'poly') setToolData(await api.getPolyLeaderboard(12));
       if (tool === 'split_trim') setToolData(await api.getPolySplitTrim(Number(splitClip) || 25));
       if (tool === 'tail_no') setToolData(await api.getPolyTailNo());
+      if (tool === 'pine6') setToolData(await api.getCryptoPineScan(pineTf));
+      if (tool === 'autopsy') setToolData(await api.getCoachAutopsy());
       if (tool === 'kronos') {
         const c = coinOverride || kronosCoin || 'BTC';
         setKronosCoin(c);
@@ -408,6 +414,20 @@ export function BotsScreen({
           description="100-path probabilistic cone, 6D k-NN analog & 6 spot rules"
           chevron
           onClick={() => openTool('kronos', 'BTC')}
+        />
+        <ListRow
+          icon={<Target size={15} />}
+          title="6-Pair Closed-Candle Desk (PineTS)"
+          description="BTC/ETH/SOL/LINK/AVAX/SUI 5-factor JSON score (≥70 · T1 BE)"
+          chevron
+          onClick={() => openTool('pine6')}
+        />
+        <ListRow
+          icon={<Bot size={15} />}
+          title="Coach Nightly Trade Autopsy"
+          description="Paper fill slippage vs 0.10% bar, daily lesson & 3-win skills"
+          chevron
+          onClick={() => openTool('autopsy')}
         />
         <ListRow
           icon={<Coins size={15} />}
@@ -987,7 +1007,7 @@ export function BotsScreen({
         })()}
       </Sheet>
 
-      {/* Pro Tool Sheet (Polymarket / Split-Trim / Tail-No / Kronos / Memecoin / Pump.fun) */}
+      {/* Pro Tool Sheet (Polymarket / Split-Trim / Tail-No / Kronos / PineTS / Autopsy / Memecoin / Pump.fun) */}
       <Sheet
         open={toolSheet !== null}
         onClose={() => setToolSheet(null)}
@@ -1000,11 +1020,50 @@ export function BotsScreen({
                 ? 'Tail-No Harvester'
                 : toolSheet === 'kronos'
                   ? `Kronos & OpenTape (${kronosCoin})`
-                  : toolSheet === 'meme'
-                    ? 'Memecoin Radar'
-                    : 'Pump.fun Stream'
+                  : toolSheet === 'pine6'
+                    ? `6-Pair Closed-Candle Desk (${pineTf})`
+                    : toolSheet === 'autopsy'
+                      ? 'Coach Trade Autopsy'
+                      : toolSheet === 'meme'
+                        ? 'Memecoin Radar'
+                        : 'Pump.fun Stream'
         }
       >
+        {toolSheet === 'pine6' && (
+          <div className="t3-chips" aria-label="Select closed-candle timeframe">
+            {(['M15', 'H1', 'H4', 'D1'] as const).map((tOpt) => (
+              <button
+                key={tOpt}
+                type="button"
+                className="t3-chip t3-mono"
+                style={
+                  pineTf === tOpt
+                    ? {
+                        background: 'var(--color-prominent-action)',
+                        color: 'var(--color-prominent-action-foreground)',
+                        borderColor: 'transparent',
+                        fontWeight: 700,
+                      }
+                    : undefined
+                }
+                onClick={async () => {
+                  setPineTf(tOpt);
+                  setToolLoading(true);
+                  try {
+                    setToolData(await api.getCryptoPineScan(tOpt));
+                  } catch (e: any) {
+                    onToast(e.message || 'Scan failed');
+                  } finally {
+                    setToolLoading(false);
+                  }
+                }}
+              >
+                {tOpt}
+              </button>
+            ))}
+          </div>
+        )}
+
         {toolSheet === 'split_trim' && (
           <ListSection title="Split-and-trim clip size">
             <div style={{ padding: 12, display: 'flex', gap: 8 }}>
@@ -1169,6 +1228,14 @@ export function BotsScreen({
             {toolData.cone && <StructuredOutput kind="cone" data={toolData.cone} />}
             {toolData.opentape && <StructuredOutput kind="analog" data={toolData.opentape} />}
           </div>
+        )}
+
+        {toolSheet === 'pine6' && toolData && !toolLoading && (
+          <StructuredOutput kind="pine" data={toolData} />
+        )}
+
+        {toolSheet === 'autopsy' && toolData && !toolLoading && (
+          <StructuredOutput kind="autopsy" data={toolData} />
         )}
 
         {toolData?.classified && (

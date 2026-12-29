@@ -41,6 +41,8 @@
     trading_pit: { type: "trading_pit", title: "AI Trading Pit (Cited Agents)", code: "PIT", defaultSpan: 6, defaultTall: 1, linkable: false },
     vcp_scanner: { type: "vcp_scanner", title: "Weekly VCP & Base Scanner", code: "VCP", defaultSpan: 6, defaultTall: 0, linkable: false },
     prop_optimizer: { type: "prop_optimizer", title: "Prop-Firm 2-Bullet Optimizer", code: "PROP", defaultSpan: 6, defaultTall: 0, linkable: false },
+    pine_confluence: { type: "pine_confluence", title: "6-Pair Closed-Candle Desk (PineTS)", code: "PINE", defaultSpan: 6, defaultTall: 1, linkable: false },
+    coach_autopsy: { type: "coach_autopsy", title: "Coach Autopsy & 6 Kill Switches", code: "AUTOPSY", defaultSpan: 6, defaultTall: 0, linkable: false },
   };
 
   const PRESETS = {
@@ -85,14 +87,15 @@
     ],
     hyperliquid: [
       { id: "w_mon", type: "perp_monitor", span: 6, tall: 1, link: "none" },
+      { id: "w_pine", type: "pine_confluence", span: 6, tall: 1, link: "none" },
       { id: "w_cht_hl", type: "chart", span: 6, tall: 0, link: "cyan" },
       { id: "w_book", type: "order_book", span: 6, tall: 0, link: "cyan" },
       { id: "w_ovol", type: "vol_surface", span: 6, tall: 0, link: "cyan" },
-      { id: "w_vcp", type: "vcp_scanner", span: 6, tall: 0, link: "none" },
       { id: "w_prop", type: "prop_optimizer", span: 6, tall: 0, link: "none" },
     ],
     trading_pit: [
       { id: "w_pit", type: "trading_pit", span: 6, tall: 1, link: "none" },
+      { id: "w_autopsy", type: "coach_autopsy", span: 6, tall: 0, link: "none" },
       { id: "w_ovol_p", type: "vol_surface", span: 6, tall: 0, link: "amber" },
       { id: "w_vcp_p", type: "vcp_scanner", span: 6, tall: 0, link: "none" },
       { id: "w_mon_p", type: "perp_monitor", span: 6, tall: 1, link: "none" },
@@ -459,6 +462,8 @@
       else if (w.type === "trading_pit") await renderTradingPitWidget(body);
       else if (w.type === "vcp_scanner") await renderVcpScannerWidget(body);
       else if (w.type === "prop_optimizer") await renderPropOptimizerWidget(body);
+      else if (w.type === "pine_confluence") await renderPineConfluenceWidget(body);
+      else if (w.type === "coach_autopsy") await renderCoachAutopsyWidget(body);
     } catch (err) {
       body.innerHTML = `<div class="neg mono" style="font-size:11px;padding:8px">Widget error: ${esc(err.message || err)}</div>`;
     }
@@ -1769,6 +1774,72 @@
       .join("");
     body.innerHTML = `<div class="mono" style="font-size:11px;margin-bottom:6px">Best: <b>${d.recommended_bullets} bullets ($${d.recommended_risk_usd}/trade)</b> · Target $${d.profit_target_usd} / DD $${d.max_drawdown_usd}</div>
       <table class="tbl-compact" style="width:100%"><thead><tr><th>Sizing</th><th>Pass</th><th>Trds</th><th>$/Fund</th><th>F/100T</th><th>EV/Tkt</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  async function renderPineConfluenceWidget(body) {
+    const tf = wbState.widgetState.pineTf || "M15";
+    const d = await apiGet(`/api/terminal/suite/pine?timeframe=${encodeURIComponent(tf)}`);
+    const tfBtns = ["M15", "H1", "H4", "D1"]
+      .map((t) => `<button type="button" class="wb-chip ${t === tf ? "active" : ""}" data-pine-tf="${t}">${t}</button>`)
+      .join("");
+    const rows = (d.setups || [])
+      .map((s) => {
+        const sig = String(s.signal || "SKIP");
+        const pillCls = sig === "LONG" ? "green" : sig === "SHORT" ? "red" : "amber";
+        const tp = s.trade_plan || {};
+        return `<tr class="wb-click-row" data-sym="${esc(s.symbol)}">
+          <td><b>${esc(s.symbol)}</b><div class="muted" style="font-size:10px">${esc(s.candle_json_packet?.body_wick?.candle_type || "")}</div></td>
+          <td><span class="pill ${pillCls}">${esc(sig)}</span></td>
+          <td class="mono"><b>${s.confluence_score ?? 0}</b>/100 (${esc(s.factors_passed || "0/5")})</td>
+          <td class="mono">${tp.entry ?? "—"}</td>
+          <td class="mono neg">${tp.stop_loss_1r ?? "—"}</td>
+          <td class="mono pos">${tp.t1_be_trail ?? "—"} / ${tp.t2_runner ?? "—"}</td>
+        </tr>`;
+      })
+      .join("");
+    const topJson = d.top_setup?.candle_json_packet ? JSON.stringify(d.top_setup.candle_json_packet, null, 2) : "";
+    body.innerHTML = `<div class="wb-tabs" style="margin-bottom:6px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        ${tfBtns}
+        <span class="mono muted" style="font-size:10.5px;margin-left:auto">Gate ≥${d.threshold ?? 70} · ${d.actionable_count ?? 0}/${d.pairs_scanned ?? 6} Active · Auto-BE @ T1</span>
+      </div>
+      <table class="tbl-compact" style="width:100%">
+        <thead><tr><th>Pair</th><th>Signal</th><th>Score</th><th>Entry</th><th>1R Stop</th><th>T1 (BE) / T2</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      ${topJson ? `<details style="margin-top:6px"><summary class="mono muted" style="font-size:10.5px;cursor:pointer">Closed-Candle JSON Packet (${esc(d.top_setup.symbol)})</summary><pre class="mono" style="font-size:10px;max-height:130px;overflow:auto;margin:4px 0 0;padding:6px;background:rgba(0,0,0,0.25);border-radius:6px">${esc(topJson)}</pre></details>` : ""}`;
+    body.querySelectorAll("[data-pine-tf]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        wbState.widgetState.pineTf = btn.dataset.pineTf;
+        renderPineConfluenceWidget(body);
+      })
+    );
+    body.querySelectorAll(".wb-click-row").forEach((tr) =>
+      tr.addEventListener("click", () => setLinkedSymbol(tr.dataset.sym, "cyan"))
+    );
+  }
+
+  async function renderCoachAutopsyWidget(body) {
+    const [autopsy, killsw] = await Promise.all([
+      apiGet("/api/quant-os/research/autopsy"),
+      apiGet("/api/quant-os/wall/kill-switches"),
+    ]);
+    const checks = (killsw.checks || [])
+      .map(
+        (c) =>
+          `<div style="display:flex;justify-content:space-between;font-size:11px;padding:3px 0;border-bottom:1px solid var(--border)">
+            <span>${esc(c.label)}</span>
+            <span class="mono ${c.tripped ? "neg" : "pos"}">${c.value}${esc(c.unit)} / ${c.limit}${esc(c.unit)} ${c.tripped ? "TRIPPED" : "OK"}</span>
+          </div>`
+      )
+      .join("");
+    body.innerHTML = `<div class="mono" style="font-size:11px;margin-bottom:6px">
+        Coach Autopsy (${autopsy.trades_analyzed ?? 0} trades): WR <b>${autopsy.win_rate_pct ?? 0}%</b> · PF <b>${autopsy.profit_factor ?? 0}</b> · Slip Gap <b>${autopsy.avg_slippage_gap_pct ?? 0}%</b> · Exam ≥ <b>${esc(autopsy.exam_cutoff_date || "2026-11-01")}</b>
+      </div>
+      <div style="font-size:11px;padding:6px 8px;border-left:2px solid var(--accent);margin-bottom:6px;background:rgba(255,255,255,0.03)">
+        <b>Lesson:</b> ${esc(autopsy.lesson_of_the_day || "—")}
+      </div>
+      <div class="mono" style="font-size:10.5px;margin-bottom:4px"><b>6-Trigger Kill Switches</b> (${killsw.tripped_count ?? 0} tripped · MT5 Insulated)</div>
+      ${checks}`;
   }
 
   // ==================== INIT & PUBLIC HOOKS ====================

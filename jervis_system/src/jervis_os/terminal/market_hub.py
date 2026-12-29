@@ -127,6 +127,7 @@ _CRYPTO_SEED: tuple[tuple[str, str, float, float, float, float], ...] = (
     ("DOGEUSDT", "Dogecoin", 0.392, 0.381, 3_120_000_000.0, 57.4),
     ("LINKUSDT", "Chainlink", 23.85, 22.90, 1_190_000_000.0, 14.9),
     ("AVAXUSDT", "Avalanche", 46.20, 45.10, 890_000_000.0, 18.8),
+    ("SUIUSDT", "Sui", 4.42, 4.18, 1_650_000_000.0, 13.2),
     ("TONUSDT", "Toncoin", 6.18, 6.09, 410_000_000.0, 15.7),
 )
 
