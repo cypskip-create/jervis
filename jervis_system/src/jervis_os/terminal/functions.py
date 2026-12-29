@@ -27,6 +27,7 @@ from .deep_engines import BloombergDeepIntelligence
 from .emsx import EmsxExecutionDesk
 from .gloom_engines import GloomberbAnalyticsEngine
 from .intelligence_bi import TerminalIntelligenceEngine
+from .kenya_stocks import KenyaStocksResearchEngine
 from .market_hub import MarketDataHub, compute_chart_studies, world_market_clocks
 from .models import MarketQuote, MarketSegment, TerminalAlert
 from .news_wire import TerminalNewsWire
@@ -151,6 +152,10 @@ class TerminalFunctionsEngine:
             db_path=supervisor.config.db_path,
             news_wire=news_wire,
             rms=self.rms,
+            allow_network=market_hub.allow_network,
+        )
+        self.kenya_stocks = KenyaStocksResearchEngine(
+            market_hub=market_hub,
             allow_network=market_hub.allow_network,
         )
         self._lock = threading.RLock()
@@ -635,6 +640,12 @@ class TerminalFunctionsEngine:
             "PINETS": "PINE",
             "AUTOPSY": "AUTOPSY",
             "KILLSW": "KILLSW",
+            "KSTOCK": "KSTOCK",
+            "KENYA": "KSTOCK",
+            "KVAL": "KVAL",
+            "KPROJ": "KPROJ",
+            "KCOMP": "KCOMP",
+            "KNEWS": "KNEWS",
         }
 
         if len(tokens) == 1:
@@ -900,6 +911,36 @@ class TerminalFunctionsEngine:
                     "function": "PINE",
                     "title": f"{first} — Closed-Candle 5-Factor Confluence & PineTS JSON Packet (PINE)",
                     "payload": self.suite.scan_six_pair_confluence(symbol=first, timeframe="M15"),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "KVAL":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "KVAL",
+                    "title": f"{first} — Kenyan Stocks 1000x Deep Dive & Fair Value (KVAL)",
+                    "payload": self.kenya_stocks.get_company_analysis(first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "KPROJ":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "KPROJ",
+                    "title": f"{first} — Kenyan Stocks 5Y Bear/Base/Bull Fair Value Predictor (KPROJ)",
+                    "payload": self.kenya_stocks.run_projection(symbol=first, horizon_years=5.0),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "KNEWS":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "KNEWS",
+                    "title": f"{first} — Kenyan Company News, Earnings & Dividend Announcements (KNEWS)",
+                    "payload": self.kenya_stocks.get_company_news(first),
                     "timestamp": utc_now_iso(),
                 }
             if fn == "ALTD":
@@ -1456,6 +1497,21 @@ class TerminalFunctionsEngine:
             loss_today_pct = max(0.0, (-daily_pnl / eq) * 100.0)
             payload = wall.evaluate_six_kill_switches(drawdown_pct=dd_pct, loss_today_pct=loss_today_pct)
             title = "Deterministic 6-Trigger Kill Switches (KILLSW)"
+        elif fn == "KSTOCK":
+            payload = self.kenya_stocks.get_screener()
+            title = "Kenyan Stocks 1000x Research Screener & Fair Value Leaderboard (KSTOCK)"
+        elif fn == "KVAL":
+            payload = self.kenya_stocks.get_company_analysis("SCOM")
+            title = "SCOM — Kenyan Stocks 1000x Deep Dive & Fair Value (KVAL)"
+        elif fn == "KPROJ":
+            payload = self.kenya_stocks.run_projection(symbol="SCOM", horizon_years=5.0)
+            title = "SCOM — Kenyan Stocks 5Y Bear/Base/Bull Fair Value Predictor (KPROJ)"
+        elif fn == "KCOMP":
+            payload = self.kenya_stocks.compare_stocks(["SCOM", "EQTY", "KCB"])
+            title = "Kenyan Stocks 3-Way Comparison Matrix: SCOM vs EQTY vs KCB (KCOMP)"
+        elif fn == "KNEWS":
+            payload = self.kenya_stocks.get_market_news(limit=24)
+            title = "Kenya NSE Market News, Earnings & Dividend Announcements (KNEWS)"
         elif fn in {"BOTSLAB", "PMBOT", "MEME", "PUMP", "MAJORS", "DEPLOY", "CONNECT", "COT", "VIXC", "FUND", "13F", "WALL", "MORN", "VELA"}:
             from ..bots.manager import BotLabManager
             from ..ops.connect_gateway import JervisConnectGateway

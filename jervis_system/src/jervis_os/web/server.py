@@ -35,6 +35,7 @@ from .analytics import (
 )
 from .routes.bots_lab import build_bots_lab_router
 from .routes.connect_gateway import build_connect_gateway_router
+from .routes.kenya_stocks import build_kenya_stocks_router
 from .routes.quant_upgrades import build_quant_upgrades_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -665,6 +666,11 @@ def create_app(
             ("SCAN6", "FUNC", "Scan BTC/ETH/SOL/LINK/AVAX/SUI Closed-Candle Confluence (0-100)", "SCAN6"),
             ("AUTOPSY", "FUNC", "Coach Nightly Trade Autopsy & 3-Win Skill Graduation", "AUTOPSY"),
             ("KILLSW", "FUNC", "Deterministic 6-Trigger Kill Switches (DD, Daily Loss, Drift, Stale)", "KILLSW"),
+            ("KSTOCK", "FUNC", "Kenyan Stocks 1000x Research Screener (25 NSE Companies & Fair Value)", "KSTOCK"),
+            ("KVAL", "FUNC", "Kenyan Stock 1000x Deep Dive, Fair Value, Ratios & News", "SCOM KVAL"),
+            ("KPROJ", "FUNC", "Kenyan Stock Bear/Base/Bull 5Y Fair Value Predictor", "EQTY KPROJ"),
+            ("KCOMP", "FUNC", "Compare 3 Kenyan NSE Stocks Side-by-Side (1000x Matrix)", "KCOMP"),
+            ("KNEWS", "FUNC", "Kenyan NSE Company News, Earnings & Dividend Announcements", "SCOM KNEWS"),
             ("LAYOUT 6", "LAYOUT", "Switch Workbench to Hyperliquid Multi-Panel Terminal", "LAYOUT 6"),
             ("LAYOUT 7", "LAYOUT", "Switch Workbench to AI Trading Pit & Options Vol Desk", "LAYOUT 7"),
             ("BOTS", "FUNC", "Autonomous MT5 Bot Fleet & Controls", "BOTS"),
@@ -2464,5 +2470,6 @@ def create_app(
     app.include_router(build_quant_upgrades_router(supervisor))
     app.include_router(build_bots_lab_router(supervisor))
     app.include_router(build_connect_gateway_router(supervisor, connect_gateway))
+    app.include_router(build_kenya_stocks_router(supervisor))
 
     return app

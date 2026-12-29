@@ -61,6 +61,11 @@
           <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="9" rx="1.2"/><path d="M5 14h6M8 11.5V14M4 8.5l2.5-2.5 2 1.8L12 4.5"/></svg>
           <span>Wall St Desks</span>
         </button>
+        <button type="button" class="nav-btn" data-view="kenya-stocks">
+          <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 13V7l3 2 3.2-5 3 2.6L14 3.5V13z"/><path d="M2 13h12"/></svg>
+          <span>Kenyan Stocks</span>
+          <span class="badge" style="background:var(--pos-soft);color:var(--pos);border:1px solid var(--pos-border)">NSE</span>
+        </button>
         <button type="button" class="nav-btn" data-view="research">
           <svg class="nav-ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 2.5h10v11H3z"/><path d="M5.5 5.5h5M5.5 8h5M5.5 10.5h3.5"/></svg>
           <span>Research &amp; BI</span>
@@ -2409,6 +2414,209 @@
             </div>
           </section>
         </section>
+
+        <!-- ================= KENYAN STOCKS RESEARCH (NSE 1000x SUITE) ================= -->
+        <section id="view-kenya-stocks" class="view">
+          <div class="ks-shell">
+            <div class="ks-header">
+              <div>
+                <h1 class="ks-title">Kenyan Stocks Research <span class="ks-pill" style="vertical-align:middle">NSE 1000x Suite</span></h1>
+                <div class="ks-dim" id="ks-status-line">All 25 NSE companies pre-loaded · 1-Click Ratios, Bank KPIs, Fair Value, Bear/Base/Bull Forecasts &amp; Live Company News</div>
+              </div>
+              <div class="ks-header-controls">
+                <select id="ks-active-symbol" class="ks-select" aria-label="Select Kenyan NSE company">
+                  <option value="SCOM">SCOM — Safaricom PLC</option>
+                </select>
+                <button type="button" id="ks-btn-quick-analyze" class="btn-primary">⚡ 1-Click Analyze</button>
+                <button type="button" id="ks-btn-refresh-all" class="btn-secondary">↻ Refresh Live</button>
+              </div>
+            </div>
+
+            <div id="ks-macro-strip" class="ks-macro-strip"></div>
+
+            <div class="ks-subtabs-bar">
+              <div id="ks-subtabs" class="seg-group" role="tablist">
+                <button type="button" class="seg-btn active" data-ks-tab="screener">Screener &amp; Fair Value</button>
+                <button type="button" class="seg-btn" data-ks-tab="deepdive">Company Deep Dive</button>
+                <button type="button" class="seg-btn" data-ks-tab="predictor">Fair Value Predictor</button>
+                <button type="button" class="seg-btn" data-ks-tab="compare">Compare (3 Stocks)</button>
+                <button type="button" class="seg-btn" data-ks-tab="news">News &amp; Filings</button>
+                <button type="button" class="seg-btn" data-ks-tab="calc">KES Compound &amp; Fees</button>
+              </div>
+            </div>
+
+            <!-- Pane 1: Screener & Fair Value Leaderboard -->
+            <div id="ks-pane-screener" class="ks-pane active">
+              <div id="ks-screener-kpis" class="ks-hero-kpis"></div>
+              <div class="ks-card">
+                <div class="ks-filter-bar">
+                  <input type="text" id="ks-search-input" class="ks-input" placeholder="Search ticker, company or sector (e.g. SCOM, Equity, Bank)…" />
+                  <select id="ks-sector-filter" class="ks-select"><option value="ALL">All NSE Sectors</option></select>
+                  <select id="ks-sort-filter" class="ks-select">
+                    <option value="score">Sort: 1000x Quality Score</option>
+                    <option value="mos">Sort: Margin of Safety %</option>
+                    <option value="upside">Sort: Fair Value Upside %</option>
+                    <option value="div_yield">Sort: Net Dividend Yield %</option>
+                    <option value="roe">Sort: Return on Equity (ROE)</option>
+                    <option value="pe">Sort: Lowest P/E</option>
+                    <option value="pb">Sort: Lowest P/B</option>
+                    <option value="cagr5y">Sort: 5Y Base Total CAGR</option>
+                    <option value="mcap">Sort: Market Cap (KES)</option>
+                  </select>
+                  <label class="ks-check"><input type="checkbox" id="ks-chk-undervalued" /> Undervalued (MoS ≥10%)</label>
+                  <label class="ks-check"><input type="checkbox" id="ks-chk-tbill" /> Beats 364d T-Bill</label>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table ks-table">
+                    <thead>
+                      <tr>
+                        <th>Company</th><th>Sector</th><th class="num">Price (KES)</th><th class="num">Fair Value</th>
+                        <th class="num">MoS %</th><th>Verdict</th><th class="num">Score</th><th class="num">P/E</th>
+                        <th class="num">P/B</th><th class="num">ROE</th><th class="num">Net Div</th>
+                        <th class="num">NTM EPS</th><th class="num">5Y Base Target</th><th></th>
+                      </tr>
+                    </thead>
+                    <tbody id="ks-screener-tbody">
+                      <tr><td colspan="14" class="ks-empty">Loading 25 NSE companies…</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Pane 2: 1-Click Company Deep Dive -->
+            <div id="ks-pane-deepdive" class="ks-pane">
+              <div id="ks-deepdive-content">
+                <div class="ks-card ks-empty">Select any Kenyan stock above or click a row in the Screener to launch a 1-click deep dive.</div>
+              </div>
+            </div>
+
+            <!-- Pane 3: Interactive Bear / Base / Bull Fair Value Predictor -->
+            <div id="ks-pane-predictor" class="ks-pane">
+              <div class="ks-card">
+                <div class="ks-card-head">
+                  <h3>1000x Interactive Fair Value &amp; Future Price Predictor (Bear / Base / Bull)</h3>
+                  <div id="ks-horizon-pills" class="seg-group">
+                    <button type="button" class="seg-btn" data-yrs="0.25">Next Qtr</button>
+                    <button type="button" class="seg-btn" data-yrs="1">1Y</button>
+                    <button type="button" class="seg-btn" data-yrs="3">3Y</button>
+                    <button type="button" class="seg-btn active" data-yrs="5">5Y</button>
+                    <button type="button" class="seg-btn" data-yrs="10">10Y</button>
+                  </div>
+                </div>
+                <div class="ks-form-grid">
+                  <div class="ks-field"><label for="ks-proj-rev-g">Base Revenue Growth (% / yr)</label><input type="number" id="ks-proj-rev-g" step="0.5" value="10.0" /></div>
+                  <div class="ks-field"><label for="ks-proj-nm">Target Net Margin (%)</label><input type="number" id="ks-proj-nm" step="0.5" value="23.0" /></div>
+                  <div class="ks-field"><label for="ks-proj-mtype">Exit Multiple Basis</label><select id="ks-proj-mtype"><option value="PE">P/E Multiple (Earnings)</option><option value="PB">P/B Multiple (Banks/Book)</option></select></div>
+                  <div class="ks-field"><label for="ks-proj-mult">Base Exit Multiple (x)</label><input type="number" id="ks-proj-mult" step="0.2" value="15.0" /></div>
+                  <div class="ks-field"><label for="ks-proj-payout">Dividend Payout Ratio (%)</label><input type="number" id="ks-proj-payout" step="1" value="80" /></div>
+                  <div class="ks-field"><label for="ks-proj-dilution">Annual Share Change (%)</label><input type="number" id="ks-proj-dilution" step="0.2" value="0" /></div>
+                  <div class="ks-field"><label for="ks-proj-wht">Kenya Dividend WHT</label><select id="ks-proj-wht"><option value="resident">Resident (5% WHT · 0% CGT)</option><option value="nonresident">Non-Resident (15% WHT)</option></select></div>
+                  <div class="ks-field" style="justify-content:flex-end"><label class="ks-check"><input type="checkbox" id="ks-proj-reinv" checked /> Reinvest Net Dividends (DRIP)</label></div>
+                </div>
+                <div class="ks-form-actions">
+                  <button type="button" id="ks-btn-run-proj" class="btn-primary">Calculate Bear / Base / Bull Forecast</button>
+                  <button type="button" id="ks-btn-proj-reset" class="btn-secondary">Reset to Pre-Loaded Analyst Defaults</button>
+                </div>
+              </div>
+              <div id="ks-proj-results"></div>
+            </div>
+
+            <!-- Pane 4: 3-Stock Side-by-Side Comparison -->
+            <div id="ks-pane-compare" class="ks-pane">
+              <div class="ks-card">
+                <div class="ks-card-head">
+                  <h3>1000x 3-Stock Side-by-Side Comparison</h3>
+                  <div class="ks-presets-row">
+                    <button type="button" class="btn-secondary ks-btn-xs ks-cmp-preset" data-syms="EQTY,KCB,COOP">Tier-1 Banks</button>
+                    <button type="button" class="btn-secondary ks-btn-xs ks-cmp-preset" data-syms="SCBK,ABSA,SBIC">Dividend Banks</button>
+                    <button type="button" class="btn-secondary ks-btn-xs ks-cmp-preset" data-syms="SCOM,EABL,BAT">Blue Chips</button>
+                    <button type="button" class="btn-secondary ks-btn-xs ks-cmp-preset" data-syms="KEGN,KPLC,TOTL">Energy &amp; Power</button>
+                  </div>
+                </div>
+                <div class="ks-filter-bar">
+                  <select id="ks-cmp-1" class="ks-select"></select>
+                  <select id="ks-cmp-2" class="ks-select"></select>
+                  <select id="ks-cmp-3" class="ks-select"></select>
+                  <button type="button" id="ks-btn-run-cmp" class="btn-primary">Compare Stocks</button>
+                </div>
+              </div>
+              <div id="ks-compare-result"></div>
+            </div>
+
+            <!-- Pane 5: Live NSE News, Earnings & Dividend Filings -->
+            <div id="ks-pane-news" class="ks-pane">
+              <div class="ks-grid-news">
+                <div class="ks-card">
+                  <div class="ks-card-head">
+                    <h3>NSE Company News, Revenue Releases &amp; Announcements</h3>
+                    <button type="button" id="ks-btn-refresh-news" class="btn-secondary ks-btn-xs">↻ Refresh Live RSS</button>
+                  </div>
+                  <div class="ks-filter-bar" style="margin-bottom:10px">
+                    <select id="ks-news-sym-filter" class="ks-select"><option value="ALL">All 25 NSE Companies</option></select>
+                    <select id="ks-news-type-filter" class="ks-select">
+                      <option value="ALL">All Event Types</option>
+                      <option value="EARNINGS">Earnings &amp; Profit</option>
+                      <option value="DIVIDEND">Dividends &amp; Payouts</option>
+                      <option value="REVENUE">Revenue Updates</option>
+                      <option value="EXPANSION">Expansion &amp; M&amp;A</option>
+                      <option value="REGULATORY">CBK / Regulatory</option>
+                      <option value="MARKET">Market Wire</option>
+                    </select>
+                  </div>
+                  <div id="ks-news-feed-list" class="ks-news-list"></div>
+                </div>
+
+                <div class="ks-card">
+                  <div class="ks-card-head">
+                    <h3>NSE Dividend &amp; Book Closure Calendar</h3>
+                    <span class="ks-pill">Live + Verified</span>
+                  </div>
+                  <div id="ks-corp-actions-list" class="ks-cal-list"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Pane 6: KES Compound Wealth & Exact 2026 NSE Fee Calculators -->
+            <div id="ks-pane-calc" class="ks-pane">
+              <div class="ks-grid-2">
+                <div class="ks-card">
+                  <div class="ks-card-head">
+                    <h3>1000x KES Compound Wealth Calculator</h3>
+                    <span class="ks-dim">vs 364d T-Bill (7.65% net) &amp; MMF (9.18% net)</span>
+                  </div>
+                  <div class="ks-form-grid">
+                    <div class="ks-field"><label for="ks-cmpd-init">Initial Capital (KES)</label><input type="number" id="ks-cmpd-init" value="100000" step="10000" /></div>
+                    <div class="ks-field"><label for="ks-cmpd-mo">Monthly Top-Up (KES)</label><input type="number" id="ks-cmpd-mo" value="20000" step="2000" /></div>
+                    <div class="ks-field"><label for="ks-cmpd-yrs">Horizon (Years)</label><input type="number" id="ks-cmpd-yrs" value="10" min="1" max="30" /></div>
+                    <div class="ks-field"><label for="ks-cmpd-ret">Expected Annual Return (%)</label><input type="number" id="ks-cmpd-ret" value="16" step="0.5" /></div>
+                    <div class="ks-field"><label for="ks-cmpd-var">Low/High Variance (±%)</label><input type="number" id="ks-cmpd-var" value="4" step="0.5" /></div>
+                  </div>
+                  <div class="ks-form-actions">
+                    <button type="button" id="ks-btn-run-cmpd" class="btn-primary">Calculate KES Wealth</button>
+                  </div>
+                  <div id="ks-cmpd-result"></div>
+                </div>
+
+                <div class="ks-card">
+                  <div class="ks-card-head">
+                    <h3>Exact 2026 NSE Trade Cost &amp; Breakeven Calculator</h3>
+                    <button type="button" id="ks-btn-fee-fill-active" class="btn-secondary ks-btn-xs">Use Active Stock Price</button>
+                  </div>
+                  <div class="ks-form-grid">
+                    <div class="ks-field"><label for="ks-fee-amt">Trade Amount (KES)</label><input type="number" id="ks-fee-amt" value="50000" step="5000" /></div>
+                    <div class="ks-field"><label for="ks-fee-price">Share Price (KES)</label><input type="number" id="ks-fee-price" value="32.85" step="0.05" /></div>
+                    <div class="ks-field" style="justify-content:flex-end"><label class="ks-check"><input type="checkbox" id="ks-fee-cdsc" /> Include Proposed CDSC 0.12% Fee</label></div>
+                  </div>
+                  <div class="ks-form-actions">
+                    <button type="button" id="ks-btn-run-fee" class="btn-primary">Calculate CMA / NSE / CDSC Fees</button>
+                  </div>
+                  <div id="ks-fee-result"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
       </main>
 
       <!-- Permanently Sticky Keyboard Workspace, Scroll Position HUD & Shortcut Footer -->
@@ -2423,6 +2631,7 @@
           <button type="button" class="gloom-ws-btn" data-ws="autopilot">^6 Autopilot</button>
           <button type="button" class="gloom-ws-btn" data-ws="workbench">^7 Workbench</button>
           <button type="button" class="gloom-ws-btn" data-ws="desks">^8 Wall St Desks</button>
+          <button type="button" class="gloom-ws-btn" data-ws="kenya-stocks">^9 Kenyan Stocks</button>
         </div>
         <div class="gloom-hints">
           <span id="scroll-pos-pill" class="scroll-pos-pill" title="Current scroll position inside workspace">↕ TOP · 0%</span>
@@ -2658,5 +2867,6 @@
   <script src="/static/vendor/vela/vela.global.min.js?v=0.11.2"></script>
   <script src="/static/vela_chart_bridge.js?v=3.7"></script>
   <script src="/static/bots_lab_ui.js?v=3.7"></script>
+  <script src="/static/kenya_stocks_ui.js?v=1.0"></script>
 </body>
 </html>

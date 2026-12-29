@@ -373,6 +373,57 @@ export class JervisApiClient {
     return this.request(`/api/terminal/suite/pine?${q.toString()}`);
   };
 
+  // --- Kenyan Stocks Research (NSE 1000x Suite) ---
+  getKenyaMacro = () => this.request('/api/kenya-stocks/macro');
+  getKenyaScreener = (params?: {
+    sector?: string;
+    sort_by?: string;
+    undervalued_only?: boolean;
+    beat_tbill_only?: boolean;
+    search?: string;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.sector) q.set('sector', params.sector);
+    if (params?.sort_by) q.set('sort_by', params.sort_by);
+    if (params?.undervalued_only) q.set('undervalued_only', 'true');
+    if (params?.beat_tbill_only) q.set('beat_tbill_only', 'true');
+    if (params?.search) q.set('search', params.search);
+    const qs = q.toString();
+    return this.request(`/api/kenya-stocks/screener${qs ? `?${qs}` : ''}`);
+  };
+  getKenyaCompany = (symbol: string, refreshNews = false) =>
+    this.request(`/api/kenya-stocks/company/${encodeURIComponent(symbol)}?include_news=true&refresh_news=${refreshNews}`);
+  getKenyaNews = (symbol?: string, refresh = false, limit = 25) => {
+    const q = new URLSearchParams({ refresh: String(refresh), limit: String(limit) });
+    if (symbol && symbol !== 'ALL') q.set('symbol', symbol);
+    return this.request(`/api/kenya-stocks/news?${q.toString()}`);
+  };
+  runKenyaProjection = (body: {
+    symbol: string;
+    horizon_years: number;
+    rev_growth_pct?: number;
+    net_margin_pct?: number;
+    exit_multiple?: number;
+    multiple_type?: 'PE' | 'PB';
+    share_change_pct?: number;
+    payout_ratio_pct?: number;
+    reinvest_dividends?: boolean;
+    resident_wht?: boolean;
+  }) => this.request('/api/kenya-stocks/project', { method: 'POST', body: JSON.stringify(body) });
+  compareKenyaStocks = (symbols: string[]) =>
+    this.request(`/api/kenya-stocks/compare?symbols=${encodeURIComponent(symbols.join(','))}`);
+  runKenyaCompound = (body: {
+    initial_kes: number;
+    monthly_kes: number;
+    years: number;
+    annual_return_pct: number;
+    variance_pct: number;
+  }) => this.request('/api/kenya-stocks/compound', { method: 'POST', body: JSON.stringify(body) });
+  getKenyaFees = (amountKes: number, sharePriceKes: number, includeProposedCdsc = false) =>
+    this.request(
+      `/api/kenya-stocks/fees?amount_kes=${amountKes}&share_price_kes=${sharePriceKes}&include_proposed_cdsc_hike=${includeProposedCdsc}`
+    );
+
   // --- Jervis Connect Gateway ---
   getConnectStatus = () => this.request('/api/connect/status');
   createPairingTicket = () => this.request('/api/connect/pair/create', { method: 'POST', body: '{}' });

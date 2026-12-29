@@ -24,6 +24,7 @@ import { MarketFeedBundle } from '../App';
 import { JervisApiClient } from '../lib/api';
 import { StructuredKind, StructuredOutput } from '../components/StructuredOutput';
 import { Button, ListRow, ListSection, Sheet, Skeleton, Sparkline } from '../components/ui/T3Primitives';
+import { KenyaStocksHub } from './KenyaStocksScreen';
 
 const WORKBENCH_SYMS = ['XAUUSD', 'EURUSD', 'USDJPY', 'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'NAS100', 'NVDA'];
 
@@ -63,6 +64,7 @@ export function QuantScreen({
 
   // Interactive Kenya T-Bill / Bond Yield Calculator (YAS)
   const [yasOpen, setYasOpen] = useState(false);
+  const [kenyaOpen, setKenyaOpen] = useState(false);
   const [yasFace, setYasFace] = useState('500000');
   const [yasYield, setYasYield] = useState('11.5');
   const [yasTenor, setYasTenor] = useState('91');
@@ -550,6 +552,13 @@ export function QuantScreen({
           }
         />
         <ListRow
+          icon={<TrendingUp size={15} />}
+          title="Kenyan Stocks 1000x Research (NSE)"
+          description="25 NSE companies · Fair Value, Bank KPIs, Bear/Base/Bull Predictor & Live News"
+          chevron
+          onClick={() => setKenyaOpen(true)}
+        />
+        <ListRow
           icon={<Calculator size={15} />}
           title="Kenya T-Bill & Bond Yield Pricer (YAS)"
           description="Net yield after 15% WHT, discount price & maturity payout"
@@ -579,6 +588,11 @@ export function QuantScreen({
         ) : (
           <StructuredOutput kind={sheetKind} data={sheetData} />
         )}
+      </Sheet>
+
+      {/* Kenyan Stocks 1000x Research Hub Sheet */}
+      <Sheet open={kenyaOpen} onClose={() => setKenyaOpen(false)} title="Kenyan Stocks Research (NSE 1000x)">
+        <KenyaStocksHub api={api} />
       </Sheet>
 
       {/* Kenya T-Bill / Bond Yield Pricer Sheet */}

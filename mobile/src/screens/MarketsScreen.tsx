@@ -5,6 +5,7 @@ import { JervisApiClient } from '../lib/api';
 import { CandleChart, ScrubbedPoint } from '../components/CandleChart';
 import { StructuredKind, StructuredOutput } from '../components/StructuredOutput';
 import { Button, ListRow, ListSection, SegmentedControl, Sheet, Skeleton, Sparkline } from '../components/ui/T3Primitives';
+import { KenyaStocksHub } from './KenyaStocksScreen';
 
 type Segment = 'fx' | 'crypto' | 'nse' | 'poly' | 'news';
 type AssetTab = 'chart' | 'teach' | 'fib' | 'debate' | 'pine' | 'cone' | 'lrl' | 'book' | 'vap' | 'ovol' | 'analog';
@@ -66,6 +67,7 @@ export function MarketsScreen({
   onRemovePriceAlert?: (id: string) => void;
 }) {
   const [seg, setSeg] = useState<Segment>('fx');
+  const [nseMode, setNseMode] = useState<'research' | 'quotes'>('research');
   const [search, setSearch] = useState('');
   const [watchlist, setWatchlist] = useState<string[]>(() => loadWatchlist());
   const [alertPriceInput, setAlertPriceInput] = useState('');
@@ -425,6 +427,17 @@ export function MarketsScreen({
         <button
           type="button"
           className="t3-chip t3-mono"
+          style={{ borderColor: 'var(--color-connected)', color: 'var(--color-connected)', fontWeight: 700 }}
+          onClick={() => {
+            setSeg('nse');
+            setNseMode('research');
+          }}
+        >
+          KE Stocks 1000x
+        </button>
+        <button
+          type="button"
+          className="t3-chip t3-mono"
           onClick={() => openSuite('Futures ORB Playbook', 'playbook', () => api.getSuitePlaybook())}
         >
           ORB Playbook
@@ -443,7 +456,29 @@ export function MarketsScreen({
         ]}
       />
 
-      {(seg === 'fx' || seg === 'crypto' || seg === 'nse') && (
+      {seg === 'nse' && (
+        <SegmentedControl
+          value={nseMode}
+          onChange={setNseMode}
+          options={[
+            { id: 'research', label: '1000x Research & Fair Value' },
+            { id: 'quotes', label: 'Live Board Quotes' },
+          ]}
+        />
+      )}
+
+      {seg === 'nse' && nseMode === 'research' && (
+        <KenyaStocksHub
+          api={api}
+          onOpenChart={(sym) => {
+            const found = allQuotes.find((q: any) => String(q.symbol).toUpperCase() === sym.toUpperCase());
+            if (found) openQuote(found);
+            else openQuote({ symbol: sym, name: sym, market: 'NSE_KENYA', price: 0, change_pct: 0, digits: 2 });
+          }}
+        />
+      )}
+
+      {(seg === 'fx' || seg === 'crypto' || (seg === 'nse' && nseMode === 'quotes')) && (
         <ListSection title={`${filteredQuotes.length} instruments · tap for candlesticks, Teach, Fib & trade`}>
           {filteredQuotes.length === 0 ? (
             <ListRow title={search ? 'No matching instruments' : 'Loading quotes…'} description="Streaming live quotes from Jervis host" />

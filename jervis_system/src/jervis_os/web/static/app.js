@@ -2940,6 +2940,7 @@
         if (contentEl) contentEl.scrollTop = 0;
         if (state.view === "dashboard") renderPerfChart();
         if (state.view === "observatory") renderAllMarketCharts();
+        if (state.view === "kenya-stocks" && window.JervisKenyaStocks?.activate) window.JervisKenyaStocks.activate();
         if (window.JervisTerminalPro?.onViewActivated) window.JervisTerminalPro.onViewActivated(state.view);
         setTimeout(updateScrollHud, 80);
       });

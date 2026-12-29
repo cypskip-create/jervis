@@ -3578,3 +3578,116 @@ button:disabled,
 @media (max-width: 900px) {
   .wheel-split { flex-direction: column; }
 }
+
+/* ================= KENYAN STOCKS RESEARCH (NSE 1000x SUITE) ================= */
+.ks-shell { display: flex; flex-direction: column; gap: 14px; padding-bottom: 32px; }
+.ks-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.ks-title { font-size: 20px; font-weight: 700; margin: 0 0 3px; color: var(--text); }
+.ks-header-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ks-macro-strip { display: flex; flex-wrap: wrap; gap: 8px; }
+.ks-macro-pill { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; font-size: 12px; display: flex; align-items: center; gap: 6px; }
+.ks-subtabs-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.ks-pane { display: none; flex-direction: column; gap: 14px; }
+.ks-pane.active { display: flex; }
+.ks-card { background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+.ks-card-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }
+.ks-card-head h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text); }
+.ks-hero-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 14px; }
+.ks-hero-top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
+.ks-ticker-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ks-ticker-big { font-size: 22px; font-weight: 700; color: var(--text); }
+.ks-comp-name { margin: 4px 0 2px; font-size: 16px; font-weight: 600; color: var(--text); }
+.ks-hero-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ks-hero-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.ks-kpi { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.ks-kpi-lbl { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.ks-kpi-val { font-size: 18px; font-weight: 700; margin-top: 3px; color: var(--text); }
+.ks-kpi-sub { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
+.ks-summary-txt { font-size: 12.5px; color: var(--text-muted); line-height: 1.5; margin: 12px 0 0; }
+.ks-score-card { display: flex; flex-direction: column; justify-content: space-between; gap: 10px; }
+.ks-score-head { display: flex; justify-content: space-between; align-items: center; }
+.ks-score-big { font-size: 28px; font-weight: 700; color: var(--text); }
+.ks-grade-badge { font-size: 18px; font-weight: 700; padding: 6px 12px; border-radius: 8px; background: var(--pos-soft); color: var(--pos); border: 1px solid var(--pos-border); }
+.ks-pillars { display: flex; flex-direction: column; gap: 8px; }
+.ks-pillar-top { display: flex; justify-content: space-between; font-size: 11.5px; margin-bottom: 3px; }
+.ks-bar-track { height: 6px; background: var(--bg); border-radius: 99px; overflow: hidden; border: 1px solid var(--border); }
+.ks-bar-fill { height: 100%; background: var(--pos); border-radius: 99px; }
+.ks-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.ks-grid-news { display: grid; grid-template-columns: minmax(0, 2fr) minmax(260px, 1fr); gap: 14px; }
+.ks-sc-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.ks-sc-card { display: flex; flex-direction: column; gap: 6px; }
+.ks-sc-base { border-color: var(--accent-border); background: var(--bg-hover); }
+.ks-sc-bull { border-color: var(--pos-border); }
+.ks-sc-bear { border-color: var(--neg-border); }
+.ks-sc-head { display: flex; flex-direction: column; gap: 4px; }
+.ks-sc-price { font-size: 24px; font-weight: 700; color: var(--text); }
+.ks-sc-sub { font-size: 12px; }
+.ks-sc-meta { font-size: 11.5px; color: var(--text-muted); display: flex; flex-direction: column; gap: 3px; border-top: 1px solid var(--border); padding-top: 6px; }
+.ks-proj-banner { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 14px; background: var(--bg-subtle); border: 1px solid var(--border); border-radius: 8px; font-size: 12.5px; }
+.ks-metric-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 8px; }
+.ks-m { background: var(--bg); border: 1px solid var(--border); border-radius: 7px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.ks-m-k { font-size: 11px; color: var(--text-muted); }
+.ks-m-v { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.ks-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.ks-input, .ks-select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 6px 10px; font-size: 12.5px; min-height: 32px; }
+.ks-input { min-width: 220px; flex: 1; }
+.ks-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); cursor: pointer; }
+.ks-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 10px; }
+.ks-field { display: flex; flex-direction: column; gap: 4px; }
+.ks-field label { font-size: 11.5px; color: var(--text-muted); }
+.ks-field input, .ks-field select { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 7px; padding: 6px 9px; font-size: 12.5px; }
+.ks-form-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.ks-presets-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.ks-btn-xs { padding: 4px 8px !important; font-size: 11.5px !important; }
+.ks-table td, .ks-table th { font-size: 12px; padding: 7px 8px; }
+.ks-click-row { cursor: pointer; transition: background 0.12s ease; }
+.ks-click-row:hover { background: var(--bg-hover); }
+.ks-row-active { background: var(--accent-soft); }
+.ks-subcell { font-size: 11px; color: var(--text-muted); margin-top: 1px; }
+.ks-col-base { background: var(--accent-soft); }
+.ks-cell-win { background: var(--pos-soft); color: var(--pos); font-weight: 700; }
+.ks-winner-card { border-color: var(--pos-border); }
+.ks-pill { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 99px; font-size: 11px; background: var(--bg-hover); color: var(--text-muted); border: 1px solid var(--border); }
+.ks-badge { display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 5px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.03em; }
+.ks-badge-pos { background: var(--pos-soft); color: var(--pos); border: 1px solid var(--pos-border); }
+.ks-badge-neg { background: var(--neg-soft); color: var(--neg); border: 1px solid var(--neg-border); }
+.ks-badge-warn { background: var(--warn-soft); color: var(--warn); border: 1px solid rgba(229, 160, 13, 0.32); }
+.ks-badge-muted { background: var(--bg-hover); color: var(--text-muted); border: 1px solid var(--border); }
+.ks-pos { color: var(--pos) !important; }
+.ks-neg { color: var(--neg) !important; }
+.ks-warn { color: var(--warn) !important; }
+.ks-accent { color: var(--accent) !important; }
+.ks-muted { color: var(--text-muted); }
+.ks-dim { color: var(--text-dim); font-size: 11.5px; }
+.ks-empty { text-align: center; padding: 24px; color: var(--text-muted); font-size: 12.5px; }
+.ks-news-list { display: flex; flex-direction: column; gap: 10px; max-height: 460px; overflow-y: auto; }
+.ks-news-item { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.ks-news-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 5px; font-size: 11px; }
+.ks-news-title { font-size: 13px; font-weight: 600; color: var(--text); line-height: 1.35; }
+.ks-news-title a { color: inherit; text-decoration: none; }
+.ks-news-title a:hover { color: var(--accent); text-decoration: underline; }
+.ks-news-desc { font-size: 12px; color: var(--text-muted); margin-top: 4px; line-height: 1.45; }
+.ks-news-stats { display: flex; align-items: center; gap: 6px; font-size: 11.5px; }
+.ks-live-dot { font-size: 10px; font-weight: 700; color: var(--pos); background: var(--pos-soft); padding: 1px 6px; border-radius: 99px; }
+.ks-ticker-chip { background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-border); border-radius: 5px; padding: 1px 6px; font-size: 11px; font-weight: 700; font-family: var(--font-mono); cursor: pointer; }
+.ks-actions-banner { background: var(--pos-soft); border: 1px solid var(--pos-border); color: var(--text); border-radius: 7px; padding: 8px 10px; font-size: 12px; margin-bottom: 10px; }
+.ks-cal-list { display: flex; flex-direction: column; gap: 8px; max-height: 460px; overflow-y: auto; }
+.ks-cal-row { display: flex; align-items: center; gap: 8px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px; }
+.ks-cal-desc { flex: 1; color: var(--text); }
+.ks-cal-date { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.ks-thesis-block { font-size: 12.5px; line-height: 1.5; padding: 8px 10px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border); margin-bottom: 8px; color: var(--text); }
+.ks-pos-box { border-color: var(--pos-border); background: var(--pos-soft); }
+.ks-neg-box { border-color: var(--neg-border); background: var(--neg-soft); }
+.ks-warn-box { border-color: rgba(229, 160, 13, 0.35); background: var(--warn-soft); }
+.ks-fit-title { font-size: 12px; font-weight: 700; margin-bottom: 5px; }
+.ks-fit-list { margin: 0; padding-left: 18px; font-size: 12px; color: var(--text-muted); display: flex; flex-direction: column; gap: 4px; }
+.ks-gloss-details summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--text); }
+.ks-gloss-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 12px; }
+.ks-gloss-item { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+.ks-gloss-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 12.5px; }
+.ks-gloss-formula { font-size: 11px; color: var(--accent); margin: 4px 0; }
+.ks-gloss-body { font-size: 11.5px; color: var(--text-muted); line-height: 1.45; }
+@media (max-width: 1100px) {
+  .ks-hero-grid, .ks-grid-2, .ks-grid-news, .ks-sc-grid { grid-template-columns: 1fr; }
+}
+
