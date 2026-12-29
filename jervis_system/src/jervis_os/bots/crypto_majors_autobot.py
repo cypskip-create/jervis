@@ -48,6 +48,11 @@ from typing import TYPE_CHECKING, Any
 import httpx
 
 from ..domain.models import utc_now_iso
+from ..lab.kronos_cone import (
+    compute_opentape_analog_outlook,
+    evaluate_opentape_six_strategies,
+    simulate_kronos_cone,
+)
 from ..lab.quant_formulas import ewma_vol
 from ..lab.quant_math import fit_causal_hmm_regime
 from ..risk.wall import DeterministicWall
@@ -57,7 +62,7 @@ from .bybit_demo_client import BybitDemoClient
 if TYPE_CHECKING:
     from ..terminal.market_hub import MarketDataHub
 
-_HEADERS = {"User-Agent": "JervisCryptoMajorsBot/6.0", "Accept": "application/json"}
+_HEADERS = {"User-Agent": "JervisCryptoMajorsBot/6.1", "Accept": "application/json"}
 _TRADE_MAJORS = ("BTC", "ETH", "SOL", "BNB", "XRP")
 
 
@@ -95,6 +100,8 @@ class CryptoMajorsConfig:
     target_vol_ann: float = 0.35
     stop_loss_pct: float = 4.0
     trailing_tp_pct: float = 2.5
+    # v6.1 Kronos probabilistic cone vol-ratio brake (advisory/sizing; preserves 3Y validated core)
+    enable_kronos_vol_brake: bool = True
 
 
 def _parse_iso_age_hours(ts_iso: str) -> float:
@@ -324,9 +331,63 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
         )
         self.market_hub = market_hub
         self.config = config or CryptoMajorsConfig()
+        self._load_persisted_config()
         self.bybit_demo = bybit_demo or BybitDemoClient(allow_network=allow_network)
         self._kline_cache: dict[tuple[str, str], tuple[float, list[dict[str, float]]]] = {}
         self._sl_cooldowns: dict[str, float] = {}
+
+    def _load_persisted_config(self) -> None:
+        saved = self.store.load_bot_config(self.bot_id)
+        for key, val in saved.items():
+            if hasattr(self.config, key) and key != "majors":
+                try:
+                    setattr(self.config, key, val)
+                except Exception:
+                    pass
+
+    def save_config(self) -> None:
+        self.store.save_bot_config(
+            self.bot_id,
+            {
+                "risk_per_trade_pct": self.config.risk_per_trade_pct,
+                "min_funding_arb_ann_pct": self.config.min_funding_arb_ann_pct,
+                "min_oi_surge_pct": self.config.min_oi_surge_pct,
+                "target_vol_ann": self.config.target_vol_ann,
+                "max_gross_leverage": self.config.max_gross_leverage,
+                "max_open_positions": self.config.max_open_positions,
+                "stop_loss_pct": self.config.stop_loss_pct,
+                "trailing_tp_pct": self.config.trailing_tp_pct,
+                "enable_kronos_vol_brake": self.config.enable_kronos_vol_brake,
+            },
+        )
+
+    def evaluate_kronos_cone(self, coin: str = "BTC", *, horizon: int = 24, n_paths: int = 100) -> dict[str, Any]:
+        """Run @RohOnChain Kronos-style 100-path probabilistic candle cone & bracket-EV check on closed 4H bars."""
+        c_up = coin.upper().replace("USDT", "").strip() or "BTC"
+        sym = f"{c_up}USDT"
+        bars = self._fetch_klines_closed(sym, "4h", 140)
+        if len(bars) < 30:
+            bars = self.market_hub.get_historical_bars(sym, count=140, timeframe="H4")
+        res = simulate_kronos_cone(bars, horizon=horizon, n_paths=n_paths)
+        return {"symbol": sym, "coin": c_up, **res}
+
+    def evaluate_opentape_signals(self, coin: str = "BTC") -> dict[str, Any]:
+        """Run @Nekt_0 OpenTape 6 spot strategies + 6D k-NN historical analog outlook on closed D1 bars."""
+        c_up = coin.upper().replace("USDT", "").strip() or "BTC"
+        sym = f"{c_up}USDT"
+        bars = self._fetch_klines_closed(sym, "1d", 200)
+        if len(bars) < 110:
+            bars = self.market_hub.get_historical_bars(sym, count=220, timeframe="D1")
+        closes = [float(b.get("close", 0.0)) for b in bars if float(b.get("close", 0.0)) > 0.0]
+        six = evaluate_opentape_six_strategies(bars, symbol=sym)
+        analog = compute_opentape_analog_outlook(closes, symbol=sym)
+        return {
+            "symbol": sym,
+            "coin": c_up,
+            "opentape_strategies": six,
+            "analog_outlook": analog,
+            "updated_at": utc_now_iso(),
+        }
 
     def _fetch_klines_closed(self, sym: str, interval: str, count: int) -> list[dict[str, float]]:
         """Fetch strictly CLOSED OHLCV bars from live Binance Futures (cached; offline uses market_hub)."""
@@ -567,6 +628,13 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
                     funding_ann_pct=fr_ann,
                     cfg=self.config,
                 )
+                cone = simulate_kronos_cone(h4_map[coin], horizon=24, n_paths=60)
+                if cone.get("available"):
+                    sig["kronos_regime"] = cone["regime"]
+                    sig["kronos_p_up"] = cone["p_up"]
+                    sig["kronos_vol_ratio"] = cone["vol_ratio"]
+                    sig["kronos_ev_r_net"] = cone["best_bracket"]["ev_r_net"]
+                    sig["kronos_action"] = cone["action"]
                 directional_signals.append(sig)
 
         return {
@@ -904,7 +972,12 @@ class CryptoMajorsAutoBot(IsolatedBotBase):
             if not wall_chk["allowed"]:
                 continue
 
-            risk_usd = cur_equity * (self.config.risk_per_trade_pct / 100.0) * float(wall_chk["size_scalar"])
+            kronos_scale = (
+                0.5
+                if (self.config.enable_kronos_vol_brake and sig.get("kronos_regime") == "VOLATILE")
+                else 1.0
+            )
+            risk_usd = cur_equity * (self.config.risk_per_trade_pct / 100.0) * float(wall_chk["size_scalar"]) * kronos_scale
             qty = risk_usd / init_r
             notional = qty * px
             cap = min(cur_equity * self.config.max_single_notional_pct, remaining_gross)

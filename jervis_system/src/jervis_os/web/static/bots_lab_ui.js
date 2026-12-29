@@ -589,6 +589,33 @@
       showTerminalOut(renderMarkdownHtml(m.markdown || ''));
       return true;
     }
+    if (fn === 'LAYOUT' && parts.length >= 2) {
+      const map = { '1': 'research', '2': 'kenya_nse', '3': 'macro', '4': 'monitor', '5': 'wallst', '6': 'hyperliquid', '7': 'trading_pit' };
+      const preset = map[parts[1]] || parts[1].toLowerCase();
+      if (window.openWorkbenchPreset) {
+        window.openWorkbenchPreset(preset);
+      } else if (window.switchView) {
+        window.switchView('workbench');
+      }
+      showTerminalOut(`<div class="mono" style="color:#22c55e">Switched Workbench to Layout: <b>${esc(preset.toUpperCase())}</b></div>`);
+      return true;
+    }
+    const suiteSingle = ['MON', 'MONITOR', 'BOOK', 'BIG', 'VAP', 'HVT', 'BETA', 'SEAG', 'CALC', 'OVOL', 'VOLSURF', 'OPENTAPE', 'TAPE', 'PIT', 'STERLING', 'PROP', 'VCP', 'LRL', 'IFVG', 'CONE', 'KRONOS', 'ANALOG', 'PLAYBOOK', 'ORB'];
+    const suiteTicker = ['BOOK', 'BIG', 'VAP', 'HVT', 'BETA', 'SEAG', 'CALC', 'OVOL', 'VOLSURF', 'LRL', 'IFVG', 'CONE', 'KRONOS', 'ANALOG'];
+    if (suiteSingle.includes(fn) || (parts.length >= 2 && suiteTicker.includes(parts[1]))) {
+      showTerminalOut(`<div class="mono muted">Executing ${esc(raw)}…</div>`);
+      try {
+        const res = await api('/api/terminal/command', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ command: raw }),
+        });
+        showTerminalOut(renderSuiteCommandHtml(res));
+      } catch (err) {
+        showTerminalOut(`<div class="mono" style="color:#f87171">${esc(err.message)}</div>`);
+      }
+      return true;
+    }
     if (parts.length >= 2 && ['FIB', 'RENKO', 'ATM', 'TEACH', 'EXAM'].includes(parts[1])) {
       const sym = parts[0];
       const sub = parts[1];
@@ -606,6 +633,85 @@
       return true;
     }
     return false;
+  }
+
+  function renderSuiteCommandHtml(res) {
+    const fn = String(res.function || '').toUpperCase();
+    const p = res.payload || {};
+    const head = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px"><b>${esc(res.title || fn)}</b><span class="muted">${esc(fn)}</span></div>`;
+    if (fn === 'MON' && Array.isArray(p.rows)) {
+      const rows = p.rows.slice(0, 18).map((r) => `<tr><td><b>${esc(r.symbol)}</b></td><td>${esc(r.venue || r.sector)}</td><td>${r.last}</td><td style="color:${r.change_24h_pct >= 0 ? '#22c55e' : '#ef4444'}">${r.change_24h_pct >= 0 ? '+' : ''}${r.change_24h_pct}%</td><td>$${Math.round(r.volume_usd || 0).toLocaleString()}</td><td>${r.funding_ann_pct ? r.funding_ann_pct + '%' : '—'}</td></tr>`).join('');
+      return `<div class="mono">${head}<table class="tbl-compact" style="width:100%"><thead><tr><th>Symbol</th><th>Venue</th><th>Last</th><th>24H %</th><th>Vol $</th><th>Fund Ann</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    }
+    if (fn === 'OVOL' && Array.isArray(p.bsm_theo_chain)) {
+      const rows = p.bsm_theo_chain.map((c) => `<tr><td><b>${c.strike}</b></td><td>${c.iv_pct}%</td><td>${c.call_bsm_theo}</td><td>${c.put_bsm_theo}</td><td>${c.call_delta}</td><td>${c.finish_prob_pct}% / ${c.touch_prob_pct}%</td></tr>`).join('');
+      return `<div class="mono">${head}<div>Spot <b>${p.spot}</b> · RV21 <b>${p.realized_vol_21d_pct}%</b> · IV <b>${p.iv_back_pct}%</b> · VRP <b>${p.vrp_spread_pts}pts (${esc(p.vrp_signal)})</b> · FwdVol <b>${p.forward_vol_pct}%</b> · 1σ/day <b>±${p.daily_1sigma_rule_pct}%</b> · Term: <b>${esc(p.term_structure)}</b></div><table class="tbl-compact" style="margin-top:6px;width:100%"><thead><tr><th>Strike</th><th>IV</th><th>Call Theo</th><th>Put Theo</th><th>Delta</th><th>Finish / Touch</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    }
+    if (fn === 'PIT' && Array.isArray(p.posts)) {
+      const items = p.posts.map((x) => `<div style="padding:6px 0;border-bottom:1px solid var(--border)"><b>${esc(x.headline)}</b> <span style="color:#22c55e">[Quote Verified: ${x.quote_verification?.quote_verified ? 'YES' : 'NO'} · Sig ${x.quote_verification?.signal ?? 0}]</span><div class="muted">${esc(x.thesis)}</div></div>`).join('');
+      return `<div class="mono">${head}${items}</div>`;
+    }
+    if (fn === 'PROP' && Array.isArray(p.tiers)) {
+      const rows = p.tiers.map((t) => `<tr><td><b>${t.bullets} bullets</b></td><td>$${t.risk_per_trade_usd}</td><td>${t.pass_rate_pct}%</td><td>${t.payout_rate_pct}%</td><td>${t.avg_trades_to_finish}</td><td>$${t.cost_per_funded_usd}</td><td>${t.funded_per_100_trades}</td><td style="color:${t.expected_value_per_ticket_usd >= 0 ? '#22c55e' : '#ef4444'}">$${t.expected_value_per_ticket_usd}</td></tr>`).join('');
+      return `<div class="mono">${head}<div>Recommended: <b>${p.recommended_bullets} bullets ($${p.recommended_risk_usd}/trade)</b> — ${esc(p.rule_of_thumb)}</div><table class="tbl-compact" style="margin-top:6px;width:100%"><thead><tr><th>Sizing</th><th>Risk</th><th>Pass %</th><th>Paid %</th><th>Trades</th><th>$/Funded</th><th>Funded/100T</th><th>EV/Ticket</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    }
+    if (fn === 'VCP' && Array.isArray(p.setups)) {
+      const rows = p.setups.slice(0, 12).map((s) => `<tr><td><b>${esc(s.symbol)}</b></td><td>${s.last_price}</td><td>${s.pivot_price} (${s.dist_to_pivot_pct >= 0 ? '+' : ''}${s.dist_to_pivot_pct}%)</td><td>${s.base_depth_pct}%</td><td>${s.coil_contraction_ratio}</td><td>${s.vol_multiple}×</td><td><b>${esc(s.stage)}</b></td><td>${s.vcp_score}</td></tr>`).join('');
+      return `<div class="mono">${head}<table class="tbl-compact" style="width:100%"><thead><tr><th>Symbol</th><th>Last</th><th>Pivot (Dist)</th><th>Depth</th><th>Coil</th><th>Vol×</th><th>Stage</th><th>Score</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    }
+    if (fn === 'LRL' && Array.isArray(p.condition_dashboard)) {
+      const checks = p.condition_dashboard.map((c) => `<tr><td>${esc(c.rule)}</td><td style="color:${c.met ? '#22c55e' : '#f87171'}"><b>${c.met ? 'PASS' : 'NO'}</b></td></tr>`).join('');
+      return `<div class="mono">${head}<div>Verdict: <b>${esc(p.verdict)}</b> (${esc(p.conditions_met)}) · Dir: <b>${esc(p.direction)}</b> · Entry <b>${p.entry}</b> · SL <b>${p.stop_loss}</b> · 1:1 TP <b>${p.target_1to1}</b></div><table class="tbl-compact" style="margin-top:6px;width:100%"><thead><tr><th>Condition</th><th>Status</th></tr></thead><tbody>${checks}</tbody></table></div>`;
+    }
+    if (fn === 'CONE' && p.best_bracket) {
+      const b = p.best_bracket;
+      return `<div class="mono">${head}<div>Regime: <b>${esc(p.regime)}</b> · P(up): <b>${(p.p_up * 100).toFixed(1)}%</b> · SNR: <b>${p.signal_to_noise}</b> · VolRatio: <b>${p.vol_ratio}</b> · Action: <b>${esc(p.action)} ${esc(p.recommended_side)}</b> (${esc(p.policy_reason)})</div>${renderKvTableHtml(b)}</div>`;
+    }
+    if (fn === 'PLAYBOOK' && Array.isArray(p.templates)) {
+      const rows = p.templates.map((t) => `<tr><td><b>#${t.rank} ${esc(t.name)}</b></td><td>${esc(t.timeframe)}</td><td>${t.six_month_wr_pct}%</td><td>${t.six_month_pf}</td><td>${t.holdout_pf}</td><td>$${Number(t.six_month_net_usd).toLocaleString()}</td></tr>`).join('');
+      return `<div class="mono">${head}<table class="tbl-compact" style="width:100%"><thead><tr><th>Template</th><th>Setup</th><th>6m WR</th><th>6m PF</th><th>OOS PF</th><th>6m Net</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    }
+    if (fn === 'OPENTAPE' && Array.isArray(p.catalog)) {
+      const rows = p.catalog.map((c) => `<tr><td><b>${esc(c.provider)}</b></td><td>${esc(c.category)}</td><td>${c.keyless ? '<span style="color:#22c55e">FREE $0</span>' : 'API KEY'}</td><td>${esc((c.datasets || []).join(', '))}</td></tr>`).join('');
+      return `<div class="mono">${head}<table class="tbl-compact" style="width:100%"><thead><tr><th>Provider</th><th>Category</th><th>Auth</th><th>Datasets</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    }
+    return `<div class="mono">${head}${renderKvTableHtml(p)}<pre style="font-size:11px;white-space:pre-wrap;margin-top:6px;max-height:200px;overflow:auto">${esc(JSON.stringify(p, null, 2).slice(0, 2200))}</pre></div>`;
+  }
+
+  async function scanPolySplitTrim() {
+    showOut('<div class="mono muted">Running 5m Crypto Split-and-Trim Two-Sided Maker Scan + Lag Monitor…</div>');
+    try {
+      const d = await api('/api/bots-lab/polymarket/split-trim');
+      const rows = (d.rounds || []).map((r) => `<tr><td><b>${esc(r.coin)} 5m</b></td><td>${r.mid_up}/${r.mid_down}</td><td>${r.maker_sell_up} + ${r.maker_sell_down} = <b>${r.combined_sell_proceeds}</b></td><td>+${r.edge_bps} bps</td><td>$${r.est_net_usd_per_round}</td><td>$${r.max_unhedged_inventory_usd}</td><td><b>${esc(r.status)}</b></td></tr>`).join('');
+      showOut(`<div class="mono"><b>Polymarket 5m Split-and-Trim Maker Scanner</b> · Clip: <b>$${d.clip_usd}</b> · WS Lag Kill-Switch: <b style="color:${d.paused_by_lag_kill_switch ? '#ef4444' : '#22c55e'}">${d.paused_by_lag_kill_switch ? 'PAUSED (>100ms)' : 'CLEAR'}</b><table class="tbl-compact" style="margin-top:6px;width:100%"><thead><tr><th>Market</th><th>Mid Up/Dn</th><th>Maker Quotes</th><th>Edge</th><th>Est/Rd</th><th>Max Unhedged</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+    } catch (err) {
+      showOut(`<div class="mono" style="color:#f87171">${esc(err.message)}</div>`);
+    }
+  }
+
+  async function scanPolyTailNo() {
+    showOut('<div class="mono muted">Running Far-OTM Weekly Barrier Tail-No Harvester (Student-t Touch Prob)…</div>');
+    try {
+      const d = await api('/api/bots-lab/polymarket/tail-no');
+      const rows = (d.opportunities || []).map((o) => `<tr><td><b>${esc(o.question)}</b></td><td>${(o.no_ask * 100).toFixed(1)}¢</td><td>+${o.yield_if_win_pct}%</td><td>${(o.touch_analysis.p_touch_fat_tail * 100).toFixed(2)}% (z=${o.touch_analysis.z_score})</td><td>${o.decimal_ev.ev_bps} bps</td><td style="color:${o.approved ? '#22c55e' : '#f59e0b'}"><b>${o.approved ? 'APPROVED' : 'SKIP'}</b></td></tr>`).join('');
+      showOut(`<div class="mono"><b>Polymarket Weekly Tail-No Harvester (@yaokan + Fat-Tail Touch Gate)</b><table class="tbl-compact" style="margin-top:6px;width:100%"><thead><tr><th>Market</th><th>NO Ask</th><th>Win Yield</th><th>Fat-Tail P(Touch)</th><th>Decimal EV</th><th>Verdict</th></tr></thead><tbody>${rows}</tbody></table></div>`);
+    } catch (err) {
+      showOut(`<div class="mono" style="color:#f87171">${esc(err.message)}</div>`);
+    }
+  }
+
+  async function scanKronosCone() {
+    showOut('<div class="mono muted">Running Kronos 100-Path Probabilistic Cone + OpenTape 6-Strategy Scan (BTC)…</div>');
+    try {
+      const [cone, ot] = await Promise.all([
+        api('/api/bots-lab/crypto-majors/cone/BTC'),
+        api('/api/bots-lab/crypto-majors/opentape/BTC'),
+      ]);
+      const stratRows = (ot.opentape_strategies?.strategies || []).map((s) => `<tr><td><b>${esc(s.name)}</b></td><td>${esc(s.family)}</td><td style="color:${s.signal === 'LONG' ? '#22c55e' : '#94a3b8'}"><b>${esc(s.signal)}</b></td><td>${s.score}</td><td>${esc(s.rule)}</td></tr>`).join('');
+      showOut(`<div class="mono"><b>BTCUSDT Kronos 100-Path Cone</b> — Regime: <b>${esc(cone.regime)}</b> · P(up): <b>${(cone.p_up * 100).toFixed(1)}%</b> · SNR: <b>${cone.signal_to_noise}</b> · Action: <b>${esc(cone.action)} ${esc(cone.recommended_side)}</b> · Net EV: <b>${cone.best_bracket?.ev_r_net ?? 0}R</b><br/><b>OpenTape 6 Spot Rules (${ot.opentape_strategies?.long_votes ?? 0}/6 LONG · ${esc(ot.opentape_strategies?.consensus)})</b><table class="tbl-compact" style="margin-top:6px;width:100%"><thead><tr><th>Strategy</th><th>Family</th><th>Signal</th><th>Score</th><th>Rule</th></tr></thead><tbody>${stratRows}</tbody></table></div>`);
+    } catch (err) {
+      showOut(`<div class="mono" style="color:#f87171">${esc(err.message)}</div>`);
+    }
   }
 
   function init() {
@@ -725,6 +831,9 @@
     document.getElementById('btn-toggle-lab-cfg')?.addEventListener('click', () => {
       document.getElementById('bots-lab-settings-panel')?.classList.toggle('hidden');
     });
+    document.getElementById('btn-scan-poly-split')?.addEventListener('click', scanPolySplitTrim);
+    document.getElementById('btn-scan-poly-tailno')?.addEventListener('click', scanPolyTailNo);
+    document.getElementById('btn-scan-kronos-cone')?.addEventListener('click', scanKronosCone);
     document.getElementById('btn-save-pm-cfg')?.addEventListener('click', async () => {
       const body = {
         max_stake_per_trade_usd: Number(document.getElementById('cfg-pm-stake').value),
@@ -732,6 +841,7 @@
         take_profit_pct: Number(document.getElementById('cfg-pm-tp').value),
         stop_loss_pct: Number(document.getElementById('cfg-pm-sl').value),
         max_slippage_vs_whale_cents: Number(document.getElementById('cfg-pm-slip')?.value || 2.5),
+        max_ws_lag_ms: Number(document.getElementById('cfg-pm-lag')?.value || 100),
         execution_mode: document.getElementById('cfg-pm-exec')?.value || 'PASSIVE_MAKER',
       };
       const res = await api('/api/bots-lab/polymarket/config', {
@@ -740,7 +850,7 @@
         body: JSON.stringify(body),
       });
       const pm = res.polymarket_config || body;
-      showOut(`<div class="mono" style="color:#22c55e">Saved Polymarket Pro Bot settings — Stake: <b>$${pm.max_stake_per_trade_usd}</b> · Top-N: <b>${pm.auto_discover_top_n}</b> · TP/SL: <b>+${pm.take_profit_pct}% / -${pm.stop_loss_pct}%</b> · Mode: <b>${esc(pm.execution_mode)}</b></div>`);
+      showOut(`<div class="mono" style="color:#22c55e">Saved Polymarket Pro Bot settings (persisted to SQLite) — Stake: <b>$${pm.max_stake_per_trade_usd}</b> · Top-N: <b>${pm.auto_discover_top_n}</b> · TP/SL: <b>+${pm.take_profit_pct}% / -${pm.stop_loss_pct}%</b> · Max Lag: <b>${pm.max_ws_lag_ms}ms</b> · Mode: <b>${esc(pm.execution_mode)}</b></div>`);
     });
     document.getElementById('btn-save-mm-cfg')?.addEventListener('click', async () => {
       const tps = String(document.getElementById('cfg-mm-tps').value || '80,250').split(',').map(Number);
@@ -823,8 +933,9 @@
           const val = document.getElementById('terminal-cmd-input')?.value || '';
           const first = val.trim().toUpperCase().split(/\s+/)[0];
           const second = val.trim().toUpperCase().split(/\s+/)[1] || '';
-          const known = ['BOTSLAB', 'LAB', 'MAJORS', 'CRYPTOBOT', 'FUNDARB', 'PMBOT', 'POLYBOT', 'WHALES', 'MEME', 'MEMEBOT', 'PUMP', 'PUMPSTREAM', 'DEPLOY', 'BLUEPRINT', 'CONNECT', 'PAIR', 'MOBILE', 'COT', 'VIXC', 'VRP', 'FUND', 'FUNDING', '13F', 'WALL', 'MORN', 'MORNING', 'VELA'];
-          if (known.includes(first) || ['FIB', 'RENKO', 'ATM', 'TEACH', 'EXAM'].includes(second)) {
+          const known = ['BOTSLAB', 'LAB', 'MAJORS', 'CRYPTOBOT', 'FUNDARB', 'PMBOT', 'POLYBOT', 'WHALES', 'MEME', 'MEMEBOT', 'PUMP', 'PUMPSTREAM', 'DEPLOY', 'BLUEPRINT', 'CONNECT', 'PAIR', 'MOBILE', 'COT', 'VIXC', 'VRP', 'FUND', 'FUNDING', '13F', 'WALL', 'MORN', 'MORNING', 'VELA', 'MON', 'MONITOR', 'BOOK', 'BIG', 'VAP', 'HVT', 'BETA', 'SEAG', 'CALC', 'OVOL', 'VOLSURF', 'OPENTAPE', 'TAPE', 'PIT', 'STERLING', 'PROP', 'VCP', 'LRL', 'IFVG', 'CONE', 'KRONOS', 'ANALOG', 'PLAYBOOK', 'ORB', 'LAYOUT'];
+          const knownSecond = ['FIB', 'RENKO', 'ATM', 'TEACH', 'EXAM', 'BOOK', 'BIG', 'VAP', 'HVT', 'BETA', 'SEAG', 'CALC', 'OVOL', 'VOLSURF', 'LRL', 'IFVG', 'CONE', 'KRONOS', 'ANALOG'];
+          if (known.includes(first) || knownSecond.includes(second)) {
             ev.preventDefault();
             ev.stopImmediatePropagation();
             handleCustomTerminalCommand(val);

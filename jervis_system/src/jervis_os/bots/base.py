@@ -164,8 +164,34 @@ class BotLabStore:
                     created_at TEXT NOT NULL,
                     PRIMARY KEY (bot_id, dedup_key)
                 );
+
+                CREATE TABLE IF NOT EXISTS lab_bot_configs (
+                    bot_id TEXT PRIMARY KEY,
+                    config_json TEXT NOT NULL DEFAULT '{}',
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
+
+    def save_bot_config(self, bot_id: str, config_dict: dict[str, Any]) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO lab_bot_configs (bot_id, config_json, updated_at) VALUES (?, ?, ?)",
+                (bot_id, json.dumps(config_dict), utc_now_iso()),
+            )
+
+    def load_bot_config(self, bot_id: str) -> dict[str, Any]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT config_json FROM lab_bot_configs WHERE bot_id = ?", (bot_id,)
+            ).fetchone()
+        if row is None:
+            return {}
+        try:
+            data = json.loads(str(row["config_json"] or "{}"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
 
     def has_seen(self, bot_id: str, dedup_key: str) -> bool:
         with self._connect() as conn:
@@ -525,6 +551,12 @@ class IsolatedBotBase(ABC):
             res["at"] = utc_now_iso()
             self._last_cycle = res
             return res
+
+    def reset_runtime_counters(self) -> None:
+        """Reset in-memory cycle counter and cached last-cycle snapshot."""
+        with self._lock:
+            self._cycle_count = 0
+            self._last_cycle = None
 
     @abstractmethod
     def _execute_cycle(self) -> dict[str, Any]:

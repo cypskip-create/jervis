@@ -645,6 +645,24 @@ def create_app(
             ("ASKB", "FUNC", "Conversational Market & Portfolio Copilot", "ASKB"),
             ("COMP", "FUNC", "Multi-Asset Normalized Relative Comparison", "COMP"),
             ("OVME", "FUNC", "Black-Scholes Options Pricer & Greeks", "OVME"),
+            ("MON", "FUNC", "Hyperliquid & Multi-Asset Bloomberg Monitor (Sector Filters)", "MON"),
+            ("BOOK", "FUNC", "Live L2 Order Book, Microprice, OBI & Large Trade Tape", "BTCUSDT BOOK"),
+            ("VAP", "FUNC", "7-Day Volume-at-Price Profile, VPOC & 70% Value Area", "BTCUSDT VAP"),
+            ("HVT", "FUNC", "Historical Realized Volatility Cones (10d-90d)", "BTCUSDT HVT"),
+            ("BETA", "FUNC", "Rolling Beta, Correlation, Sortino & Calmar Analytics", "ETHUSDT BETA"),
+            ("SEAG", "FUNC", "Calendar-Month Seasonality Matrix (Jan-Dec)", "BTCUSDT SEAG"),
+            ("CALC", "FUNC", "Position Sizer, Short Borrow Drag & Token Breakeven", "BTCUSDT CALC"),
+            ("OVOL", "FUNC", "Options Volatility, VRP, Forward Vol & BSM Theo Desk", "SPY OVOL"),
+            ("OPENTAPE", "FUNC", "42+ Free Keyless Data Endpoints & Firecrawl Alexandria", "OPENTAPE"),
+            ("PIT", "FUNC", "Sterling-Style Cited AI Trading Pit & Price Targets", "PIT"),
+            ("PROP", "FUNC", "Prop-Firm Evaluation Monte Carlo & 2-Bullet Optimizer", "PROP"),
+            ("VCP", "FUNC", "Weekly Base-Breakout & VCP Swing Scanner", "VCP"),
+            ("LRL", "FUNC", "Low Resistance Liquidity + iFVG 1:1 Condition Dashboard", "NAS100 LRL"),
+            ("CONE", "FUNC", "Kronos 100-Path Probabilistic Cone & Bracket-EV Filter", "BTCUSDT CONE"),
+            ("ANALOG", "FUNC", "OpenTape 6D k-NN Historical Analog Outlook & 6 Spot Rules", "BTCUSDT ANALOG"),
+            ("PLAYBOOK", "FUNC", "7 Out-of-Sample Verified Futures ORB & IB Algo Templates", "PLAYBOOK"),
+            ("LAYOUT 6", "LAYOUT", "Switch Workbench to Hyperliquid Multi-Panel Terminal", "LAYOUT 6"),
+            ("LAYOUT 7", "LAYOUT", "Switch Workbench to AI Trading Pit & Options Vol Desk", "LAYOUT 7"),
             ("BOTS", "FUNC", "Autonomous MT5 Bot Fleet & Controls", "BOTS"),
             ("AUTO", "FUNC", "Autopilot, Risk Governor & Watchdog", "AUTO"),
         ]
@@ -2303,6 +2321,128 @@ def create_app(
             max_arxiv=body.max_arxiv,
         )
         return {"ok": True, **stats, "kb": supervisor.terminal.quant_mind.query_knowledge()}
+
+    @app.get("/api/terminal/suite/mon")
+    def api_suite_mon(sector: str = Query(default="ALL"), limit: int = Query(default=40, ge=5, le=100)) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.suite.build_perp_monitor(sector=sector, limit=limit)}
+
+    @app.get("/api/terminal/suite/book/{symbol}")
+    def api_suite_book(symbol: str) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.suite.build_orderbook_and_tape(symbol)}
+
+    @app.get("/api/terminal/suite/vap/{symbol}")
+    def api_suite_vap(symbol: str, bins: int = Query(default=20, ge=8, le=40)) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.suite.build_volume_at_price(symbol, bins=bins)}
+
+    @app.get("/api/terminal/suite/hvt/{symbol}")
+    def api_suite_hvt(symbol: str) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.suite.build_historical_vol_cones(symbol)}
+
+    @app.get("/api/terminal/suite/beta/{symbol}")
+    def api_suite_beta(symbol: str, benchmark: str = Query(default="BTCUSDT")) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.suite.build_beta_analysis(symbol, benchmark=benchmark)}
+
+    @app.get("/api/terminal/suite/seag/{symbol}")
+    def api_suite_seag(symbol: str) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.suite.build_calendar_seasonality(symbol)}
+
+    @app.get("/api/terminal/suite/calc")
+    def api_suite_calc(
+        symbol: str = Query(default="BTCUSDT"),
+        equity_usd: float = Query(default=10_000.0, gt=0.0),
+        risk_pct: float = Query(default=1.0, gt=0.0, le=10.0),
+        entry: float | None = Query(default=None),
+        stop: float | None = Query(default=None),
+        target: float | None = Query(default=None),
+        leverage: float = Query(default=2.0, ge=1.0, le=50.0),
+        annual_borrow_pct: float = Query(default=0.0, ge=0.0, le=5000.0),
+        fee_roundtrip_pct: float = Query(default=0.10, ge=0.0, le=5.0),
+        token_cost_usd: float = Query(default=0.0, ge=0.0, le=500.0),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            **supervisor.terminal.suite.compute_position_calculator(
+                symbol=symbol,
+                equity_usd=equity_usd,
+                risk_pct=risk_pct,
+                entry=entry,
+                stop=stop,
+                target=target,
+                leverage=leverage,
+                annual_borrow_pct=annual_borrow_pct,
+                fee_roundtrip_pct=fee_roundtrip_pct,
+                token_cost_usd=token_cost_usd,
+            ),
+        }
+
+    @app.get("/api/terminal/suite/ovol/{symbol}")
+    def api_suite_ovol(
+        symbol: str,
+        iv_front_pct: float | None = Query(default=None),
+        iv_back_pct: float | None = Query(default=None),
+        dte_front: int = Query(default=7, ge=1, le=90),
+        dte_back: int = Query(default=30, ge=2, le=365),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            **supervisor.terminal.suite.build_options_vol_desk(
+                symbol,
+                iv_front_pct=iv_front_pct,
+                iv_back_pct=iv_back_pct,
+                dte_front=dte_front,
+                dte_back=dte_back,
+            ),
+        }
+
+    @app.get("/api/terminal/suite/opentape")
+    def api_suite_opentape(probe_live: bool = Query(default=False)) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.suite.build_opentape_hub(probe_live=probe_live)}
+
+    @app.get("/api/terminal/suite/pit")
+    def api_suite_pit() -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.suite.build_trading_pit()}
+
+    @app.get("/api/terminal/suite/prop")
+    def api_suite_prop(
+        account_size: float = Query(default=50_000.0, gt=0.0),
+        ticket_cost_usd: float = Query(default=100.0, gt=0.0),
+        profit_target_usd: float = Query(default=3_000.0, gt=0.0),
+        max_drawdown_usd: float = Query(default=2_000.0, gt=0.0),
+        consistency_cap_pct: float = Query(default=50.0, ge=10.0, le=100.0),
+        n_sims: int = Query(default=1500, ge=200, le=5000),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            **supervisor.terminal.suite.simulate_prop_firm_optimizer(
+                account_size=account_size,
+                ticket_cost_usd=ticket_cost_usd,
+                profit_target_usd=profit_target_usd,
+                max_drawdown_usd=max_drawdown_usd,
+                consistency_cap_pct=consistency_cap_pct,
+                n_sims=n_sims,
+            ),
+        }
+
+    @app.get("/api/terminal/suite/vcp")
+    def api_suite_vcp(scope: str = Query(default="ALL"), limit: int = Query(default=15, ge=3, le=30)) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.suite.scan_vcp_weekly_bases(scope=scope, limit=limit)}
+
+    @app.get("/api/terminal/suite/playbook")
+    def api_suite_playbook() -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.suite.get_futures_orb_playbook()}
+
+    @app.get("/api/terminal/suite/cone/{symbol}")
+    def api_suite_cone(
+        symbol: str,
+        timeframe: str = Query(default="H4"),
+        horizon: int = Query(default=24, ge=4, le=96),
+        n_paths: int = Query(default=100, ge=20, le=300),
+    ) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.suite.run_kronos_cone(symbol, timeframe=timeframe, horizon=horizon, n_paths=n_paths)}
+
+    @app.get("/api/terminal/suite/analog/{symbol}")
+    def api_suite_analog(symbol: str) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.suite.run_analog_outlook(symbol)}
 
     app.include_router(build_quant_upgrades_router(supervisor))
     app.include_router(build_bots_lab_router(supervisor))

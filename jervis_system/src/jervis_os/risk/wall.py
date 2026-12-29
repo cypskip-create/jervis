@@ -39,6 +39,10 @@ class WallConfig:
     daily_profit_goal_lock_pct: float = 0.0  # 0 = disabled; e.g. 2.5 locks green day
     max_hmm_stress_prob: float = 0.85  # opt-in HMM stress block for EMSX / new desks
     max_marginal_cvar_pct: float = 3.0
+    fat_finger_size_multiple: float = 3.0  # Reject orders > 3x normal risk size (Opus-5.6 guard)
+    enable_stepped_dd_brake: bool = True  # <5%:1x | 5-10%:0.5x | 10-15%:0.25x | >=15%:0x
+    hard_dd_flat_pct: float = 15.0
+    coach_promotion_cooldown_days: float = 7.0  # Max 1 strategy promotion per week
     apply_to_live_mt5_eas: bool = False  # NEVER interferes with working MT5 EAs by default
 
 
@@ -77,6 +81,19 @@ class DeterministicWall:
             self.kill_file_path.unlink()
         return {"halted": False, "kill_file": str(self.kill_file_path), "cleared_at": utc_now_iso()}
 
+    def drawdown_brake_scalar(self, current_drawdown_pct: float) -> float:
+        """Opus-5.6 stepped drawdown brake: <5% -> 1.0x, 5-10% -> 0.5x, 10-15% -> 0.25x, >=15% -> 0.0x."""
+        dd = abs(float(current_drawdown_pct))
+        if not self.config.enable_stepped_dd_brake:
+            return 1.0
+        if dd >= self.config.hard_dd_flat_pct:
+            return 0.0
+        if dd >= 10.0:
+            return 0.25
+        if dd >= 5.0:
+            return 0.50
+        return 1.0
+
     def check_order(
         self,
         *,
@@ -90,6 +107,7 @@ class DeterministicWall:
         worst_backtest_dd_pct: float = 10.0,
         hmm_stress_prob: float = 0.0,
         marginal_cvar_pct: float = 0.0,
+        normal_risk_pct: float | None = None,
         is_legacy_mt5_ea: bool = False,
     ) -> dict[str, Any]:
         """Evaluate every hard Wall invariant; returns allowed + violations + monotonic size scalar."""
@@ -129,11 +147,25 @@ class DeterministicWall:
                 f"STALE_MARKET_DATA ({data_age_seconds:.0f}s > {self.config.max_stale_bar_seconds:.0f}s)"
             )
 
+        if normal_risk_pct is not None and normal_risk_pct > 0.0:
+            if requested_risk_pct > (normal_risk_pct * self.config.fat_finger_size_multiple):
+                violations.append(
+                    f"FAT_FINGER_SIZE_3X ({requested_risk_pct:.2f}% > {normal_risk_pct * self.config.fat_finger_size_multiple:.2f}%)"
+                )
+
         dd_ceiling = abs(worst_backtest_dd_pct) * self.config.max_drawdown_vs_backtest_mult
         if dd_ceiling > 0.0 and abs(current_drawdown_pct) >= dd_ceiling:
             violations.append(
                 f"DRAWDOWN_1.5X_BACKTEST_PAUSE ({abs(current_drawdown_pct):.2f}% >= {dd_ceiling:.2f}%)"
             )
+
+        dd_brake = self.drawdown_brake_scalar(current_drawdown_pct)
+        if dd_brake <= 0.0:
+            violations.append(
+                f"DRAWDOWN_BRAKE_FLAT ({abs(current_drawdown_pct):.2f}% >= {self.config.hard_dd_flat_pct:.1f}%)"
+            )
+        else:
+            size_scalar = min(size_scalar, dd_brake)
 
         if hmm_stress_prob >= self.config.max_hmm_stress_prob:
             violations.append(f"HMM_STRESS_GATE ({hmm_stress_prob:.2f} >= {self.config.max_hmm_stress_prob:.2f})")
@@ -152,6 +184,7 @@ class DeterministicWall:
             "requested_risk_pct": round(requested_risk_pct, 3),
             "approved_risk_pct": round(requested_risk_pct * size_scalar, 3) if not violations else 0.0,
             "size_scalar": round(size_scalar, 3) if not violations else 0.0,
+            "dd_brake_scalar": round(dd_brake, 3),
             "violations": violations,
             "checked_at": utc_now_iso(),
         }
@@ -173,11 +206,29 @@ class DeterministicWall:
         target_rung: int,
         operator_signoff: str = "",
         evidence: str = "",
+        enforce_coach_lock: bool = False,
     ) -> dict[str, Any]:
         """Advance a strategy along the 5-Rung Ladder; Rungs 4–5 require explicit 'GO LIVE' sign-off."""
+        from datetime import UTC, datetime
+
         r = max(1, min(5, int(target_rung)))
         if r >= 4 and operator_signoff.strip().upper() != "GO LIVE":
             raise ValueError("Promoting to Rung 4/5 (Live Capital) requires explicit operator_signoff='GO LIVE'.")
+        if enforce_coach_lock and self.config.coach_promotion_cooldown_days > 0:
+            prev = self._ladder_state.get(strategy_id)
+            if prev and prev.get("updated_at"):
+                try:
+                    prev_dt = datetime.fromisoformat(str(prev["updated_at"]).replace("Z", "+00:00"))
+                    elapsed_days = (datetime.now(UTC) - prev_dt).total_seconds() / 86400.0
+                    if elapsed_days < self.config.coach_promotion_cooldown_days:
+                        raise ValueError(
+                            f"COACH_LOCK: {strategy_id} promoted {elapsed_days:.1f}d ago "
+                            f"(min {self.config.coach_promotion_cooldown_days:.0f}d cooldown)."
+                        )
+                except ValueError:
+                    raise
+                except Exception:
+                    pass
         rec = {
             "strategy_id": strategy_id,
             "rung": r,
@@ -203,6 +254,9 @@ class DeterministicWall:
                 "daily_profit_goal_lock_pct": self.config.daily_profit_goal_lock_pct,
                 "max_hmm_stress_prob": self.config.max_hmm_stress_prob,
                 "max_marginal_cvar_pct": self.config.max_marginal_cvar_pct,
+                "fat_finger_size_multiple": self.config.fat_finger_size_multiple,
+                "hard_dd_flat_pct": self.config.hard_dd_flat_pct,
+                "coach_promotion_cooldown_days": self.config.coach_promotion_cooldown_days,
             },
             "ladder_definitions": list(LADDER_RUNGS),
             "tracked_strategies": dict(self._ladder_state),

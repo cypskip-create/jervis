@@ -19,11 +19,16 @@ import httpx
 
 from ..domain.models import utc_now_iso
 from ..lab.prediction_math import (
+    PolymarketLatencyMonitor,
     anti_snipe_quote_guard,
     binary_kelly_size,
     calibration_report,
     check_complement_arbitrage,
+    compute_book_vwap_entry,
     evaluate_btc_window,
+    filter_ws_price_change_frame,
+    polymarket_tick_size,
+    validate_polymarket_order_params,
 )
 from ..lab.quant_formulas import microprice, order_book_imbalance
 from ..storage.sqlite_safe import connect_sqlite
@@ -34,13 +39,66 @@ _HEADERS = {"User-Agent": "JervisTerminal/3.5 (PolymarketQuant)"}
 class PolymarketQuantDesk:
     """Live CLOB L2 analytics + BTC Up/Down digital pricer + SQLite paper/calibration ledger."""
 
-    def __init__(self, db_path: Path, *, allow_network: bool = True, initial_bankroll: float = 1000.0) -> None:
+    def __init__(
+        self,
+        db_path: Path,
+        *,
+        allow_network: bool = True,
+        initial_bankroll: float = 1000.0,
+        max_ws_lag_ms: float = 100.0,
+    ) -> None:
         self.db_path = db_path.resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.allow_network = allow_network
         self.initial_bankroll = max(10.0, float(initial_bankroll))
+        self.latency_monitor = PolymarketLatencyMonitor(max_lag_ms=max_ws_lag_ms)
         self._lock = threading.RLock()
         self._init_schema()
+
+    def record_ws_frame(
+        self,
+        *,
+        exchange_ts_ms: float,
+        local_rx_ms: float | None = None,
+        frame: dict[str, Any] | None = None,
+        tracked_asset_ids: set[str] | None = None,
+    ) -> dict[str, Any]:
+        """Record a WS frame timestamp for worst-case burst-lag monitoring and filter mirrored assets."""
+        status = self.latency_monitor.record_frame(exchange_ts_ms=exchange_ts_ms, local_rx_ms=local_rx_ms)
+        filtered_changes = (
+            filter_ws_price_change_frame(frame, tracked_asset_ids=tracked_asset_ids)
+            if (frame is not None and tracked_asset_ids is not None)
+            else []
+        )
+        return {**status, "filtered_changes": filtered_changes}
+
+    def get_latency_status(self) -> dict[str, Any]:
+        return self.latency_monitor.get_status()
+
+    def validate_order(
+        self,
+        *,
+        token_id: str,
+        side: str,
+        price: float,
+        shares: float,
+        order_type: str = "GTC",
+        post_only: bool = True,
+        best_bid: float | None = None,
+        best_ask: float | None = None,
+        expiration_ts: int = 0,
+    ) -> dict[str, Any]:
+        return validate_polymarket_order_params(
+            token_id=token_id,
+            side=side,
+            price=price,
+            shares=shares,
+            order_type=order_type,
+            post_only=post_only,
+            best_bid=best_bid,
+            best_ask=best_ask,
+            expiration_ts=expiration_ts,
+        )
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -79,11 +137,14 @@ class PolymarketQuantDesk:
                 """
             )
 
-    def fetch_clob_orderbook(self, token_id: str) -> dict[str, Any]:
-        """Fetch live L2 orderbook from Polymarket public CLOB API (keyless)."""
+    def fetch_clob_orderbook(self, token_id: str, *, probe_stake_usd: float = 50.0) -> dict[str, Any]:
+        """Fetch live L2 orderbook from Polymarket public CLOB API (keyless) with VWAP & lag telemetry."""
+        import time as _time
+
         tid = token_id.strip()
         if not tid or not self.allow_network:
-            return self._synthetic_orderbook(tid)
+            return self._synthetic_orderbook(tid, probe_stake_usd=probe_stake_usd)
+        t0 = _time.perf_counter()
         try:
             resp = httpx.get(
                 "https://clob.polymarket.com/book",
@@ -91,8 +152,18 @@ class PolymarketQuantDesk:
                 headers=_HEADERS,
                 timeout=4.0,
             )
+            rtt_ms = (_time.perf_counter() - t0) * 1000.0
             if resp.status_code == 200:
                 raw = resp.json()
+                raw_ts = raw.get("timestamp")
+                if raw_ts is not None:
+                    try:
+                        ex_ts = float(raw_ts)
+                        if ex_ts < 1e12:
+                            ex_ts *= 1000.0
+                        self.latency_monitor.record_frame(exchange_ts_ms=ex_ts)
+                    except Exception:
+                        pass
                 bids = sorted(
                     [(float(b["price"]), float(b["size"])) for b in raw.get("bids", []) if float(b.get("size", 0)) > 0],
                     key=lambda x: x[0],
@@ -103,15 +174,28 @@ class PolymarketQuantDesk:
                     key=lambda x: x[0],
                 )
                 if bids and asks:
-                    return self._format_orderbook(tid, bids, asks, source="polymarket_clob_live")
+                    return self._format_orderbook(
+                        tid,
+                        bids,
+                        asks,
+                        source="polymarket_clob_live",
+                        probe_stake_usd=probe_stake_usd,
+                        rest_rtt_ms=rtt_ms,
+                    )
         except Exception:
             pass
-        return self._synthetic_orderbook(tid)
+        return self._synthetic_orderbook(tid, probe_stake_usd=probe_stake_usd)
 
-    def _synthetic_orderbook(self, token_id: str) -> dict[str, Any]:
+    def _synthetic_orderbook(self, token_id: str, *, probe_stake_usd: float = 50.0) -> dict[str, Any]:
         bids = [(0.51, 420.0), (0.50, 680.0), (0.49, 950.0), (0.48, 1200.0)]
         asks = [(0.52, 390.0), (0.53, 710.0), (0.54, 880.0), (0.55, 1150.0)]
-        return self._format_orderbook(token_id or "baseline_token", bids, asks, source="baseline")
+        return self._format_orderbook(
+            token_id or "baseline_token",
+            bids,
+            asks,
+            source="baseline",
+            probe_stake_usd=probe_stake_usd,
+        )
 
     @staticmethod
     def _format_orderbook(
@@ -120,6 +204,8 @@ class PolymarketQuantDesk:
         asks: list[tuple[float, float]],
         *,
         source: str,
+        probe_stake_usd: float = 50.0,
+        rest_rtt_ms: float = 0.0,
     ) -> dict[str, Any]:
         best_bid, bid_sz = bids[0]
         best_ask, ask_sz = asks[0]
@@ -128,6 +214,7 @@ class PolymarketQuantDesk:
         obi = order_book_imbalance([s for _, s in bids], [s for _, s in asks], depth=20)
         arb = check_complement_arbitrage(best_ask, max(0.01, 1.0 - best_bid))
         snipe = anti_snipe_quote_guard([mid * 0.998, mid])
+        vwap_info = compute_book_vwap_entry(asks, stake_usd=probe_stake_usd)
         return {
             "token_id": token_id,
             "source": source,
@@ -135,7 +222,11 @@ class PolymarketQuantDesk:
             "best_ask": round(best_ask, 4),
             "mid": round(mid, 4),
             "microprice": round(mpx, 5),
+            "tick_size": polymarket_tick_size(mid),
             "spread_cents": round((best_ask - best_bid) * 100.0, 2),
+            "vwap_entry": vwap_info,
+            "rest_rtt_ms": round(rest_rtt_ms, 2),
+            "data_age_seconds": 0.0,
             "obi": obi,
             "complement_check": arb,
             "anti_snipe": snipe,

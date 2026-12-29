@@ -958,6 +958,8 @@
                 <button type="button" class="seg-btn" data-preset="macro">Global Macro</button>
                 <button type="button" class="seg-btn" data-preset="monitor">Trading Monitor</button>
                 <button type="button" class="seg-btn" data-preset="wallst">Wall St Quant</button>
+                <button type="button" class="seg-btn" data-preset="hyperliquid">Hyperliquid (L6)</button>
+                <button type="button" class="seg-btn" data-preset="trading_pit">Trading Pit (L7)</button>
               </div>
               <span class="wb-link-status mono" id="wb-linked-ticker-pill" title="Active linked security across all Amber-linked panes">🔗 SCOM:NSE</span>
               <form id="wb-ticker-jump-form" class="wb-jump-form" autocomplete="off">
@@ -2240,7 +2242,10 @@
                 <button type="button" id="btn-start-all-lab" class="btn-primary">Start All Overnight</button>
                 <button type="button" id="btn-stop-all-lab" class="btn-secondary">Stop All</button>
                 <button type="button" id="btn-scan-crypto-majors" class="btn-secondary">Crypto Majors Scan</button>
+                <button type="button" id="btn-scan-kronos-cone" class="btn-secondary">Kronos Cone</button>
                 <button type="button" id="btn-scan-poly-whales" class="btn-secondary">Polymarket Whales</button>
+                <button type="button" id="btn-scan-poly-split" class="btn-secondary">5m Split-Trim</button>
+                <button type="button" id="btn-scan-poly-tailno" class="btn-secondary">Tail-No Scan</button>
                 <button type="button" id="btn-scan-memecoins" class="btn-secondary">Scan Memecoins</button>
                 <button type="button" id="btn-scan-pump-stream" class="btn-secondary">Pump.fun Stream</button>
                 <button type="button" id="btn-deploy-blueprint" class="btn-secondary">Deploy Blueprint</button>
@@ -2284,6 +2289,7 @@
                   <label class="mono">Take Profit (%)<input type="number" id="cfg-pm-tp" class="ctrl-input" step="5" value="35" /></label>
                   <label class="mono">Stop Loss (%)<input type="number" id="cfg-pm-sl" class="ctrl-input" step="5" value="30" /></label>
                   <label class="mono">Max Slippage (¢)<input type="number" id="cfg-pm-slip" class="ctrl-input" step="0.5" value="2.5" /></label>
+                  <label class="mono">Max WS Lag (ms)<input type="number" id="cfg-pm-lag" class="ctrl-input" step="10" value="100" /></label>
                   <label class="mono">Exec Mode<select id="cfg-pm-exec" class="ctrl-select"><option value="PASSIVE_MAKER">PASSIVE_MAKER (0% fee)</option><option value="FOK_TAKER_CAPPED">FOK_TAKER_CAPPED</option></select></label>
                 </div>
                 <button type="button" id="btn-save-pm-cfg" class="btn-primary" style="margin-top:8px;padding:4px 10px">Save Polymarket Settings</button>

@@ -438,3 +438,171 @@ def build_teach_mode_markup(
         "sweeps": sweeps[-6:],
         "notes": notes,
     }
+
+
+# ---------------------------------------------------------------------------
+# 5. Low Resistance Liquidity (LRL) + Inversion FVG (iFVG) Condition Dashboard (@WhizzTrades)
+# ---------------------------------------------------------------------------
+
+
+def compute_lrl_ifvg(
+    bars: Sequence[dict[str, Any]],
+    *,
+    symbol: str = "NAS100",
+    swing_lookback: int = 12,
+) -> dict[str, Any]:
+    """Zero-repaint LRL + iFVG detector with strict 1:1 target rules and condition dashboard.
+
+    Model (@WhizzTrades 20-card study):
+      1. Pre-mark Low Resistance Liquidity (LRL) swings (clean clustered equal/untested highs or lows).
+      2. Detect sweep of opposing overnight/session high or low.
+      3. Detect an Inversion Fair Value Gap (iFVG): a prior FVG closed through cleanly in the
+         opposite direction, pointing directly toward the untouched LRL destination.
+      4. Enter at iFVG BEFORE the LRL breaks; fixed stop behind sweep/iFVG; take 100% at 1:1.
+    """
+    closed = list(bars[:-1]) if len(bars) > 25 else list(bars)
+    if len(closed) < 25:
+        return {"available": False, "symbol": symbol.upper(), "reason": "Need at least 25 closed bars"}
+
+    highs = [float(b["high"]) for b in closed]
+    lows = [float(b["low"]) for b in closed]
+    closes = [float(b["close"]) for b in closed]
+    atrs = _atr(closed, 14)
+    atr_now = max(1e-9, atrs[-1])
+    last_c = closes[-1]
+
+    lb = max(5, min(int(swing_lookback), len(closed) // 3))
+    # Pre-session reference range (first half of recent window) vs execution window
+    ref_slice_end = max(lb, len(closed) - lb)
+    overnight_high = max(highs[:ref_slice_end][-min(30, ref_slice_end) :])
+    overnight_low = min(lows[:ref_slice_end][-min(30, ref_slice_end) :])
+
+    # Identify untouched Low Resistance Liquidity targets (clean highs above / lows below)
+    lrl_highs: list[dict[str, Any]] = []
+    lrl_lows: list[dict[str, Any]] = []
+    for i in range(2, len(closed) - 2):
+        if highs[i] > highs[i - 1] and highs[i] > highs[i + 1] and highs[i] > last_c:
+            # Untouched since bar i?
+            if max(highs[i + 1 :]) < highs[i]:
+                lrl_highs.append({"bar_index": i, "price": round(highs[i], 6)})
+        if lows[i] < lows[i - 1] and lows[i] < lows[i + 1] and lows[i] < last_c:
+            if min(lows[i + 1 :]) > lows[i]:
+                lrl_lows.append({"bar_index": i, "price": round(lows[i], 6)})
+
+    nearest_lrl_high = min(lrl_highs, key=lambda x: x["price"] - last_c) if lrl_highs else None
+    nearest_lrl_low = min(lrl_lows, key=lambda x: last_c - x["price"]) if lrl_lows else None
+
+    # Detect sweeps of overnight high/low in execution window
+    recent_start = max(2, len(closed) - lb)
+    swept_low = any(lows[i] < overnight_low and closes[i] > overnight_low for i in range(recent_start, len(closed)))
+    swept_high = any(highs[i] > overnight_high and closes[i] < overnight_high for i in range(recent_start, len(closed)))
+
+    # Detect Inversion FVGs (bearish FVG inverted bullish, or bullish FVG inverted bearish)
+    ifvgs: list[dict[str, Any]] = []
+    scan_start = max(2, len(closed) - 30)
+    for i in range(scan_start, len(closed) - 1):
+        # Bearish FVG at i: highs[i] < lows[i-2]; inverted bullish if a later bar closes above lows[i-2]
+        if highs[i] < lows[i - 2]:
+            gap_top = lows[i - 2]
+            gap_bot = highs[i]
+            for j in range(i + 1, len(closed)):
+                if closes[j] > gap_top:
+                    ifvgs.append(
+                        {
+                            "type": "BULLISH_IFVG",
+                            "origin_bar": i,
+                            "inversion_bar": j,
+                            "zone_low": round(gap_bot, 6),
+                            "zone_high": round(gap_top, 6),
+                            "points_at_lrl": nearest_lrl_high is not None and nearest_lrl_high["price"] > closes[j],
+                        }
+                    )
+                    break
+        # Bullish FVG at i: lows[i] > highs[i-2]; inverted bearish if a later bar closes below highs[i-2]
+        elif lows[i] > highs[i - 2]:
+            gap_top = lows[i]
+            gap_bot = highs[i - 2]
+            for j in range(i + 1, len(closed)):
+                if closes[j] < gap_bot:
+                    ifvgs.append(
+                        {
+                            "type": "BEARISH_IFVG",
+                            "origin_bar": i,
+                            "inversion_bar": j,
+                            "zone_low": round(gap_bot, 6),
+                            "zone_high": round(gap_top, 6),
+                            "points_at_lrl": nearest_lrl_low is not None and nearest_lrl_low["price"] < closes[j],
+                        }
+                    )
+                    break
+
+    latest_ifvg = ifvgs[-1] if ifvgs else None
+    direction = "WAIT"
+    entry = last_c
+    stop = last_c
+    target_1to1 = last_c
+    lrl_dest = None
+
+    if latest_ifvg and latest_ifvg["type"] == "BULLISH_IFVG" and latest_ifvg["points_at_lrl"] and nearest_lrl_high:
+        direction = "LONG"
+        stop = min(latest_ifvg["zone_low"], min(lows[-5:])) - 0.15 * atr_now
+        risk = max(entry - stop, 0.25 * atr_now)
+        target_1to1 = entry + risk  # Strict 1:1 rule (no runners, no moving stops)
+        lrl_dest = nearest_lrl_high["price"]
+    elif latest_ifvg and latest_ifvg["type"] == "BEARISH_IFVG" and latest_ifvg["points_at_lrl"] and nearest_lrl_low:
+        direction = "SHORT"
+        stop = max(latest_ifvg["zone_high"], max(highs[-5:])) + 0.15 * atr_now
+        risk = max(stop - entry, 0.25 * atr_now)
+        target_1to1 = entry - risk
+        lrl_dest = nearest_lrl_low["price"]
+
+    has_destination = (nearest_lrl_high is not None) or (nearest_lrl_low is not None)
+    has_ifvg = latest_ifvg is not None
+    points_at_lrl = bool(latest_ifvg and latest_ifvg.get("points_at_lrl"))
+    sweep_confirmed = (direction == "LONG" and swept_low) or (direction == "SHORT" and swept_high) or (swept_low or swept_high)
+    before_lrl_break = (
+        (direction == "LONG" and lrl_dest is not None and last_c < lrl_dest)
+        or (direction == "SHORT" and lrl_dest is not None and last_c > lrl_dest)
+    )
+
+    conditions = [
+        {"rule": "LRL Destination Pre-Marked", "met": has_destination},
+        {"rule": "Opposing Session High/Low Swept", "met": sweep_confirmed},
+        {"rule": "Inversion FVG (iFVG) Printed", "met": has_ifvg},
+        {"rule": "iFVG Points Directly at LRL", "met": points_at_lrl},
+        {"rule": "Entry Before LRL Breaks (Not Late)", "met": before_lrl_break},
+    ]
+    met_count = sum(1 for c in conditions if c["met"])
+    verdict = (
+        f"VALID_{direction}_1TO1"
+        if (direction in {"LONG", "SHORT"} and met_count >= 4)
+        else ("WATCH_PARTIAL" if met_count >= 2 else "NO_TRADE_SKIP")
+    )
+
+    return {
+        "available": True,
+        "symbol": symbol.upper(),
+        "model": "LRL_IFVG_1TO1",
+        "verdict": verdict,
+        "direction": direction,
+        "last_close": round(last_c, 6),
+        "entry": round(entry, 6),
+        "stop_loss": round(stop, 6),
+        "target_1to1": round(target_1to1, 6),
+        "lrl_destination": lrl_dest,
+        "overnight_high": round(overnight_high, 6),
+        "overnight_low": round(overnight_low, 6),
+        "swept_high": swept_high,
+        "swept_low": swept_low,
+        "lrl_highs": lrl_highs[-5:],
+        "lrl_lows": lrl_lows[-5:],
+        "ifvgs": ifvgs[-6:],
+        "condition_dashboard": conditions,
+        "conditions_met": f"{met_count}/{len(conditions)}",
+        "management_rules": [
+            "Close 100% at fixed 1:1 target (no runners).",
+            "Set stop at entry and never move it mid-trade.",
+            "LRL is the destination magnet, never the entry trigger.",
+        ],
+    }
+

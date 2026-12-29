@@ -20,6 +20,7 @@ from .alt_data import (
 from .analytics_port import PortfolioAnalyticsEngine
 from .askb import AskBCopilotEngine
 from .bloomberg_pro import BloombergProEngine
+from .bloomberg_suite import BloombergTerminalSuite
 from .bquant import BQuantLabEngine
 from .charts_studio import ChartStudioEngine
 from .deep_engines import BloombergDeepIntelligence
@@ -31,6 +32,7 @@ from .models import MarketQuote, MarketSegment, TerminalAlert
 from .news_wire import TerminalNewsWire
 from .order_flow import OrderFlowDeskEngine
 from .prediction_markets import PredictionMarketsFeed
+from .pro_indicators import compute_lrl_ifvg
 from .quant_mind import QuantMindKnowledgeEngine
 from .quant_stack import QuantStackEngine, price_bond_yas, price_option_ovme
 from .rms import ResearchManagementStore
@@ -129,6 +131,7 @@ class TerminalFunctionsEngine:
         )
         self.predictions = PredictionMarketsFeed(allow_network=market_hub.allow_network)
         self.bloomberg_pro = BloombergProEngine(market_hub=market_hub)
+        self.suite = BloombergTerminalSuite(market_hub=market_hub, news_wire=news_wire)
         # Terminal v3 Institutional Desks & Quant Engines
         self.alt_data = AlternativeDataEngine(market_hub=market_hub)
         self.fx_myq = FxMyQuotesEngine(market_hub=market_hub)
@@ -602,6 +605,31 @@ class TerminalFunctionsEngine:
             "MORN": "MORN",
             "MORNING": "MORN",
             "VELA": "VELA",
+            # Bloomberg Pro Suite v4 (Hyperliquid Terminal, OpenTape, Options Vol, Trading Pit, VCP, Prop, LRL, Kronos Cone)
+            "MON": "MON",
+            "MONITOR": "MON",
+            "BOOK": "BOOK",
+            "BIG": "BIG",
+            "VAP": "VAP",
+            "HVT": "HVT",
+            "BETA": "BETA",
+            "SEAG": "SEAG",
+            "CALC": "CALC",
+            "OVOL": "OVOL",
+            "VOLSURF": "OVOL",
+            "OPENTAPE": "OPENTAPE",
+            "TAPE": "OPENTAPE",
+            "PIT": "PIT",
+            "STERLING": "PIT",
+            "PROP": "PROP",
+            "VCP": "VCP",
+            "LRL": "LRL",
+            "IFVG": "LRL",
+            "CONE": "CONE",
+            "KRONOS": "CONE",
+            "ANALOG": "ANALOG",
+            "PLAYBOOK": "PLAYBOOK",
+            "ORB": "PLAYBOOK",
         }
 
         if len(tokens) == 1:
@@ -624,6 +652,46 @@ class TerminalFunctionsEngine:
 
         # Two+ tokens: `<TICKER> <FUNC>` (or `<FUNC> <ARG>`)
         first, second = tokens[0], tokens[1]
+        if first == "LAYOUT":
+            layout_map = {
+                "1": "research",
+                "2": "kenya_nse",
+                "3": "macro",
+                "4": "monitor",
+                "5": "wallst",
+                "6": "hyperliquid",
+                "7": "trading_pit",
+            }
+            preset = layout_map.get(second, second.lower())
+            return {
+                "ok": True,
+                "raw_command": cleaned,
+                "ticker": None,
+                "function": "LAYOUT",
+                "title": f"Workbench Layout — {preset.upper()}",
+                "payload": {"view": "workbench", "preset": preset},
+                "timestamp": utc_now_iso(),
+            }
+        if first == "MON":
+            return {
+                "ok": True,
+                "raw_command": cleaned,
+                "ticker": None,
+                "function": "MON",
+                "title": f"Bloomberg Market Monitor — {second}",
+                "payload": self.suite.build_perp_monitor(sector=second),
+                "timestamp": utc_now_iso(),
+            }
+        if first == "VCP":
+            return {
+                "ok": True,
+                "raw_command": cleaned,
+                "ticker": None,
+                "function": "VCP",
+                "title": f"Weekly VCP & Base-Breakout Scanner — {second}",
+                "payload": self.suite.scan_vcp_weekly_bases(scope=second),
+                "timestamp": utc_now_iso(),
+            }
         if first == "BQL":
             bql_q = raw_command.strip()[3:].strip()
             return {
@@ -699,9 +767,126 @@ class TerminalFunctionsEngine:
                     "FLOW",
                     "TEAR",
                     "FACTORS",
+                    "BOOK",
+                    "BIG",
+                    "VAP",
+                    "HVT",
+                    "BETA",
+                    "SEAG",
+                    "CALC",
+                    "OVOL",
+                    "VOLSURF",
+                    "LRL",
+                    "IFVG",
+                    "CONE",
+                    "KRONOS",
+                    "ANALOG",
                 )
                 else "DES"
             )
+            if fn in ("BOOK", "BIG"):
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": fn,
+                    "title": f"{first} — L2 Order Book & Large Trade Tape ({fn})",
+                    "payload": self.suite.build_orderbook_and_tape(first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "VAP":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "VAP",
+                    "title": f"{first} — 7-Day Volume-at-Price Profile (VAP)",
+                    "payload": self.suite.build_volume_at_price(first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "HVT":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "HVT",
+                    "title": f"{first} — Historical Volatility Cones (HVT)",
+                    "payload": self.suite.build_historical_vol_cones(first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "BETA":
+                bench = tokens[2] if len(tokens) > 2 else "BTCUSDT"
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "BETA",
+                    "title": f"{first} vs {bench} — Beta, Sortino & Calmar (BETA)",
+                    "payload": self.suite.build_beta_analysis(first, benchmark=bench),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "SEAG":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "SEAG",
+                    "title": f"{first} — Calendar-Month Seasonality (SEAG)",
+                    "payload": self.suite.build_calendar_seasonality(first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "CALC":
+                eq = max(1_000.0, float(self.supervisor._last_account.equity))
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "CALC",
+                    "title": f"{first} — Position, Borrow & Breakeven Calculator (CALC)",
+                    "payload": self.suite.compute_position_calculator(symbol=first, equity_usd=eq),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn in ("OVOL", "VOLSURF"):
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "OVOL",
+                    "title": f"{first} — Options Vol, Forward Vol & BSM Theo Desk (OVOL)",
+                    "payload": self.suite.build_options_vol_desk(first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn in ("LRL", "IFVG"):
+                bars = self.market_hub.get_historical_bars(first, count=120, timeframe="M15")
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "LRL",
+                    "title": f"{first} — Low Resistance Liquidity + iFVG 1:1 Dashboard (LRL)",
+                    "payload": compute_lrl_ifvg(bars, symbol=first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn in ("CONE", "KRONOS"):
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "CONE",
+                    "title": f"{first} — Kronos 100-Path Probabilistic Cone & Bracket EV (CONE)",
+                    "payload": self.suite.run_kronos_cone(first),
+                    "timestamp": utc_now_iso(),
+                }
+            if fn == "ANALOG":
+                return {
+                    "ok": True,
+                    "raw_command": cleaned,
+                    "ticker": first,
+                    "function": "ANALOG",
+                    "title": f"{first} — OpenTape 6D k-NN Analog Outlook & 6 Spot Rules (ANALOG)",
+                    "payload": self.suite.run_analog_outlook(first),
+                    "timestamp": utc_now_iso(),
+                }
             if fn == "ALTD":
                 return {
                     "ok": True,
@@ -1177,11 +1362,68 @@ class TerminalFunctionsEngine:
         elif fn == "QMIND":
             payload = self.quant_mind.query_knowledge()
             title = "QuantMind Financial Knowledge Graph & Wall St Playbook Vault (QMIND)"
+        elif fn == "MON":
+            payload = self.suite.build_perp_monitor(sector="ALL")
+            title = "Bloomberg Market & Hyperliquid Perp Monitor (MON)"
+        elif fn in ("BOOK", "BIG"):
+            payload = self.suite.build_orderbook_and_tape("BTCUSDT")
+            title = f"BTCUSDT — L2 Order Book, Microprice & Large Prints ({fn})"
+        elif fn == "VAP":
+            payload = self.suite.build_volume_at_price("BTCUSDT")
+            title = "BTCUSDT — 7-Day Volume-at-Price Profile & Value Area (VAP)"
+        elif fn == "HVT":
+            payload = self.suite.build_historical_vol_cones("BTCUSDT")
+            title = "BTCUSDT — Historical Realized Volatility Cones (HVT)"
+        elif fn == "BETA":
+            payload = self.suite.build_beta_analysis("ETHUSDT", benchmark="BTCUSDT")
+            title = "ETHUSDT vs BTCUSDT — Beta, Correlation, Sortino & Calmar (BETA)"
+        elif fn == "SEAG":
+            payload = self.suite.build_calendar_seasonality("BTCUSDT")
+            title = "BTCUSDT — Calendar-Month Seasonality (SEAG)"
+        elif fn == "CALC":
+            eq = max(1_000.0, float(self.supervisor._last_account.equity))
+            payload = self.suite.compute_position_calculator(symbol="BTCUSDT", equity_usd=eq)
+            title = "BTCUSDT — Position, Borrow Drag & Breakeven Calculator (CALC)"
+        elif fn == "OVOL":
+            payload = self.suite.build_options_vol_desk("SPY")
+            title = "SPY — Options Volatility, VRP, Forward Vol & BSM Theo Desk (OVOL)"
+        elif fn == "OPENTAPE":
+            payload = self.suite.build_opentape_hub(probe_live=False)
+            title = "OpenTape Free Keyless Data Hub & Firecrawl Alexandria (OPENTAPE)"
+        elif fn == "PIT":
+            payload = self.suite.build_trading_pit()
+            title = "Jervis AI Trading Pit — Cited Multi-Agent Research Feed (PIT)"
+        elif fn == "PROP":
+            payload = self.suite.simulate_prop_firm_optimizer()
+            title = "Prop-Firm Evaluation Monte Carlo & 2-Bullet Optimizer (PROP)"
+        elif fn == "VCP":
+            payload = self.suite.scan_vcp_weekly_bases(scope="ALL")
+            title = "Weekly Base-Breakout & VCP Swing Scanner (VCP)"
+        elif fn == "LRL":
+            bars = self.market_hub.get_historical_bars("NAS100", count=120, timeframe="M15")
+            payload = compute_lrl_ifvg(bars, symbol="NAS100")
+            title = "NAS100 — Low Resistance Liquidity + iFVG 1:1 Dashboard (LRL)"
+        elif fn == "CONE":
+            payload = self.suite.run_kronos_cone("BTCUSDT")
+            title = "BTCUSDT — Kronos 100-Path Probabilistic Cone & Bracket EV (CONE)"
+        elif fn == "ANALOG":
+            payload = self.suite.run_analog_outlook("BTCUSDT")
+            title = "BTCUSDT — OpenTape 6D k-NN Analog Outlook & 6 Spot Rules (ANALOG)"
+        elif fn == "PLAYBOOK":
+            payload = self.suite.get_futures_orb_playbook()
+            title = "Out-of-Sample Verified Futures ORB & IB Playbook (PLAYBOOK)"
         elif fn in {"BOTSLAB", "PMBOT", "MEME", "PUMP", "MAJORS", "DEPLOY", "CONNECT", "COT", "VIXC", "FUND", "13F", "WALL", "MORN", "VELA"}:
             from ..bots.manager import BotLabManager
             from ..ops.connect_gateway import JervisConnectGateway
             from ..risk.wall import DeterministicWall
             from .institutional_feeds import InstitutionalDataHub
+
+            def _shared_bots_lab() -> BotLabManager:
+                mgr = getattr(self.supervisor, "_bots_lab_manager", None)
+                if mgr is None:
+                    mgr = BotLabManager(supervisor=self.supervisor)
+                    self.supervisor._bots_lab_manager = mgr
+                return mgr
 
             inst = InstitutionalDataHub(allow_network=self.market_hub.allow_network)
             if fn == "COT":
@@ -1203,13 +1445,13 @@ class TerminalFunctionsEngine:
                 payload = JervisConnectGateway(self.supervisor.config.data_dir / "connect_gateway.db").get_status()
                 title = "Jervis Connect — Mobile Remote Gateway & Device Pairing (CONNECT)"
             elif fn == "DEPLOY":
-                payload = BotLabManager(supervisor=self.supervisor).get_deployment_blueprint()
+                payload = _shared_bots_lab().get_deployment_blueprint()
                 title = "Multi-Venue Bot Deployment Blueprint (MT5 · Hyperliquid · Polygon · Solana)"
             elif fn == "MAJORS":
-                payload = BotLabManager(supervisor=self.supervisor).crypto_majors_bot.scan_three_engines()
-                title = "Crypto Majors Pro Bot — 3-Engine Scan (Funding Arb · OI Cascade · TSMOM)"
+                payload = _shared_bots_lab().crypto_majors_bot.scan_three_engines()
+                title = "Crypto Majors Pro Bot — 3-Engine Scan (Funding Arb · Dual-Regime · Kronos)"
             elif fn == "PUMP":
-                events = BotLabManager(supervisor=self.supervisor).memecoin_bot.capture_pumpportal_events(
+                events = _shared_bots_lab().memecoin_bot.capture_pumpportal_events(
                     max_seconds=2.5, max_events=6
                 )
                 payload = {"count": len(events), "events": events}

@@ -476,6 +476,36 @@ def build_quant_upgrades_router(supervisor: JervisSupervisor) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @router.get("/indicators/lrl-ifvg")
+    def api_indicator_lrl_ifvg(
+        symbol: str = Query(default="NAS100"),
+        timeframe: str = Query(default="M15"),
+        count: int = Query(default=120, ge=30, le=400),
+    ) -> dict[str, Any]:
+        from ...terminal.pro_indicators import compute_lrl_ifvg
+
+        bars = supervisor.market_hub.get_historical_bars(symbol.upper(), count=count, timeframe=timeframe)
+        return {"ok": True, **compute_lrl_ifvg(bars, symbol=symbol.upper())}
+
+    @router.get("/research/luck-bar")
+    def api_research_luck_bar(trials: int | None = Query(default=None, ge=1, le=1_000_000)) -> dict[str, Any]:
+        from ...lab.research_exam import compute_moving_luck_bar
+
+        n = trials if trials is not None else max(1, int(research_desk.get_ledger_stats().get("total_trials", 1)))
+        return {"ok": True, **compute_moving_luck_bar(n)}
+
+    @router.get("/research/focus-bandit")
+    def api_research_focus_bandit(record_arm: str | None = Query(default=None), won: bool | None = Query(default=None)) -> dict[str, Any]:
+        from ...lab.research_exam import ResearchFocusBandit
+
+        bandit = ResearchFocusBandit(data_dir / "research" / "focus_bandit.json")
+        if record_arm is not None and won is not None:
+            try:
+                bandit.record_outcome(record_arm, won=won)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, **bandit.select_next_focus()}
+
     @router.get("/mcp/manifest")
     def api_mcp_manifest() -> dict[str, Any]:
         return {"ok": True, **get_mcp_manifest()}

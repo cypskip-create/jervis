@@ -558,3 +558,249 @@ def run_four_role_committee(
         "invalidation_condition": invalidation,
         "evaluated_at": utc_now_iso(),
     }
+
+
+# ---------------------------------------------------------------------------
+# Opus-5.6 & Night-Desk Anti-Overfitting Gates + @kocer_eth AI Signal Hygiene
+# ---------------------------------------------------------------------------
+
+import json
+import random
+from statistics import NormalDist
+
+_EULER_GAMMA = 0.5772156649015329
+
+
+def compute_moving_luck_bar(num_trials: int) -> dict[str, float]:
+    """Bailey-Borwein-Lopez de Prado-Zhu moving luck bar + Night-Desk Bonferroni moving bar."""
+    n = max(1, int(num_trials))
+    nd = NormalDist()
+    if n <= 1:
+        luck_bar = 0.0
+        bonf_bar = 1.6449
+    else:
+        p1 = max(1e-12, min(1.0 - 1e-12, 1.0 - 1.0 / n))
+        p2 = max(1e-12, min(1.0 - 1e-12, 1.0 - 1.0 / (n * math.e)))
+        luck_bar = (1.0 - _EULER_GAMMA) * nd.inv_cdf(p1) + _EULER_GAMMA * nd.inv_cdf(p2)
+        bonf_p = max(1e-12, min(1.0 - 1e-12, 0.95 ** (1.0 / n)))
+        bonf_bar = nd.inv_cdf(bonf_p)
+    required_t = max(3.0, luck_bar, bonf_bar)
+    return {
+        "trials_count": float(n),
+        "luck_bar_t": round(luck_bar, 4),
+        "bonferroni_t": round(bonf_bar, 4),
+        "required_t_stat": round(required_t, 4),
+    }
+
+
+def compute_leave_best_chunk_out_tstat(
+    returns: Sequence[float],
+    *,
+    chunk_size: int = 21,
+) -> dict[str, Any]:
+    """Night-Desk single-lucky-month check + t > 8 lookahead leakage warning."""
+    arr = np.asarray([float(r) for r in returns], dtype=float)
+    if arr.size < 10:
+        return {"full_t_stat": 0.0, "leave_best_out_t_stat": 0.0, "lookahead_warning": False, "passed": False}
+
+    def _tstat(x: np.ndarray) -> float:
+        if x.size < 3:
+            return 0.0
+        sd = float(np.std(x, ddof=1))
+        return float(np.mean(x) / sd * math.sqrt(x.size)) if sd > 1e-12 else 0.0
+
+    full_t = _tstat(arr)
+    cs = max(5, min(int(chunk_size), max(5, arr.size // 4)))
+    best_idx = 0
+    best_sum = -1e18
+    for i in range(0, arr.size, cs):
+        s = float(np.sum(arr[i : i + cs]))
+        if s > best_sum:
+            best_sum = s
+            best_idx = i
+    trimmed = np.concatenate([arr[:best_idx], arr[best_idx + cs :]])
+    lbo_t = _tstat(trimmed)
+    return {
+        "full_t_stat": round(full_t, 3),
+        "leave_best_out_t_stat": round(lbo_t, 3),
+        "best_chunk_return_pct": round(best_sum * 100.0, 2),
+        "lookahead_warning": full_t > 8.0,
+        "passed": (lbo_t >= 1.5) and (full_t <= 8.0),
+    }
+
+
+def evaluate_challenger_vs_champion(
+    *,
+    challenger_returns: Sequence[float],
+    champion_returns: Sequence[float],
+    total_trials: int,
+) -> dict[str, Any]:
+    """Opus-5.6 3-part Challenger vs Champion promotion gate (`coach/promote.py`).
+
+    Promotes ONLY if:
+      1. t(challenger) > max(3.0, luck_bar(total_trials))
+      2. t(challenger - champion) > 2.0 (paired return outperformance)
+      3. max_drawdown(challenger) <= 1.2 * max_drawdown(champion)
+    """
+    ch = np.asarray([float(x) for x in challenger_returns], dtype=float)
+    cp = np.asarray([float(x) for x in champion_returns], dtype=float)
+    m = min(ch.size, cp.size)
+    if m < 10:
+        return {"promote": False, "reason": "INSUFFICIENT_PAIRED_SAMPLES", "samples": int(m)}
+
+    ch = ch[:m]
+    cp = cp[:m]
+    diff = ch - cp
+
+    def _t(x: np.ndarray) -> float:
+        sd = float(np.std(x, ddof=1))
+        return float(np.mean(x) / sd * math.sqrt(x.size)) if sd > 1e-12 else 0.0
+
+    def _mdd(x: np.ndarray) -> float:
+        eq = np.cumprod(1.0 + np.clip(x, -0.95, 5.0))
+        peak = np.maximum.accumulate(eq)
+        dd = (peak - eq) / np.maximum(peak, 1e-12)
+        return float(np.max(dd)) if dd.size else 0.0
+
+    bars = compute_moving_luck_bar(total_trials)
+    t_ch = _t(ch)
+    t_diff = _t(diff)
+    mdd_ch = _mdd(ch)
+    mdd_cp = max(_mdd(cp), 1e-4)
+
+    g1 = t_ch > bars["required_t_stat"]
+    g2 = t_diff > 2.0
+    g3 = mdd_ch <= 1.2 * mdd_cp
+    promote = g1 and g2 and g3
+    failed = []
+    if not g1:
+        failed.append(f"t_challenger({t_ch:.2f}) <= required({bars['required_t_stat']:.2f})")
+    if not g2:
+        failed.append(f"t_diff({t_diff:.2f}) <= 2.00")
+    if not g3:
+        failed.append(f"mdd_challenger({mdd_ch*100:.1f}%) > 1.2x champion({mdd_cp*100:.1f}%)")
+
+    return {
+        "promote": promote,
+        "samples": int(m),
+        "t_challenger": round(t_ch, 3),
+        "required_t_stat": bars["required_t_stat"],
+        "t_diff_vs_champion": round(t_diff, 3),
+        "challenger_max_dd_pct": round(mdd_ch * 100.0, 2),
+        "champion_max_dd_pct": round(mdd_cp * 100.0, 2),
+        "gates": {"beats_luck_bar": g1, "beats_champion_t2": g2, "drawdown_within_120pct": g3},
+        "failed_reasons": failed,
+    }
+
+
+class ResearchFocusBandit:
+    """Thompson-sampling research focus selector over ['new_ideas', 'entries', 'exits', 'costs']."""
+
+    ARMS: tuple[str, ...] = ("new_ideas", "entries", "exits", "costs")
+
+    def __init__(self, state_path: Path) -> None:
+        self.state_path = state_path.resolve()
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        self._state: dict[str, dict[str, int]] = self._load()
+
+    def _load(self) -> dict[str, dict[str, int]]:
+        default = {arm: {"wins": 0, "losses": 0} for arm in self.ARMS}
+        if not self.state_path.exists():
+            return default
+        try:
+            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+            for arm in self.ARMS:
+                if arm in raw and isinstance(raw[arm], dict):
+                    default[arm] = {
+                        "wins": max(0, int(raw[arm].get("wins", 0))),
+                        "losses": max(0, int(raw[arm].get("losses", 0))),
+                    }
+        except Exception:
+            pass
+        return default
+
+    def _save(self) -> None:
+        self.state_path.write_text(json.dumps(self._state, indent=2), encoding="utf-8")
+
+    def record_outcome(self, arm: str, *, won: bool) -> dict[str, Any]:
+        if arm not in self._state:
+            raise ValueError(f"Unknown research focus arm: {arm}")
+        key = "wins" if won else "losses"
+        self._state[arm][key] += 1
+        self._save()
+        return self.get_status()
+
+    def select_next_focus(self, *, seed: int | None = None) -> dict[str, Any]:
+        rng = random.Random(seed) if seed is not None else random.Random()
+        draws: dict[str, float] = {}
+        for arm, stats in self._state.items():
+            draws[arm] = round(rng.betavariate(1 + stats["wins"], 1 + stats["losses"]), 4)
+        chosen = max(draws, key=lambda a: draws[a])
+        return {
+            "chosen_focus": chosen,
+            "thompson_draws": draws,
+            "arms": dict(self._state),
+        }
+
+    def get_status(self) -> dict[str, Any]:
+        return {"arms": dict(self._state), "updated_at": utc_now_iso()}
+
+
+def verify_quote_and_score(
+    *,
+    source_text: str,
+    verbatim_quote: str,
+    score: float,
+    relevance: float,
+    novelty: float,
+    model_version: str = "deterministic",
+) -> dict[str, Any]:
+    """@kocer_eth quote-verification rule: `No match, no score`. Signal = score * relevance * novelty."""
+    quote_clean = verbatim_quote.strip()
+    matched = bool(quote_clean) and (quote_clean.lower() in source_text.lower())
+    s_clamped = max(-2.0, min(2.0, float(score)))
+    rel_clamped = max(0.0, min(1.0, float(relevance)))
+    nov_clamped = max(0.0, min(1.0, float(novelty)))
+    signal = (s_clamped * rel_clamped * nov_clamped) if matched else 0.0
+    return {
+        "quote_verified": matched,
+        "signal": round(signal, 4),
+        "score": round(s_clamped, 3),
+        "relevance": round(rel_clamped, 3),
+        "novelty": round(nov_clamped, 3),
+        "model_version": model_version,
+        "reason": "VERIFIED" if matched else "REJECTED_QUOTE_NOT_FOUND_IN_SOURCE",
+    }
+
+
+def effective_sample_size(n_runs: int, error_correlation: float) -> float:
+    """@kocer_eth repeated-LLM opinion correlation adjustment: n_eff = n / (1 + (n - 1) * rho)."""
+    n = max(1, int(n_runs))
+    rho = max(0.0, min(0.99, float(error_correlation)))
+    return round(n / (1.0 + (n - 1) * rho), 3)
+
+
+def token_adjusted_breakeven_hit_rate(
+    *,
+    win_pct: float,
+    loss_pct: float,
+    trade_cost_pct: float,
+    token_cost_usd: float,
+    position_notional_usd: float,
+) -> dict[str, Any]:
+    """@kocer_eth break-even hit rate including fees, slippage AND fixed LLM token cost per trade."""
+    w = max(1e-6, float(win_pct) / 100.0)
+    l_val = max(1e-6, float(loss_pct) / 100.0)
+    notional = max(1.0, float(position_notional_usd))
+    token_pct = max(0.0, float(token_cost_usd)) / notional
+    total_cost = max(0.0, float(trade_cost_pct) / 100.0) + token_pct
+    p_be = min(1.0, (l_val + total_cost) / (w + l_val))
+    return {
+        "win_pct": round(w * 100.0, 3),
+        "loss_pct": round(l_val * 100.0, 3),
+        "trade_cost_pct": round(float(trade_cost_pct), 4),
+        "token_cost_pct": round(token_pct * 100.0, 4),
+        "total_cost_pct": round(total_cost * 100.0, 4),
+        "breakeven_hit_rate_pct": round(p_be * 100.0, 2),
+    }
+

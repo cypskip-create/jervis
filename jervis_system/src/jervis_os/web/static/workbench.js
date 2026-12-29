@@ -35,6 +35,12 @@
     debate: { type: "debate", title: "Hedge Fund Debate Desk", code: "DEBATE", defaultSpan: 6, defaultTall: 0, linkable: true },
     flow: { type: "flow", title: "Order Flow & 3/3 Confluence", code: "FLOW", defaultSpan: 6, defaultTall: 0, linkable: true },
     fan_sim: { type: "fan_sim", title: "1k-Path Forecast & Replay", code: "FAN", defaultSpan: 6, defaultTall: 0, linkable: true },
+    perp_monitor: { type: "perp_monitor", title: "Hyperliquid & Multi-Asset Monitor", code: "MON", defaultSpan: 6, defaultTall: 1, linkable: false },
+    order_book: { type: "order_book", title: "L2 Order Book & Large Tape", code: "BOOK/BIG", defaultSpan: 6, defaultTall: 0, linkable: true },
+    vol_surface: { type: "vol_surface", title: "Options Vol, VRP & BSM Theo", code: "OVOL", defaultSpan: 6, defaultTall: 0, linkable: true },
+    trading_pit: { type: "trading_pit", title: "AI Trading Pit (Cited Agents)", code: "PIT", defaultSpan: 6, defaultTall: 1, linkable: false },
+    vcp_scanner: { type: "vcp_scanner", title: "Weekly VCP & Base Scanner", code: "VCP", defaultSpan: 6, defaultTall: 0, linkable: false },
+    prop_optimizer: { type: "prop_optimizer", title: "Prop-Firm 2-Bullet Optimizer", code: "PROP", defaultSpan: 6, defaultTall: 0, linkable: false },
   };
 
   const PRESETS = {
@@ -76,6 +82,21 @@
       { id: "w_fan", type: "fan_sim", span: 6, tall: 0, link: "cyan" },
       { id: "w_myq", type: "myq", span: 6, tall: 0, link: "none" },
       { id: "w_trm", type: "imap_tree", span: 6, tall: 0, link: "none" },
+    ],
+    hyperliquid: [
+      { id: "w_mon", type: "perp_monitor", span: 6, tall: 1, link: "none" },
+      { id: "w_cht_hl", type: "chart", span: 6, tall: 0, link: "cyan" },
+      { id: "w_book", type: "order_book", span: 6, tall: 0, link: "cyan" },
+      { id: "w_ovol", type: "vol_surface", span: 6, tall: 0, link: "cyan" },
+      { id: "w_vcp", type: "vcp_scanner", span: 6, tall: 0, link: "none" },
+      { id: "w_prop", type: "prop_optimizer", span: 6, tall: 0, link: "none" },
+    ],
+    trading_pit: [
+      { id: "w_pit", type: "trading_pit", span: 6, tall: 1, link: "none" },
+      { id: "w_ovol_p", type: "vol_surface", span: 6, tall: 0, link: "amber" },
+      { id: "w_vcp_p", type: "vcp_scanner", span: 6, tall: 0, link: "none" },
+      { id: "w_mon_p", type: "perp_monitor", span: 6, tall: 1, link: "none" },
+      { id: "w_prop_p", type: "prop_optimizer", span: 6, tall: 0, link: "none" },
     ],
   };
 
@@ -432,6 +453,12 @@
       else if (w.type === "debate") await renderDebateWidget(w, body);
       else if (w.type === "flow") await renderFlowWidget(w, body);
       else if (w.type === "fan_sim") await renderFanWidget(w, body);
+      else if (w.type === "perp_monitor") await renderPerpMonitorWidget(body);
+      else if (w.type === "order_book") await renderOrderBookWidget(w, body);
+      else if (w.type === "vol_surface") await renderVolSurfaceWidget(w, body);
+      else if (w.type === "trading_pit") await renderTradingPitWidget(body);
+      else if (w.type === "vcp_scanner") await renderVcpScannerWidget(body);
+      else if (w.type === "prop_optimizer") await renderPropOptimizerWidget(body);
     } catch (err) {
       body.innerHTML = `<div class="neg mono" style="font-size:11px;padding:8px">Widget error: ${esc(err.message || err)}</div>`;
     }
@@ -1660,6 +1687,90 @@
     body.querySelector(".wb-open-desk")?.addEventListener("click", () => openFullDesk(`${sym} FAN`));
   }
 
+  // ==================== BLOOMBERG PRO SUITE WIDGETS (L6/L7) ====================
+  async function renderPerpMonitorWidget(body) {
+    const sector = wbState.widgetState.monSector || "ALL";
+    const d = await apiGet(`/api/terminal/suite/mon?sector=${encodeURIComponent(sector)}&limit=18`);
+    const tabs = (d.available_sectors || ["ALL", "PERPS", "CRYPTO", "NSE", "FX"])
+      .map((s) => `<button type="button" class="wb-chip ${s === sector ? "active" : ""}" data-mon-sec="${esc(s)}">${esc(s)}</button>`)
+      .join("");
+    const rows = (d.rows || [])
+      .map(
+        (r) =>
+          `<tr class="wb-click-row" data-sym="${esc(r.symbol)}"><td><b>${esc(r.symbol)}</b></td><td class="muted">${esc(r.venue || r.sector)}</td><td class="mono">${fmtNum(r.last, r.last < 10 ? 4 : 2)}</td><td class="mono ${clsPnl(r.change_24h_pct)}">${fmtPct(r.change_24h_pct)}</td><td class="mono">${r.funding_ann_pct ? fmtPct(r.funding_ann_pct) : "—"}</td></tr>`
+      )
+      .join("");
+    body.innerHTML = `<div class="wb-tabs" style="margin-bottom:6px">${tabs}</div><table class="tbl-compact" style="width:100%"><thead><tr><th>Symbol</th><th>Venue</th><th>Last</th><th>24H</th><th>Fund Ann</th></tr></thead><tbody>${rows}</tbody></table>`;
+    body.querySelectorAll("[data-mon-sec]").forEach((btn) =>
+      btn.addEventListener("click", () => {
+        wbState.widgetState.monSector = btn.dataset.monSec;
+        renderPerpMonitorWidget(body);
+      })
+    );
+    body.querySelectorAll(".wb-click-row").forEach((tr) =>
+      tr.addEventListener("click", () => setLinkedSymbol(tr.dataset.sym, "cyan"))
+    );
+  }
+
+  async function renderOrderBookWidget(w, body) {
+    const sym = symbolForWidget(w) || "BTCUSDT";
+    const d = await apiGet(`/api/terminal/suite/book/${encodeURIComponent(sym)}`);
+    const bids = (d.bids || []).slice(0, 6).map((b) => `<tr><td class="pos mono">${b.price}</td><td class="mono">${b.size}</td><td class="mono muted">$${Math.round(b.notional_usd || 0).toLocaleString()}</td></tr>`).join("");
+    const asks = (d.asks || []).slice(0, 6).map((a) => `<tr><td class="neg mono">${a.price}</td><td class="mono">${a.size}</td><td class="mono muted">$${Math.round(a.notional_usd || 0).toLocaleString()}</td></tr>`).join("");
+    body.innerHTML = `<div class="mono" style="font-size:11px;margin-bottom:6px"><b>${esc(sym)}</b> · Microprice <b>${d.microprice}</b> · Spread <b>${d.spread_bps} bps</b> · OBI <b>${d.obi?.obi ?? 0}</b></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <table class="tbl-compact"><thead><tr><th>Bid</th><th>Qty</th><th>Notional</th></tr></thead><tbody>${bids}</tbody></table>
+        <table class="tbl-compact"><thead><tr><th>Ask</th><th>Qty</th><th>Notional</th></tr></thead><tbody>${asks}</tbody></table>
+      </div>`;
+  }
+
+  async function renderVolSurfaceWidget(w, body) {
+    const sym = symbolForWidget(w) || "SPY";
+    const d = await apiGet(`/api/terminal/suite/ovol/${encodeURIComponent(sym)}`);
+    const rows = (d.bsm_theo_chain || [])
+      .map((c) => `<tr><td><b>${c.strike}</b></td><td class="mono">${c.iv_pct}%</td><td class="mono">${c.call_bsm_theo}</td><td class="mono">${c.put_bsm_theo}</td><td class="mono">${c.finish_prob_pct}% / ${c.touch_prob_pct}%</td></tr>`)
+      .join("");
+    body.innerHTML = `<div class="mono" style="font-size:11px;margin-bottom:6px"><b>${esc(sym)}</b> Spot ${d.spot} · RV21 <b>${d.realized_vol_21d_pct}%</b> · IV <b>${d.iv_back_pct}%</b> · VRP <b>${d.vrp_spread_pts}pts</b> (${esc(d.vrp_signal)}) · FwdVol <b>${d.forward_vol_pct}%</b> · 1σ/d <b>±${d.daily_1sigma_rule_pct}%</b></div>
+      <table class="tbl-compact" style="width:100%"><thead><tr><th>Strike</th><th>IV</th><th>Call</th><th>Put</th><th>Fin / Touch</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
+  async function renderTradingPitWidget(body) {
+    const d = await apiGet("/api/terminal/suite/pit");
+    const items = (d.posts || [])
+      .map(
+        (p) =>
+          `<div style="padding:6px 0;border-bottom:1px solid var(--border);font-size:11px"><div class="mono"><b>${esc(p.headline)}</b> <span class="pos">[Verified: ${p.quote_verification?.quote_verified ? "YES" : "NO"}]</span></div><div class="muted">${esc(p.thesis)}</div></div>`
+      )
+      .join("");
+    body.innerHTML = items || `<div class="muted mono">No Trading Pit posts yet.</div>`;
+  }
+
+  async function renderVcpScannerWidget(body) {
+    const d = await apiGet("/api/terminal/suite/vcp?scope=ALL&limit=10");
+    const rows = (d.setups || [])
+      .map(
+        (s) =>
+          `<tr class="wb-click-row" data-sym="${esc(s.symbol)}"><td><b>${esc(s.symbol)}</b></td><td class="mono">${s.pivot_price} (${fmtPct(s.dist_to_pivot_pct)})</td><td class="mono">${s.base_depth_pct}%</td><td class="mono">${s.vol_multiple}×</td><td><b>${esc(s.stage)}</b></td><td class="mono">${s.vcp_score}</td></tr>`
+      )
+      .join("");
+    body.innerHTML = `<table class="tbl-compact" style="width:100%"><thead><tr><th>Sym</th><th>Pivot (Dist)</th><th>Depth</th><th>Vol×</th><th>Stage</th><th>Score</th></tr></thead><tbody>${rows}</tbody></table>`;
+    body.querySelectorAll(".wb-click-row").forEach((tr) =>
+      tr.addEventListener("click", () => setLinkedSymbol(tr.dataset.sym, "amber"))
+    );
+  }
+
+  async function renderPropOptimizerWidget(body) {
+    const d = await apiGet("/api/terminal/suite/prop?n_sims=1000");
+    const rows = (d.tiers || [])
+      .map(
+        (t) =>
+          `<tr><td><b>${t.bullets}b</b> ($${t.risk_per_trade_usd})</td><td class="mono">${t.pass_rate_pct}%</td><td class="mono">${t.avg_trades_to_finish}</td><td class="mono">$${t.cost_per_funded_usd}</td><td class="mono">${t.funded_per_100_trades}</td><td class="mono ${clsPnl(t.expected_value_per_ticket_usd)}">$${t.expected_value_per_ticket_usd}</td></tr>`
+      )
+      .join("");
+    body.innerHTML = `<div class="mono" style="font-size:11px;margin-bottom:6px">Best: <b>${d.recommended_bullets} bullets ($${d.recommended_risk_usd}/trade)</b> · Target $${d.profit_target_usd} / DD $${d.max_drawdown_usd}</div>
+      <table class="tbl-compact" style="width:100%"><thead><tr><th>Sizing</th><th>Pass</th><th>Trds</th><th>$/Fund</th><th>F/100T</th><th>EV/Tkt</th></tr></thead><tbody>${rows}</tbody></table>`;
+  }
+
   // ==================== INIT & PUBLIC HOOKS ====================
   function bindToolbar() {
     document.querySelectorAll("#wb-layout-presets .seg-btn").forEach((b) => {
@@ -1729,6 +1840,28 @@
   }
 
   window.loadWorkbenchView = initWorkbench;
+
+  window.openWorkbenchPreset = function openWorkbenchPreset(presetKey) {
+    if (!wbState.initialized) {
+      wbState.initialized = true;
+      loadLayout();
+      renderAddMenu();
+      bindToolbar();
+    }
+    if (PRESETS[presetKey]) {
+      wbState.preset = presetKey;
+      wbState.maximizedId = null;
+      wbState.widgets = PRESETS[presetKey].map((w) => ({ ...w }));
+      saveLayout();
+      renderGrid();
+    }
+    if (typeof window.switchView === "function") {
+      window.switchView("workbench");
+    } else {
+      document.querySelector('.nav-btn[data-view="workbench"]')?.click();
+    }
+    loadAllWidgets(true);
+  };
 
   window.openWorkbenchCommand = function openWorkbenchCommand(fn, ticker) {
     if (!wbState.initialized) {
