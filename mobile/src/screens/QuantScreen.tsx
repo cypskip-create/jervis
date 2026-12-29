@@ -1,11 +1,31 @@
 import React, { useMemo, useState } from 'react';
-import { BarChart3, Calculator, Cpu, FileText, Globe, Layers, PlusCircle, ShieldAlert, SlidersHorizontal, Sparkles, TrendingUp } from 'lucide-react';
+import {
+  Activity,
+  BarChart3,
+  BookOpen,
+  Calculator,
+  Compass,
+  Cpu,
+  Database,
+  FileText,
+  Flame,
+  Globe,
+  Layers,
+  MessageSquare,
+  PlusCircle,
+  Scale,
+  ShieldAlert,
+  SlidersHorizontal,
+  Sparkles,
+  Target,
+  TrendingUp,
+} from 'lucide-react';
 import { MarketFeedBundle } from '../App';
 import { JervisApiClient } from '../lib/api';
 import { StructuredKind, StructuredOutput } from '../components/StructuredOutput';
 import { Button, ListRow, ListSection, Sheet, Skeleton, Sparkline } from '../components/ui/T3Primitives';
 
-const WORKBENCH_SYMS = ['XAUUSD', 'EURUSD', 'USDJPY', 'GBPUSD', 'BTCUSDT', 'NAS100'];
+const WORKBENCH_SYMS = ['XAUUSD', 'EURUSD', 'USDJPY', 'BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'NAS100', 'NVDA'];
 
 function fmtPx(price: number, digits?: number): string {
   if (!Number.isFinite(price) || price <= 0) return '—';
@@ -270,6 +290,62 @@ export function QuantScreen({
               tone="secondary"
               size="compact"
               fullWidth
+              onClick={() => openModule(`${sym} (${tf}) · Kronos Cone`, 'cone', () => api.getSuiteCone(sym, tf))}
+            >
+              <Activity size={13} /> Kronos Cone
+            </Button>
+            <Button
+              tone="secondary"
+              size="compact"
+              fullWidth
+              onClick={() => openModule(`${sym} (${tf}) · LRL + iFVG`, 'lrl', () => api.getLrlIfvg(sym, tf))}
+            >
+              <Target size={13} /> LRL + iFVG 1:1
+            </Button>
+            <Button
+              tone="secondary"
+              size="compact"
+              fullWidth
+              onClick={() => openModule(`${sym} · Options Vol (OVOL)`, 'ovol', () => api.getSuiteOvol(sym))}
+            >
+              <Flame size={13} /> Options Vol
+            </Button>
+            <Button
+              tone="secondary"
+              size="compact"
+              fullWidth
+              onClick={() => openModule(`${sym} · L2 Book & Tape`, 'book', () => api.getSuiteBook(sym))}
+            >
+              <BookOpen size={13} /> L2 Book &amp; BIG
+            </Button>
+            <Button
+              tone="secondary"
+              size="compact"
+              fullWidth
+              onClick={() => openModule(`${sym} · 7D VAP Profile`, 'vap', () => api.getSuiteVap(sym))}
+            >
+              <BarChart3 size={13} /> 7D VAP Profile
+            </Button>
+            <Button
+              tone="secondary"
+              size="compact"
+              fullWidth
+              onClick={() => openModule(`${sym} · OpenTape Analog`, 'analog', () => api.getSuiteAnalog(sym))}
+            >
+              <Compass size={13} /> OpenTape 6 Rules
+            </Button>
+            <Button
+              tone="secondary"
+              size="compact"
+              fullWidth
+              onClick={() => openModule(`${sym} · Position & Borrow Calc`, 'calc', () => api.getSuiteCalc({ symbol: sym }))}
+            >
+              <Scale size={13} /> Position Calc
+            </Button>
+            <Button
+              tone="secondary"
+              size="compact"
+              fullWidth
               onClick={() => openModule(`${sym} (${tf}) · Teach Markup`, 'teach', () => api.getTeachMarkup(sym, tf))}
             >
               <Layers size={13} /> Teach Markup
@@ -290,16 +366,85 @@ export function QuantScreen({
             >
               <SlidersHorizontal size={13} /> ATM TP/SL
             </Button>
+            <Button
+              tone="secondary"
+              size="compact"
+              fullWidth
+              onClick={() => openModule(`${sym} · Skeptic OOS Exam`, 'skeptic', () => api.runSkepticExam(sym))}
+            >
+              Skeptic OOS
+            </Button>
           </div>
-          <Button
-            tone="secondary"
-            size="compact"
-            fullWidth
-            onClick={() => openModule(`${sym} · Skeptic OOS Exam`, 'skeptic', () => api.runSkepticExam(sym))}
-          >
-            Run Skeptic OOS Stress Exam ({sym})
-          </Button>
         </div>
+      </ListSection>
+
+      {/* Bloomberg Terminal Pro Suite */}
+      <ListSection
+        title="Bloomberg Terminal Pro Suite"
+        footer="Hyperliquid Monitor, AI Trading Pit, Prop-Firm 2-Bullet MC, Weekly VCP Bases, Futures ORB & OpenTape."
+      >
+        <ListRow
+          icon={<BarChart3 size={15} />}
+          title="Bloomberg Monitor (MON)"
+          description="Hyperliquid 185+ perps & multi-asset live board"
+          chevron
+          onClick={() => openModule('Bloomberg Monitor (MON)', 'mon', () => api.getSuiteMon('ALL'))}
+        />
+        <ListRow
+          icon={<MessageSquare size={15} />}
+          title="AI Trading Pit (PIT)"
+          description="Cited multi-agent analyst feed & quote-verified targets"
+          chevron
+          onClick={() => openModule('AI Trading Pit (PIT)', 'pit', () => api.getSuitePit())}
+        />
+        <ListRow
+          icon={<Scale size={15} />}
+          title="Prop-Firm 2-Bullet Optimizer (PROP)"
+          description="Monte Carlo eval pass rate, payout rate & optimal bullet sizing"
+          chevron
+          onClick={() => openModule('Prop-Firm 2-Bullet Optimizer', 'prop', () => api.getSuiteProp())}
+        />
+        <ListRow
+          icon={<TrendingUp size={15} />}
+          title="Weekly VCP Base Scanner (VCP)"
+          description="10-week tightening coils, pivot proximity & breakout volume"
+          chevron
+          onClick={() => openModule('Weekly VCP Base Scanner', 'vcp', () => api.getSuiteVcp('ALL'))}
+        />
+        <ListRow
+          icon={<BookOpen size={15} />}
+          title="Futures ORB & IB Playbook (PLAYBOOK)"
+          description="7 OOS-validated NQ/ES session breakout & IB templates"
+          chevron
+          onClick={() => openModule('Futures ORB Playbook', 'playbook', () => api.getSuitePlaybook())}
+        />
+        <ListRow
+          icon={<Database size={15} />}
+          title="OpenTape Free Data Hub (OPENTAPE)"
+          description="42+ keyless trading endpoints ($0) & Firecrawl Alexandria"
+          chevron
+          onClick={() => openModule('OpenTape Free Data Hub', 'opentape', () => api.getSuiteOpentape(false))}
+        />
+        <ListRow
+          icon={<Sparkles size={15} />}
+          title="Opus Luck Bar & Focus Bandit"
+          description="Multiple-testing Sharpe hurdle & Thompson Sampling next arm"
+          chevron
+          onClick={() =>
+            openModule('Research Luck Bar & Focus Bandit', 'generic', async () => {
+              const [luck, bandit] = await Promise.all([
+                api.getResearchLuckBar(),
+                api.getResearchFocusBandit(),
+              ]);
+              return {
+                title: 'Autonomous Research Calibration',
+                summary: `Recommended next focus: ${bandit.selected_arm || bandit.next_focus || '—'} · Hurdle Sharpe: ${luck.required_sharpe ?? luck.luck_bar_sharpe ?? '—'}`,
+                luck_bar: luck,
+                focus_bandit: bandit,
+              };
+            })
+          }
+        />
       </ListSection>
 
       {/* Deterministic Risk Wall */}

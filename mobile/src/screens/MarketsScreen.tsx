@@ -3,11 +3,11 @@ import { Bell, CandlestickChart, ExternalLink, LineChart, PlusCircle, Search, Sp
 import { MarketFeedBundle, PriceAlertRule } from '../App';
 import { JervisApiClient } from '../lib/api';
 import { CandleChart, ScrubbedPoint } from '../components/CandleChart';
-import { StructuredOutput } from '../components/StructuredOutput';
+import { StructuredKind, StructuredOutput } from '../components/StructuredOutput';
 import { Button, ListRow, ListSection, SegmentedControl, Sheet, Skeleton, Sparkline } from '../components/ui/T3Primitives';
 
 type Segment = 'fx' | 'crypto' | 'nse' | 'poly' | 'news';
-type AssetTab = 'chart' | 'teach' | 'fib' | 'debate';
+type AssetTab = 'chart' | 'teach' | 'fib' | 'debate' | 'cone' | 'lrl' | 'book' | 'vap' | 'ovol' | 'analog';
 type Timeframe = 'M15' | 'H1' | 'H4' | 'D1';
 
 const WATCHLIST_KEY = 'jervis_mobile_watchlist_v1';
@@ -83,6 +83,12 @@ export function MarketsScreen({
   const [studyData, setStudyData] = useState<any>(null);
   const [loadingAsset, setLoadingAsset] = useState(false);
 
+  // Quick Bloomberg Suite Sheet (MON / PIT / VCP)
+  const [suiteTitle, setSuiteTitle] = useState('');
+  const [suiteKind, setSuiteKind] = useState<StructuredKind>('generic');
+  const [suiteData, setSuiteData] = useState<any>(null);
+  const [suiteLoading, setSuiteLoading] = useState(false);
+
   // News Reader Sheet
   const [selectedNews, setSelectedNews] = useState<any>(null);
   const [articleBody, setArticleBody] = useState<any>(null);
@@ -90,6 +96,21 @@ export function MarketsScreen({
 
   // Polymarket Contract Sheet
   const [selectedPoly, setSelectedPoly] = useState<any>(null);
+
+  const openSuite = async (title: string, kind: StructuredKind, loader: () => Promise<any>) => {
+    setSuiteTitle(title);
+    setSuiteKind(kind);
+    setSuiteData(null);
+    setSuiteLoading(true);
+    try {
+      setSuiteData(await loader());
+    } catch (e: any) {
+      setSuiteKind('markdown');
+      setSuiteData(`**Error:** ${e.message}`);
+    } finally {
+      setSuiteLoading(false);
+    }
+  };
 
   const mkts = bundle.markets || {};
   const liveTicks = bundle.liveTicks || {};
@@ -201,6 +222,12 @@ export function MarketsScreen({
       if (nextTab === 'teach') setStudyData(await api.getTeachMarkup(selectedQuote.symbol, tf));
       if (nextTab === 'fib') setStudyData(await api.getZeiiermanFib(selectedQuote.symbol, tf));
       if (nextTab === 'debate') setStudyData(await api.runDebate(selectedQuote.symbol));
+      if (nextTab === 'cone') setStudyData(await api.getSuiteCone(selectedQuote.symbol, tf === 'M15' ? 'H1' : tf));
+      if (nextTab === 'lrl') setStudyData(await api.getLrlIfvg(selectedQuote.symbol, tf));
+      if (nextTab === 'book') setStudyData(await api.getSuiteBook(selectedQuote.symbol));
+      if (nextTab === 'vap') setStudyData(await api.getSuiteVap(selectedQuote.symbol));
+      if (nextTab === 'ovol') setStudyData(await api.getSuiteOvol(selectedQuote.symbol));
+      if (nextTab === 'analog') setStudyData(await api.getSuiteAnalog(selectedQuote.symbol));
     } catch (e: any) {
       setStudyData({ error: e.message });
     } finally {
@@ -363,6 +390,38 @@ export function MarketsScreen({
           })}
         </div>
       )}
+
+      {/* Quick Bloomberg Pro Suite Strip */}
+      <div className="t3-chips" aria-label="Bloomberg Pro Suite">
+        <button
+          type="button"
+          className="t3-chip t3-mono"
+          onClick={() => openSuite('Bloomberg Monitor (MON)', 'mon', () => api.getSuiteMon('ALL'))}
+        >
+          MON Perps
+        </button>
+        <button
+          type="button"
+          className="t3-chip t3-mono"
+          onClick={() => openSuite('AI Trading Pit (PIT)', 'pit', () => api.getSuitePit())}
+        >
+          AI Pit
+        </button>
+        <button
+          type="button"
+          className="t3-chip t3-mono"
+          onClick={() => openSuite('Weekly VCP Bases (VCP)', 'vcp', () => api.getSuiteVcp('ALL'))}
+        >
+          VCP Bases
+        </button>
+        <button
+          type="button"
+          className="t3-chip t3-mono"
+          onClick={() => openSuite('Futures ORB Playbook', 'playbook', () => api.getSuitePlaybook())}
+        >
+          ORB Playbook
+        </button>
+      </div>
 
       <SegmentedControl
         value={seg}
@@ -574,16 +633,49 @@ export function MarketsScreen({
         }
         stickyTop={
           selectedQuote && (
-            <SegmentedControl
-              value={assetTab}
-              onChange={(v) => void switchAssetTab(v)}
-              options={[
-                { id: 'chart', label: 'Chart & DES' },
-                { id: 'teach', label: 'Teach' },
-                { id: 'fib', label: 'Fib + Delta' },
-                { id: 'debate', label: '4-Agent Debate' },
-              ]}
-            />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <SegmentedControl
+                value={(['chart', 'teach', 'fib', 'debate'].includes(assetTab) ? assetTab : 'chart') as 'chart' | 'teach' | 'fib' | 'debate'}
+                onChange={(v) => void switchAssetTab(v)}
+                options={[
+                  { id: 'chart', label: 'Chart & DES' },
+                  { id: 'teach', label: 'Teach' },
+                  { id: 'fib', label: 'Fib + Delta' },
+                  { id: 'debate', label: '4-Agent' },
+                ]}
+              />
+              <div className="t3-chips">
+                {(
+                  [
+                    ['cone', 'Kronos Cone'],
+                    ['lrl', 'LRL + iFVG'],
+                    ['book', 'L2 Book'],
+                    ['vap', '7D VAP'],
+                    ['ovol', 'Options Vol'],
+                    ['analog', 'OpenTape'],
+                  ] as [AssetTab, string][]
+                ).map(([tabId, label]) => (
+                  <button
+                    key={tabId}
+                    type="button"
+                    className="t3-chip t3-mono"
+                    style={
+                      assetTab === tabId
+                        ? {
+                            background: 'var(--color-prominent-action)',
+                            color: 'var(--color-prominent-action-foreground)',
+                            borderColor: 'transparent',
+                            fontWeight: 700,
+                          }
+                        : undefined
+                    }
+                    onClick={() => void switchAssetTab(tabId)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
           )
         }
       >
@@ -808,7 +900,19 @@ export function MarketsScreen({
                 </div>
               ) : (
                 <StructuredOutput
-                  kind={assetTab === 'debate' ? 'debate' : assetTab === 'teach' ? 'teach' : assetTab === 'fib' ? 'fib' : 'generic'}
+                  kind={
+                    assetTab === 'debate' ||
+                    assetTab === 'teach' ||
+                    assetTab === 'fib' ||
+                    assetTab === 'cone' ||
+                    assetTab === 'lrl' ||
+                    assetTab === 'book' ||
+                    assetTab === 'vap' ||
+                    assetTab === 'ovol' ||
+                    assetTab === 'analog'
+                      ? assetTab
+                      : 'generic'
+                  }
                   data={studyData}
                 />
               )
@@ -987,6 +1091,18 @@ export function MarketsScreen({
             </>
           );
         })()}
+      </Sheet>
+
+      {/* Quick Bloomberg Pro Suite Sheet (MON / PIT / VCP / Playbook) */}
+      <Sheet open={!!suiteTitle} onClose={() => setSuiteTitle('')} title={suiteTitle}>
+        {suiteLoading ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <Skeleton height={86} radius={16} />
+            <Skeleton height={130} radius={16} />
+          </div>
+        ) : (
+          <StructuredOutput kind={suiteKind} data={suiteData} />
+        )}
       </Sheet>
     </>
   );

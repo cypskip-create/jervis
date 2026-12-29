@@ -12,7 +12,24 @@ interface Entry {
   text?: string;
 }
 
-const QUICK_COMMANDS = ['WALL', 'MORN', 'MAJORS', 'BOTSLAB', 'PMBOT', 'MEME', 'COT', 'VIXC', 'DEPLOY'];
+const QUICK_COMMANDS = [
+  'MON',
+  'PIT',
+  'CONE',
+  'LRL',
+  'OVOL',
+  'VCP',
+  'PROP',
+  'PLAYBOOK',
+  'OPENTAPE',
+  'WALL',
+  'MORN',
+  'MAJORS',
+  'PMBOT',
+  'SPLIT',
+  'TAILNO',
+  'MEME',
+];
 const COPILOT_PROMPTS = [
   'Portfolio risk summary',
   'Analyze my open positions',
@@ -42,7 +59,7 @@ export function ComposerSheet({
       id: 0,
       role: 'assistant',
       kind: 'markdown',
-      data: 'Type any ticker (`XAUUSD`, `SCOM`, `BTCUSDT`) for live autocomplete, tap a quick command above, or switch to **Ask Jervis**.',
+      data: 'Type any ticker (`XAUUSD`, `BTCUSDT CONE`, `NVDA OVOL`, `NAS100 LRL`), tap a quick command above, or switch to **Ask Jervis**.',
     },
   ]);
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -102,7 +119,20 @@ export function ComposerSheet({
           data = ans;
         }
       } else {
-        const up = text.toUpperCase();
+        const up = text.toUpperCase().replace(/\s+/g, ' ').trim();
+        const toks = up.split(' ');
+        const first = toks[0] || '';
+        const last = toks[toks.length - 1] || '';
+        const hasTwo = toks.length >= 2;
+        const symArg = hasTwo
+          ? ['MON', 'VCP', 'BOOK', 'BIG', 'VAP', 'HVT', 'BETA', 'SEAG', 'CALC', 'OVOL', 'VOLSURF', 'CONE', 'KRONOS', 'ANALOG', 'LRL', 'IFVG'].includes(first)
+            ? toks[1]
+            : first
+          : '';
+        const fnKey = hasTwo && ['BOOK', 'BIG', 'VAP', 'HVT', 'BETA', 'SEAG', 'CALC', 'OVOL', 'VOLSURF', 'CONE', 'KRONOS', 'ANALOG', 'LRL', 'IFVG'].includes(last)
+          ? last
+          : first;
+
         if (up === 'MORN' || up === 'MORNING') {
           const r = await api.getMorningSheet();
           kind = 'markdown';
@@ -110,6 +140,60 @@ export function ComposerSheet({
         } else if (up === 'WALL') {
           kind = 'wall';
           data = await api.getWallStatus();
+        } else if (fnKey === 'MON' || fnKey === 'MONITOR') {
+          kind = 'mon';
+          data = await api.getSuiteMon(symArg || 'ALL');
+        } else if (fnKey === 'BOOK' || fnKey === 'BIG') {
+          kind = 'book';
+          data = await api.getSuiteBook(symArg || 'BTCUSDT');
+        } else if (fnKey === 'VAP') {
+          kind = 'vap';
+          data = await api.getSuiteVap(symArg || 'BTCUSDT');
+        } else if (fnKey === 'OVOL' || fnKey === 'VOLSURF') {
+          kind = 'ovol';
+          data = await api.getSuiteOvol(symArg || 'SPY');
+        } else if (fnKey === 'PIT') {
+          kind = 'pit';
+          data = await api.getSuitePit();
+        } else if (fnKey === 'PROP') {
+          kind = 'prop';
+          data = await api.getSuiteProp();
+        } else if (fnKey === 'VCP') {
+          kind = 'vcp';
+          data = await api.getSuiteVcp(symArg || 'ALL');
+        } else if (fnKey === 'PLAYBOOK' || fnKey === 'ORB') {
+          kind = 'playbook';
+          data = await api.getSuitePlaybook();
+        } else if (fnKey === 'OPENTAPE') {
+          kind = 'opentape';
+          data = await api.getSuiteOpentape(false);
+        } else if (fnKey === 'LRL' || fnKey === 'IFVG') {
+          kind = 'lrl';
+          data = await api.getLrlIfvg(symArg || 'NAS100', 'M15');
+        } else if (fnKey === 'CONE' || fnKey === 'KRONOS') {
+          kind = 'cone';
+          data = await api.getSuiteCone(symArg || 'BTCUSDT');
+        } else if (fnKey === 'ANALOG') {
+          kind = 'analog';
+          data = await api.getSuiteAnalog(symArg || 'BTCUSDT');
+        } else if (fnKey === 'CALC') {
+          kind = 'calc';
+          data = await api.getSuiteCalc({ symbol: symArg || 'BTCUSDT' });
+        } else if (fnKey === 'HVT') {
+          kind = 'generic';
+          data = await api.getSuiteHvt(symArg || 'BTCUSDT');
+        } else if (fnKey === 'BETA') {
+          kind = 'generic';
+          data = await api.getSuiteBeta(symArg || 'ETHUSDT');
+        } else if (fnKey === 'SEAG') {
+          kind = 'generic';
+          data = await api.getSuiteSeag(symArg || 'BTCUSDT');
+        } else if (up === 'SPLIT' || up === 'SPLITTRIM') {
+          kind = 'split_trim';
+          data = await api.getPolySplitTrim();
+        } else if (up === 'TAILNO' || up === 'TAIL') {
+          kind = 'tail_no';
+          data = await api.getPolyTailNo();
         } else if (up === 'MAJORS' || up === 'CRYPTOBOT' || up === 'FUNDARB') {
           kind = 'majors';
           data = await api.scanCryptoMajors();

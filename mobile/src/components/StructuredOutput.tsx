@@ -16,6 +16,21 @@ export type StructuredKind =
   | 'fib'
   | 'atm'
   | 'skeptic'
+  | 'mon'
+  | 'book'
+  | 'vap'
+  | 'ovol'
+  | 'pit'
+  | 'prop'
+  | 'vcp'
+  | 'lrl'
+  | 'cone'
+  | 'analog'
+  | 'playbook'
+  | 'opentape'
+  | 'calc'
+  | 'split_trim'
+  | 'tail_no'
   | 'generic';
 
 function humanizeKey(k: string): string {
@@ -189,6 +204,8 @@ function WallView({ data }: { data: any }) {
     ['Daily Profit Lock', rules.daily_profit_goal_lock_pct ? `${rules.daily_profit_goal_lock_pct}%` : 'Disabled'],
     ['HMM Stress Halt', `${Math.round((rules.max_hmm_stress_prob ?? 0.85) * 100)}%`],
     ['Max Marginal CVaR', `${rules.max_marginal_cvar_pct ?? 3}%`],
+    ['Stepped DD Brake', rules.enable_stepped_dd_brake !== false ? '5%→0.5× · 10%→0.25× · 15%→0×' : 'Off'],
+    ['Fat-Finger Guard', `${rules.max_order_size_multiple ?? 3}× median · ${rules.promotion_cooldown_hours ?? 24}h cool`],
     ['Live MT5 EAs Insulated', data?.apply_to_live_mt5_eas ? 'No (Guarded)' : 'Yes (Protected)'],
   ];
 
@@ -1480,6 +1497,965 @@ function GenericDataView({ data }: { data: any }) {
   );
 }
 
+/** 6. Bloomberg Monitor (MON) — Hyperliquid Perps & Multi-Asset */
+function PerpMonitorView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const rows: any[] = Array.isArray(d.rows) ? d.rows : [];
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-struct-card">
+        <div className="t3-struct-head">
+          <div>
+            <div className="t3-struct-title">Bloomberg Monitor · {d.sector || 'ALL'}</div>
+            <div className="t3-struct-sub">
+              {rows.length} of {d.total_universe ?? rows.length} instruments (Hyperliquid + Hub)
+            </div>
+          </div>
+          <span className="t3-pill t3-pill-info t3-mono">MON</span>
+        </div>
+        <div className="t3-md-table-wrap" style={{ border: 'none', borderRadius: 0 }}>
+          <table className="t3-md-table t3-mono">
+            <thead>
+              <tr>
+                <th>Symbol</th>
+                <th style={{ textAlign: 'right' }}>Last</th>
+                <th style={{ textAlign: 'right' }}>24H%</th>
+                <th style={{ textAlign: 'right' }}>Fund Ann</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.slice(0, 24).map((r, i) => {
+                const chg = Number(r.change_24h_pct ?? 0);
+                const fr = Number(r.funding_ann_pct ?? 0);
+                return (
+                  <tr key={r.symbol || i}>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{r.symbol}</div>
+                      <div style={{ fontSize: 10, color: 'var(--color-foreground-muted)' }}>{r.venue || r.sector}</div>
+                    </td>
+                    <td style={{ textAlign: 'right' }}>{fmtScalar(r.last)}</td>
+                    <td style={{ textAlign: 'right', color: chg >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)', fontWeight: 600 }}>
+                      {chg >= 0 ? '+' : ''}
+                      {chg.toFixed(2)}%
+                    </td>
+                    <td style={{ textAlign: 'right', color: fr > 15 ? 'var(--color-warning-foreground)' : 'var(--color-foreground-secondary)' }}>
+                      {fr !== 0 ? `${fr.toFixed(1)}%` : '—'}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 7. L2 Order Book & Large Trade Prints (BOOK / BIG) */
+function OrderBookView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const bids: any[] = Array.isArray(d.bids) ? d.bids : [];
+  const asks: any[] = Array.isArray(d.asks) ? d.asks : [];
+  const trades: any[] = Array.isArray(d.large_trades) ? d.large_trades : [];
+  const obi = Number(d.obi ?? 0);
+  const rowsCount = Math.min(8, Math.max(bids.length, asks.length));
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-hero-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div>
+            <div className="t3-hero-label">{d.symbol || 'Instrument'} · L2 Order Book</div>
+            <div className="t3-hero-value t3-mono" style={{ marginTop: 2 }}>
+              {fmtScalar(d.microprice ?? d.best_bid)}
+            </div>
+          </div>
+          <span className={`t3-pill t3-mono ${obi > 0.1 ? 't3-pill-pos' : obi < -0.1 ? 't3-pill-neg' : 't3-pill-neutral'}`}>
+            OBI {obi >= 0 ? '+' : ''}
+            {(obi * 100).toFixed(0)}%
+          </span>
+        </div>
+        <div className="t3-hero-stats">
+          <div>
+            <div className="t3-stat-k">Best Bid</div>
+            <div className="t3-stat-v t3-mono" style={{ color: 'var(--color-connected)' }}>{fmtScalar(d.best_bid)}</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">Best Ask</div>
+            <div className="t3-stat-v t3-mono" style={{ color: 'var(--color-danger-foreground)' }}>{fmtScalar(d.best_ask)}</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">Spread</div>
+            <div className="t3-stat-v t3-mono">{fmtScalar(d.spread_bps)} bps</div>
+          </div>
+        </div>
+      </div>
+
+      {rowsCount > 0 && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head">
+            <div className="t3-struct-title">Depth Ladder (Top {rowsCount})</div>
+            <span className="t3-struct-sub t3-mono">{d.source || 'L2'}</span>
+          </div>
+          <div className="t3-md-table-wrap" style={{ border: 'none', borderRadius: 0 }}>
+            <table className="t3-md-table t3-mono">
+              <thead>
+                <tr>
+                  <th>Bid Sz</th>
+                  <th style={{ textAlign: 'right' }}>Bid</th>
+                  <th style={{ textAlign: 'right' }}>Ask</th>
+                  <th style={{ textAlign: 'right' }}>Ask Sz</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Array.from({ length: rowsCount }).map((_, i) => (
+                  <tr key={i}>
+                    <td style={{ color: 'var(--color-foreground-muted)' }}>{bids[i] ? fmtScalar(bids[i].size) : '—'}</td>
+                    <td style={{ textAlign: 'right', color: 'var(--color-connected)', fontWeight: 600 }}>
+                      {bids[i] ? fmtScalar(bids[i].price) : '—'}
+                    </td>
+                    <td style={{ textAlign: 'right', color: 'var(--color-danger-foreground)', fontWeight: 600 }}>
+                      {asks[i] ? fmtScalar(asks[i].price) : '—'}
+                    </td>
+                    <td style={{ textAlign: 'right', color: 'var(--color-foreground-muted)' }}>
+                      {asks[i] ? fmtScalar(asks[i].size) : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {trades.length > 0 && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head">
+            <div className="t3-struct-title">Largest Prints (BIG Tape)</div>
+            <span className="t3-pill t3-pill-neutral">{trades.length}</span>
+          </div>
+          <div className="t3-struct-list">
+            {trades.slice(0, 6).map((t, i) => (
+              <div key={i} className="t3-struct-item">
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <span className={`t3-pill ${t.side === 'BUY' ? 't3-pill-pos' : 't3-pill-neg'}`}>{t.side}</span>
+                  <span className="t3-mono" style={{ fontSize: 12.5, fontWeight: 600 }}>{fmtScalar(t.price)}</span>
+                </div>
+                <span className="t3-mono" style={{ fontSize: 12, color: 'var(--color-foreground-secondary)' }}>
+                  ${Math.round(Number(t.notional_usd || 0)).toLocaleString()}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 8. 7-Day Volume-at-Price Profile (VAP) */
+function VapView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const profile: any[] = Array.isArray(d.profile) ? d.profile : [];
+  if (d.available === false || profile.length === 0) {
+    return (
+      <div className="t3-struct-card">
+        <div className="t3-struct-head"><span className="t3-struct-sub">Insufficient bars for Volume-at-Price profile.</span></div>
+      </div>
+    );
+  }
+  const maxShare = Math.max(1, ...profile.map((p) => Number(p.share_pct ?? 0)));
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-hero-card">
+        <div className="t3-hero-label">{d.symbol} · 7-Day Volume-at-Price ({d.bars_used} H1 bars)</div>
+        <div className="t3-hero-stats">
+          <div>
+            <div className="t3-stat-k">VAL (70%)</div>
+            <div className="t3-stat-v t3-mono">{fmtScalar(d.val)}</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">VPOC</div>
+            <div className="t3-stat-v t3-mono" style={{ color: 'var(--color-primary-text)' }}>{fmtScalar(d.vpoc)}</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">VAH (70%)</div>
+            <div className="t3-stat-v t3-mono">{fmtScalar(d.vah)}</div>
+          </div>
+        </div>
+      </div>
+      <div className="t3-struct-card">
+        <div className="t3-struct-head">
+          <div className="t3-struct-title">Price-Volume Distribution</div>
+          <span className="t3-struct-sub">Green = net buy Δ</span>
+        </div>
+        <div className="t3-struct-list">
+          {[...profile].reverse().slice(0, 14).map((p, i) => {
+            const w = Math.max(4, Math.round((Number(p.share_pct ?? 0) / maxShare) * 100));
+            const posDelta = Number(p.delta ?? 0) >= 0;
+            return (
+              <div key={i} className="t3-fib-band-row" style={p.is_vpoc ? { background: 'var(--color-row-hover)' } : undefined}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5 }} className="t3-mono">
+                  <span style={{ fontWeight: p.is_vpoc ? 700 : 500 }}>
+                    {fmtScalar(p.price_mid)}{p.is_vpoc ? ' · VPOC' : p.in_value_area ? ' · VA' : ''}
+                  </span>
+                  <span style={{ color: posDelta ? 'var(--color-connected)' : 'var(--color-danger-foreground)' }}>
+                    {Number(p.share_pct ?? 0).toFixed(1)}%
+                  </span>
+                </div>
+                <div className="t3-delta-track">
+                  <div
+                    className="t3-delta-fill"
+                    style={{
+                      width: `${w}%`,
+                      left: 0,
+                      background: p.is_vpoc ? 'var(--color-primary-text)' : posDelta ? 'var(--color-connected)' : 'var(--color-danger-foreground)',
+                    }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 9. Options Volatility Desk & BSM Theo Chain (OVOL) */
+function OptionsVolView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const chain: any[] = Array.isArray(d.bsm_theo_chain) ? d.bsm_theo_chain : [];
+  const vrpSig = String(d.vrp_signal || 'FAIR_VOL');
+  const vrpCls = vrpSig.includes('SELL') ? 't3-pill-pos' : vrpSig.includes('BUY') ? 't3-pill-warn' : 't3-pill-neutral';
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-hero-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+          <div>
+            <div className="t3-hero-label">{d.symbol} · Options Vol Desk (OVOL)</div>
+            <div className="t3-hero-value t3-mono" style={{ marginTop: 2 }}>
+              ±{fmtScalar(d.daily_1sigma_rule_pct)}% / day
+            </div>
+          </div>
+          <span className={`t3-pill ${vrpCls}`}>{vrpSig.replace(/_/g, ' ')}</span>
+        </div>
+        <div className="t3-hero-stats">
+          <div>
+            <div className="t3-stat-k">RV21 / IV30</div>
+            <div className="t3-stat-v t3-mono">{d.realized_vol_21d_pct}% / {d.iv_back_pct}%</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">VRP Spread</div>
+            <div className="t3-stat-v t3-mono">{Number(d.vrp_spread_pts ?? 0) >= 0 ? '+' : ''}{d.vrp_spread_pts} pts</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">Fwd Vol</div>
+            <div className="t3-stat-v t3-mono">{d.forward_vol_pct}%</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="t3-struct-card">
+        <div className="t3-kv-grid">
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">Term Structure</span>
+            <span className="t3-kv-v">{String(d.term_structure || 'FLAT').replace(/_/g, ' ')}</span>
+          </div>
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">1D Event Move</span>
+            <span className="t3-kv-v t3-mono">±{d.event_single_day_move_pct}%</span>
+          </div>
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">30D 1σ Range</span>
+            <span className="t3-kv-v t3-mono">
+              {Array.isArray(d.expected_range_band) ? `${fmtScalar(d.expected_range_band[0])}–${fmtScalar(d.expected_range_band[1])}` : '—'}
+            </span>
+          </div>
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">Strike Odds &gt;ATM</span>
+            <span className="t3-kv-v t3-mono">{d.implied_odds_between_strikes_pct}%</span>
+          </div>
+        </div>
+      </div>
+
+      {chain.length > 0 && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head">
+            <div className="t3-struct-title">BSM Theo Chain (Touch vs Finish)</div>
+          </div>
+          <div className="t3-md-table-wrap" style={{ border: 'none', borderRadius: 0 }}>
+            <table className="t3-md-table t3-mono">
+              <thead>
+                <tr>
+                  <th>Strike</th>
+                  <th style={{ textAlign: 'right' }}>Call</th>
+                  <th style={{ textAlign: 'right' }}>Put</th>
+                  <th style={{ textAlign: 'right' }}>Fin%</th>
+                  <th style={{ textAlign: 'right' }}>Tch%</th>
+                </tr>
+              </thead>
+              <tbody>
+                {chain.map((c, i) => (
+                  <tr key={i}>
+                    <td style={{ fontWeight: 600 }}>{fmtScalar(c.strike)}</td>
+                    <td style={{ textAlign: 'right', color: 'var(--color-connected)' }}>{fmtScalar(c.call_bsm_theo)}</td>
+                    <td style={{ textAlign: 'right', color: 'var(--color-danger-foreground)' }}>{fmtScalar(c.put_bsm_theo)}</td>
+                    <td style={{ textAlign: 'right' }}>{c.finish_prob_pct}%</td>
+                    <td style={{ textAlign: 'right', fontWeight: 600 }}>{c.touch_prob_pct}%</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 10. AI Trading Pit (PIT) — Cited Analyst Feed + Jervis PT Monitor */
+function TradingPitView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const monitor: any[] = Array.isArray(d.market_monitor) ? d.market_monitor : [];
+  const posts: any[] = Array.isArray(d.posts) ? d.posts : [];
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {monitor.length > 0 && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head">
+            <div className="t3-struct-title">Jervis PT Market Monitor</div>
+            <span className="t3-pill t3-pill-info t3-mono">PIT</span>
+          </div>
+          <div className="t3-struct-list">
+            {monitor.map((m, i) => {
+              const up = Number(m.implied_upside_pct ?? 0);
+              return (
+                <div key={m.symbol || i} className="t3-struct-item">
+                  <div>
+                    <div className="t3-struct-title t3-mono">{m.symbol} · {fmtScalar(m.last)}</div>
+                    <div className="t3-struct-sub t3-mono">PT {fmtScalar(m.jervis_pt)} · {m.regime}</div>
+                  </div>
+                  <span className={`t3-pill t3-mono ${up >= 0 ? 't3-pill-pos' : 't3-pill-neg'}`}>
+                    {up >= 0 ? '+' : ''}{up.toFixed(1)}%
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {posts.map((p, i) => {
+        const verified = !!p.quote_verification?.quote_verified;
+        return (
+          <div key={p.post_id || i} className="t3-struct-card" style={{ padding: 12, gap: 6 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <span className="t3-pill t3-pill-info">{p.agent_role} · {p.symbol}</span>
+              <span className={`t3-pill ${verified ? 't3-pill-pos' : 't3-pill-warn'}`}>
+                {verified ? 'Quote Verified' : 'Unverified'}
+              </span>
+            </div>
+            <div style={{ fontSize: 13, fontWeight: 700, lineHeight: 1.32 }}>{p.headline}</div>
+            <div style={{ fontSize: 12, color: 'var(--color-foreground-secondary)', lineHeight: 1.45 }}>{p.thesis}</div>
+            {Array.isArray(p.citations) && p.citations[0] && (
+              <div style={{ fontSize: 11, color: 'var(--color-foreground-muted)', borderLeft: '2px solid var(--color-primary-text)', paddingLeft: 8 }}>
+                “{p.citations[0].quote}” — {p.citations[0].source}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 11. Prop-Firm 2-Bullet Monte Carlo Optimizer (PROP) */
+function PropFirmView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const tiers: any[] = Array.isArray(d.tiers) ? d.tiers : [];
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-hero-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <div>
+            <div className="t3-hero-label">Prop-Firm Eval Optimizer ({d.simulations_per_tier ?? 1500} MC sims)</div>
+            <div className="t3-hero-value t3-mono" style={{ marginTop: 2 }}>
+              {d.recommended_bullets ?? 2} Bullets · ${fmtScalar(d.recommended_risk_usd)}/trade
+            </div>
+          </div>
+          <span className="t3-pill t3-pill-pos">OPTIMAL</span>
+        </div>
+        {d.rule_of_thumb && (
+          <div style={{ fontSize: 12, color: 'var(--color-foreground-secondary)', lineHeight: 1.45 }}>
+            {d.rule_of_thumb}
+          </div>
+        )}
+      </div>
+
+      {tiers.length > 0 && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head">
+            <div className="t3-struct-title">Bullet Sizing Comparison</div>
+            <span className="t3-struct-sub t3-mono">Target ${fmtScalar(d.profit_target_usd)} · DD ${fmtScalar(d.max_drawdown_usd)}</span>
+          </div>
+          <div className="t3-md-table-wrap" style={{ border: 'none', borderRadius: 0 }}>
+            <table className="t3-md-table t3-mono">
+              <thead>
+                <tr>
+                  <th>Bullets</th>
+                  <th style={{ textAlign: 'right' }}>Pass%</th>
+                  <th style={{ textAlign: 'right' }}>Pay%</th>
+                  <th style={{ textAlign: 'right' }}>Cost/Fnd</th>
+                  <th style={{ textAlign: 'right' }}>EV/Tkt</th>
+                </tr>
+              </thead>
+              <tbody>
+                {tiers.map((t, i) => {
+                  const isRec = t.bullets === d.recommended_bullets;
+                  return (
+                    <tr key={i} style={isRec ? { background: 'var(--color-connected-bg)' } : undefined}>
+                      <td style={{ fontWeight: isRec ? 700 : 500 }}>{t.bullets}× (${t.risk_per_trade_usd})</td>
+                      <td style={{ textAlign: 'right' }}>{t.pass_rate_pct}%</td>
+                      <td style={{ textAlign: 'right' }}>{t.payout_rate_pct}%</td>
+                      <td style={{ textAlign: 'right' }}>${fmtScalar(t.cost_per_funded_usd)}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 600, color: Number(t.expected_value_per_ticket_usd) >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)' }}>
+                        {Number(t.expected_value_per_ticket_usd) >= 0 ? '+' : ''}${fmtScalar(t.expected_value_per_ticket_usd)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 12. Weekly VCP Base-Breakout Scanner (VCP) */
+function VcpScannerView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const setups: any[] = Array.isArray(d.setups) ? d.setups : [];
+  return (
+    <div className="t3-struct-card">
+      <div className="t3-struct-head">
+        <div>
+          <div className="t3-struct-title">Weekly VCP Base Scanner · {d.scope || 'ALL'}</div>
+          <div className="t3-struct-sub">10-week tightening coil &amp; breakout proximity</div>
+        </div>
+        <span className="t3-pill t3-pill-info">{setups.length}</span>
+      </div>
+      <div className="t3-struct-list">
+        {setups.slice(0, 15).map((s, i) => {
+          const stg = String(s.stage || '');
+          const cls = stg === 'BREAKOUT_TRIGGERED' ? 't3-pill-pos' : stg === 'TIGHTENING_COIL' ? 't3-pill-info' : 't3-pill-neutral';
+          return (
+            <div key={s.symbol || i} className="t3-struct-item">
+              <div style={{ minWidth: 0 }}>
+                <div className="t3-struct-title t3-mono">
+                  {s.symbol} · Pivot {fmtScalar(s.pivot_price)} ({Number(s.dist_to_pivot_pct) >= 0 ? '+' : ''}{s.dist_to_pivot_pct}%)
+                </div>
+                <div className="t3-struct-sub t3-mono">
+                  Depth {s.base_depth_pct}% · Coil {s.coil_contraction_ratio} · Vol {s.vol_multiple}× · Score {s.vcp_score}
+                </div>
+              </div>
+              <span className={`t3-pill ${cls}`}>{stg.replace(/_/g, ' ')}</span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** 13. LRL + iFVG 1:1 Condition Dashboard (LRL) */
+function LrlIfvgView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  if (d.available === false) {
+    return (
+      <div className="t3-struct-card">
+        <div className="t3-struct-head"><span className="t3-struct-sub">Insufficient bars for LRL + iFVG model.</span></div>
+      </div>
+    );
+  }
+  const verdict = String(d.verdict || 'WAIT').toUpperCase();
+  const dir = String(d.direction || 'NONE').toUpperCase();
+  const conds: any[] = Array.isArray(d.condition_dashboard) ? d.condition_dashboard : [];
+  const rules: string[] = Array.isArray(d.management_rules) ? d.management_rules : [];
+  const isEntry = verdict.includes('ENTRY') || verdict.includes('READY') || verdict.includes('LONG') || verdict.includes('SHORT');
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-hero-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <div>
+            <div className="t3-hero-label">{d.symbol} · {d.model || 'LRL + iFVG 1:1'}</div>
+            <div className="t3-hero-value" style={{ marginTop: 2, color: dir === 'LONG' ? 'var(--color-connected)' : dir === 'SHORT' ? 'var(--color-danger-foreground)' : undefined }}>
+              {verdict.replace(/_/g, ' ')}
+            </div>
+          </div>
+          <span className={`t3-pill ${isEntry ? 't3-pill-pos' : 't3-pill-warn'} t3-mono`}>
+            {d.conditions_met ?? 0}/{conds.length || 5} Met
+          </span>
+        </div>
+        <div className="t3-rr-grid">
+          <div className="t3-rr-cell">
+            <span className="t3-kv-k">Entry</span>
+            <span className="t3-kv-v t3-mono">{fmtScalar(d.entry)}</span>
+          </div>
+          <div className="t3-rr-cell">
+            <span className="t3-kv-k">Stop Loss</span>
+            <span className="t3-kv-v t3-mono" style={{ color: 'var(--color-danger-foreground)' }}>{fmtScalar(d.stop_loss)}</span>
+          </div>
+          <div className="t3-rr-cell">
+            <span className="t3-kv-k">1:1 Target</span>
+            <span className="t3-kv-v t3-mono" style={{ color: 'var(--color-connected)' }}>{fmtScalar(d.target_1to1)}</span>
+          </div>
+          <div className="t3-rr-cell">
+            <span className="t3-kv-k">LRL Magnet</span>
+            <span className="t3-kv-v t3-mono">{fmtScalar(d.lrl_destination)}</span>
+          </div>
+        </div>
+      </div>
+
+      {conds.length > 0 && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head"><div className="t3-struct-title">5-Point Setup Checklist</div></div>
+          <div className="t3-struct-list">
+            {conds.map((c, i) => (
+              <div key={i} className="t3-struct-item">
+                <div>
+                  <div className="t3-struct-title">{c.condition || c.name || `Rule ${i + 1}`}</div>
+                  {c.detail && <div className="t3-struct-sub">{c.detail}</div>}
+                </div>
+                <span className={`t3-pill ${c.passed ? 't3-pill-pos' : 't3-pill-neutral'}`}>
+                  {c.passed ? 'PASS' : 'WAIT'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {rules.length > 0 && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head"><div className="t3-struct-title">Execution Rules</div></div>
+          <div className="t3-struct-list">
+            {rules.map((r, i) => (
+              <div key={i} className="t3-struct-item"><span className="t3-struct-sub">{r}</span></div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 14. Kronos 100-Path Probabilistic Candle Cone (CONE) */
+function KronosConeView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  if (d.available === false) {
+    return (
+      <div className="t3-struct-card">
+        <div className="t3-struct-head"><span className="t3-struct-sub">Insufficient bars for Kronos Cone simulation.</span></div>
+      </div>
+    );
+  }
+  const action = String(d.action || 'SKIP').toUpperCase();
+  const pUp = Math.round(Number(d.p_up ?? 0.5) * 100);
+  const regime = String(d.regime || 'NEUTRAL').toUpperCase();
+  const bracket = d.best_bracket || {};
+  const rng80 = Array.isArray(d.range_80_pct) ? d.range_80_pct : null;
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-hero-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+          <div>
+            <div className="t3-hero-label">
+              {d.symbol || 'Asset'} · Kronos {d.n_paths ?? 100}-Path Cone ({d.horizon_bars ?? 24} bars)
+            </div>
+            <div className="t3-hero-value" style={{ marginTop: 2, color: action === 'LONG' ? 'var(--color-connected)' : action === 'SHORT' ? 'var(--color-danger-foreground)' : undefined }}>
+              {action} · {regime}
+            </div>
+          </div>
+          <span className={`t3-pill t3-mono ${action === 'LONG' ? 't3-pill-pos' : action === 'SHORT' ? 't3-pill-neg' : 't3-pill-warn'}`}>
+            Size {fmtScalar(d.size_multiplier)}×
+          </span>
+        </div>
+
+        {/* P(up) vs P(down) bar */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11 }} className="t3-mono">
+            <span style={{ color: 'var(--color-connected)', fontWeight: 600 }}>P(up) {pUp}%</span>
+            <span style={{ color: 'var(--color-danger-foreground)', fontWeight: 600 }}>P(down) {100 - pUp}%</span>
+          </div>
+          <div className="t3-split-bar">
+            <div style={{ width: `${Math.max(4, Math.min(96, pUp))}%`, background: 'var(--color-connected)' }} />
+            <div style={{ flex: 1, background: 'var(--color-danger-foreground)', opacity: 0.75 }} />
+          </div>
+        </div>
+
+        <div className="t3-hero-stats">
+          <div>
+            <div className="t3-stat-k">Median Move</div>
+            <div className="t3-stat-v t3-mono">{Number(d.median_return_pct ?? 0) >= 0 ? '+' : ''}{fmtScalar(d.median_return_pct)}%</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">SNR · Agree</div>
+            <div className="t3-stat-v t3-mono">{fmtScalar(d.signal_to_noise)} · {Math.round(Number(d.agreement ?? 0) * 100)}%</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">Vol Ratio</div>
+            <div className="t3-stat-v t3-mono">{fmtScalar(d.vol_ratio)}×</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="t3-struct-card">
+        <div className="t3-struct-head">
+          <div className="t3-struct-title">Bracket-EV Policy Gate</div>
+          <span className="t3-pill t3-pill-neutral t3-mono">{d.recommended_side || action}</span>
+        </div>
+        {d.policy_reason && (
+          <div style={{ padding: '8px 12px', fontSize: 12, color: 'var(--color-foreground-secondary)', borderBottom: '0.5px solid var(--color-separator)' }}>
+            {d.policy_reason}
+          </div>
+        )}
+        <div className="t3-kv-grid">
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">80% Cone Band</span>
+            <span className="t3-kv-v t3-mono">{rng80 ? `${fmtScalar(rng80[0])} – ${fmtScalar(rng80[1])}` : '—'}</span>
+          </div>
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">Bracket EV (R)</span>
+            <span className="t3-kv-v t3-mono" style={{ color: Number(bracket.ev_r ?? 0) > 0 ? 'var(--color-connected)' : undefined }}>
+              {bracket.ev_r != null ? `${Number(bracket.ev_r) >= 0 ? '+' : ''}${fmtScalar(bracket.ev_r)}R` : '—'}
+            </span>
+          </div>
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">Stop / Target</span>
+            <span className="t3-kv-v t3-mono">
+              {bracket.stop != null ? `${fmtScalar(bracket.stop)} / ${fmtScalar(bracket.target)}` : '—'}
+            </span>
+          </div>
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">Hit TP / Hit SL</span>
+            <span className="t3-kv-v t3-mono">
+              {bracket.p_hit_tp != null ? `${Math.round(Number(bracket.p_hit_tp) * 100)}% / ${Math.round(Number(bracket.p_hit_sl) * 100)}%` : '—'}
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 15. OpenTape 6D k-NN Analog & 6 Spot Strategies (ANALOG) */
+function AnalogOpenTapeView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const analog = d.analog_outlook || d.analog || {};
+  const six = d.opentape_strategies || d.strategies_eval || d;
+  const horizons: any[] = Array.isArray(analog.horizons) ? analog.horizons : [];
+  const strategies: any[] = Array.isArray(six.strategies) ? six.strategies : [];
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      {horizons.length > 0 && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head">
+            <div>
+              <div className="t3-struct-title">{d.symbol || analog.symbol} · 6D k-NN Analog Outlook</div>
+              <div className="t3-struct-sub">Daily vol {fmtScalar(analog.current_daily_vol_pct)}% · {analog.bars_analyzed} bars</div>
+            </div>
+            <span className="t3-pill t3-pill-info t3-mono">ANALOG</span>
+          </div>
+          <div className="t3-md-table-wrap" style={{ border: 'none', borderRadius: 0 }}>
+            <table className="t3-md-table t3-mono">
+              <thead>
+                <tr>
+                  <th>Horizon</th>
+                  <th style={{ textAlign: 'right' }}>Win%</th>
+                  <th style={{ textAlign: 'right' }}>Med%</th>
+                  <th style={{ textAlign: 'right' }}>IQR</th>
+                </tr>
+              </thead>
+              <tbody>
+                {horizons.map((h, i) => (
+                  <tr key={i}>
+                    <td style={{ fontWeight: 600 }}>{h.horizon_days ?? h.horizon}d</td>
+                    <td style={{ textAlign: 'right' }}>{h.win_rate_pct ?? h.up_pct}%</td>
+                    <td style={{ textAlign: 'right', color: Number(h.median_return_pct ?? 0) >= 0 ? 'var(--color-connected)' : 'var(--color-danger-foreground)', fontWeight: 600 }}>
+                      {Number(h.median_return_pct ?? 0) >= 0 ? '+' : ''}{fmtScalar(h.median_return_pct)}%
+                    </td>
+                    <td style={{ textAlign: 'right', color: 'var(--color-foreground-muted)' }}>
+                      {fmtScalar(h.p25_pct)}..{fmtScalar(h.p75_pct)}%
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {strategies.length > 0 && (
+        <div className="t3-struct-card">
+          <div className="t3-struct-head">
+            <div>
+              <div className="t3-struct-title">OpenTape 6 Spot Rules</div>
+              <div className="t3-struct-sub">Consensus: {six.consensus || `${six.long_votes ?? 0}/${six.total_strategies ?? 6} LONG`}</div>
+            </div>
+            <span className={`t3-pill ${(six.long_votes ?? 0) >= 4 ? 't3-pill-pos' : 't3-pill-neutral'} t3-mono`}>
+              {six.long_votes ?? 0}/{six.total_strategies ?? 6}
+            </span>
+          </div>
+          <div className="t3-struct-list">
+            {strategies.map((s, i) => {
+              const sig = String(s.signal || s.state || 'FLAT').toUpperCase();
+              return (
+                <div key={s.name || i} className="t3-struct-item">
+                  <div>
+                    <div className="t3-struct-title">{s.name}</div>
+                    <div className="t3-struct-sub">{s.rule || s.reason || ''}</div>
+                  </div>
+                  <span className={`t3-pill ${sig === 'LONG' ? 't3-pill-pos' : 't3-pill-neutral'}`}>{sig}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 16. Edgeful 7 OOS Futures ORB / IB Playbook (PLAYBOOK) */
+function PlaybookView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const templates: any[] = Array.isArray(d.templates) ? d.templates : [];
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-struct-card">
+        <div className="t3-struct-head">
+          <div>
+            <div className="t3-struct-title">Futures ORB &amp; IB Playbook</div>
+            <div className="t3-struct-sub">{d.source || '7 OOS-Validated Algo Templates'}</div>
+          </div>
+          <span className="t3-pill t3-pill-info">{templates.length}</span>
+        </div>
+        <div className="t3-struct-list">
+          {templates.map((t, i) => (
+            <div key={t.name || i} className="t3-agent-block">
+              <div className="t3-agent-head">
+                <span className="t3-agent-num">{t.rank ?? i + 1}</span>
+                <span className="t3-struct-title">{t.name}</span>
+                <span className="t3-pill t3-pill-pos t3-mono" style={{ marginLeft: 'auto' }}>
+                  OOS {t.holdout_wr_pct}% · PF {t.holdout_pf}
+                </span>
+              </div>
+              <div className="t3-struct-sub t3-mono">{t.instrument} · {t.timeframe}</div>
+              <p className="t3-agent-text">{t.entry_rule}. {t.exit_rule}.</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 17. OpenTape Free Keyless Data Hub (OPENTAPE) */
+function OpenTapeHubView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const catalog: any[] = Array.isArray(d.catalog) ? d.catalog : [];
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-struct-card">
+        <div className="t3-struct-head">
+          <div>
+            <div className="t3-struct-title">OpenTape Free Data Hub</div>
+            <div className="t3-struct-sub">
+              {d.keyless_providers_count ?? catalog.length} keyless providers · Firecrawl Alexandria {d.firecrawl_alexandria_configured ? 'Active' : 'Optional'}
+            </div>
+          </div>
+          <span className="t3-pill t3-pill-pos">$0 APIs</span>
+        </div>
+        <div className="t3-struct-list">
+          {catalog.map((p, i) => (
+            <div key={p.provider || i} className="t3-struct-item">
+              <div style={{ minWidth: 0 }}>
+                <div className="t3-struct-title">{p.provider} · {p.category}</div>
+                <div className="t3-struct-sub">{Array.isArray(p.datasets) ? p.datasets.slice(0, 3).join(', ') : ''}</div>
+              </div>
+              <span className={`t3-pill ${p.keyless ? 't3-pill-pos' : 't3-pill-neutral'}`}>
+                {p.keyless ? 'Keyless' : 'API Key'}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 18. Position Sizer + Short Borrow + Token Breakeven Calculator (CALC) */
+function CalcView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const borrow = d.short_borrow_analysis || {};
+  const be = d.breakeven_analysis || {};
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-hero-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div>
+            <div className="t3-hero-label">{d.symbol} · {d.side} Position Sizing</div>
+            <div className="t3-hero-value t3-mono">${fmtScalar(d.notional_usd)}</div>
+          </div>
+          <span className="t3-pill t3-pill-info t3-mono">{fmtScalar(d.rr_ratio)}R</span>
+        </div>
+        <div className="t3-hero-stats">
+          <div>
+            <div className="t3-stat-k">Risk $</div>
+            <div className="t3-stat-v t3-mono">${fmtScalar(d.risk_usd)}</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">Units</div>
+            <div className="t3-stat-v t3-mono">{fmtScalar(d.units)}</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">Margin Req</div>
+            <div className="t3-stat-v t3-mono">${fmtScalar(d.margin_required_usd)}</div>
+          </div>
+        </div>
+      </div>
+      <div className="t3-struct-card">
+        <div className="t3-kv-grid">
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">Entry / SL / TP</span>
+            <span className="t3-kv-v t3-mono">{fmtScalar(d.entry)} / {fmtScalar(d.stop)} / {fmtScalar(d.target)}</span>
+          </div>
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">Est. Liq Price</span>
+            <span className="t3-kv-v t3-mono">{fmtScalar(d.est_liquidation_price)}</span>
+          </div>
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">Short Borrow / Day</span>
+            <span className="t3-kv-v t3-mono">{borrow.daily_borrow_pct ?? 0}% (${borrow.daily_borrow_usd ?? 0})</span>
+          </div>
+          <div className="t3-kv-cell">
+            <span className="t3-kv-k">Breakeven Hit Rate</span>
+            <span className="t3-kv-v t3-mono">{fmtScalar(be.breakeven_hit_rate_pct ?? be.adjusted_breakeven_pct)}%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 19. Polymarket 5m Split-and-Trim Maker Scanner */
+function SplitTrimView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const rounds: any[] = Array.isArray(d.rounds) ? d.rounds : [];
+  const lag = d.latency || {};
+  const paused = !!d.paused_by_lag_kill_switch;
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div className="t3-hero-card">
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div>
+            <div className="t3-hero-label">5m Crypto Split &amp; Trim Maker (0% Fee)</div>
+            <div className="t3-hero-value t3-mono">Clip ${fmtScalar(d.clip_usd ?? 25)}</div>
+          </div>
+          <span className={`t3-pill ${paused ? 't3-pill-neg' : 't3-pill-pos'}`}>
+            {paused ? 'WS LAG HALT' : 'READY'}
+          </span>
+        </div>
+        <div className="t3-hero-stats">
+          <div>
+            <div className="t3-stat-k">Worst WS Lag</div>
+            <div className="t3-stat-v t3-mono">{fmtScalar(lag.recent_worst_lag_ms ?? 0)} ms</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">Max Guard</div>
+            <div className="t3-stat-v t3-mono">{fmtScalar(lag.max_lag_ms ?? 100)} ms</div>
+          </div>
+          <div>
+            <div className="t3-stat-k">Markets</div>
+            <div className="t3-stat-v t3-mono">{rounds.length}</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="t3-struct-card">
+        <div className="t3-struct-head"><div className="t3-struct-title">Passive Two-Sided Maker Rounds</div></div>
+        <div className="t3-struct-list">
+          {rounds.map((r, i) => (
+            <div key={r.coin || i} className="t3-struct-item">
+              <div>
+                <div className="t3-struct-title t3-mono">
+                  {r.coin} 5m · Sell UP {r.maker_sell_up} + DN {r.maker_sell_down} = ${r.combined_sell_proceeds}
+                </div>
+                <div className="t3-struct-sub t3-mono">
+                  Edge +{r.edge_bps} bps · Est +${r.est_net_usd_per_round}/rd · Max Unhedged ${r.max_unhedged_inventory_usd}
+                </div>
+              </div>
+              <span className={`t3-pill ${r.status === 'READY_MAKER' ? 't3-pill-pos' : 't3-pill-warn'}`}>
+                {String(r.status || 'WATCH').replace(/_/g, ' ')}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 20. Polymarket Far-OTM Weekly Tail-No Harvester */
+function TailNoView({ data }: { data: any }) {
+  const d = data?.payload || data || {};
+  const opps: any[] = Array.isArray(d.opportunities) ? d.opportunities : Array.isArray(d) ? d : [];
+  return (
+    <div className="t3-struct-card">
+      <div className="t3-struct-head">
+        <div>
+          <div className="t3-struct-title">Weekly Tail-No Harvester (Student-t Barrier)</div>
+          <div className="t3-struct-sub">94–99¢ NO contracts gated by fat-tail touch probability</div>
+        </div>
+        <span className="t3-pill t3-pill-info">{opps.length}</span>
+      </div>
+      <div className="t3-struct-list">
+        {opps.length === 0 ? (
+          <div className="t3-struct-item"><span className="t3-struct-sub">No Tail-No barrier opportunities found.</span></div>
+        ) : (
+          opps.map((o, i) => {
+            const touch = o.touch_analysis || {};
+            const ev = o.decimal_ev || {};
+            return (
+              <div key={o.market_id || i} className="t3-struct-item">
+                <div style={{ minWidth: 0 }}>
+                  <div className="t3-struct-title">{o.question}</div>
+                  <div className="t3-struct-sub t3-mono">
+                    NO {(Number(o.no_ask ?? 0) * 100).toFixed(1)}¢ (+{o.yield_if_win_pct}%) · P(touch) {Math.round(Number(touch.p_touch ?? 0) * 1000) / 10}% · z={fmtScalar(touch.z_score)} · EV {fmtScalar(ev.ev_per_share)}
+                  </div>
+                </div>
+                <span className={`t3-pill ${o.approved ? 't3-pill-pos' : 't3-pill-neutral'}`}>
+                  {o.approved ? 'APPROVED' : 'PASS'}
+                </span>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function StructuredOutput({ kind, data }: { kind: StructuredKind; data: any }) {
   if (kind === 'wall') return <WallView data={data} />;
   if (kind === 'majors') return <CryptoMajorsView data={data} />;
@@ -1493,5 +2469,20 @@ export function StructuredOutput({ kind, data }: { kind: StructuredKind; data: a
   if (kind === 'fib') return <FibDeltaView data={data} />;
   if (kind === 'atm') return <AtmOptView data={data} />;
   if (kind === 'skeptic') return <SkepticExamView data={data} />;
+  if (kind === 'mon') return <PerpMonitorView data={data} />;
+  if (kind === 'book') return <OrderBookView data={data} />;
+  if (kind === 'vap') return <VapView data={data} />;
+  if (kind === 'ovol') return <OptionsVolView data={data} />;
+  if (kind === 'pit') return <TradingPitView data={data} />;
+  if (kind === 'prop') return <PropFirmView data={data} />;
+  if (kind === 'vcp') return <VcpScannerView data={data} />;
+  if (kind === 'lrl') return <LrlIfvgView data={data} />;
+  if (kind === 'cone') return <KronosConeView data={data} />;
+  if (kind === 'analog') return <AnalogOpenTapeView data={data} />;
+  if (kind === 'playbook') return <PlaybookView data={data} />;
+  if (kind === 'opentape') return <OpenTapeHubView data={data} />;
+  if (kind === 'calc') return <CalcView data={data} />;
+  if (kind === 'split_trim') return <SplitTrimView data={data} />;
+  if (kind === 'tail_no') return <TailNoView data={data} />;
   return <GenericDataView data={data} />;
 }

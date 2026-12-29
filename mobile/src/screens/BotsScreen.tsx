@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Bot, Coins, Play, Radar, Search, ShieldCheck, Square, Waves } from 'lucide-react';
+import { Activity, Bot, Coins, Layers, Play, Radar, RotateCcw, Search, ShieldCheck, Square, Target, Waves } from 'lucide-react';
 import { JervisApiClient } from '../lib/api';
 import { StructuredOutput } from '../components/StructuredOutput';
 import { Button, ConnectionStatusDot, ListRow, ListSection, Sheet, ToggleSwitch } from '../components/ui/T3Primitives';
 
 const MT5_RISK_OPTIONS = [0.25, 0.5, 0.75, 1.0];
+const KRONOS_COINS = ['BTC', 'ETH', 'SOL', 'XRP', 'BNB'];
 
 function fmtHeartbeatAge(ts?: string | null, nowMs = Date.now()): { label: string; alive: boolean } {
   if (!ts) return { label: 'No heartbeat', alive: false };
@@ -49,20 +50,25 @@ export function BotsScreen({
   const [bybitTesting, setBybitTesting] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Inline lab settings editor
+  // Inline lab settings editor (persisted to SQLite)
   const [pmStake, setPmStake] = useState('50');
   const [pmTp, setPmTp] = useState('35');
   const [pmSl, setPmSl] = useState('30');
+  const [pmLagMs, setPmLagMs] = useState('100');
   const [mmMinLiq, setMmMinLiq] = useState('15000');
   const [mmStake, setMmStake] = useState('40');
+  const [cmRiskPct, setCmRiskPct] = useState('1.0');
+  const [cmKronosBrake, setCmKronosBrake] = useState(true);
 
   // Pro tool sheets
-  const [toolSheet, setToolSheet] = useState<'poly' | 'meme' | 'pump' | null>(null);
+  const [toolSheet, setToolSheet] = useState<'poly' | 'split_trim' | 'tail_no' | 'kronos' | 'meme' | 'pump' | null>(null);
   const [toolData, setToolData] = useState<any>(null);
   const [toolLoading, setToolLoading] = useState(false);
   const [walletInput, setWalletInput] = useState('');
   const [auditChain, setAuditChain] = useState('solana');
   const [auditAddr, setAuditAddr] = useState('');
+  const [splitClip, setSplitClip] = useState('25');
+  const [kronosCoin, setKronosCoin] = useState('BTC');
 
   useEffect(() => {
     const t = window.setInterval(() => setNowMs(Date.now()), 5000);
@@ -75,11 +81,17 @@ export function BotsScreen({
       if (pm.max_stake_per_trade_usd != null) setPmStake(String(pm.max_stake_per_trade_usd));
       if (pm.take_profit_pct != null) setPmTp(String(pm.take_profit_pct));
       if (pm.stop_loss_pct != null) setPmSl(String(pm.stop_loss_pct));
+      if (pm.max_ws_lag_ms != null) setPmLagMs(String(pm.max_ws_lag_ms));
     }
     const mm = labStatus?.memecoin_config;
     if (mm) {
       if (mm.min_liquidity_usd != null) setMmMinLiq(String(mm.min_liquidity_usd));
       if (mm.stake_per_trade_usd != null) setMmStake(String(mm.stake_per_trade_usd));
+    }
+    const cm = labStatus?.crypto_majors_config;
+    if (cm) {
+      if (cm.risk_per_trade_pct != null) setCmRiskPct(String(cm.risk_per_trade_pct));
+      if (cm.enable_kronos_vol_brake != null) setCmKronosBrake(Boolean(cm.enable_kronos_vol_brake));
     }
   }, [labStatus]);
 
@@ -115,12 +127,39 @@ export function BotsScreen({
     }
   };
 
-  const openTool = async (tool: 'poly' | 'meme' | 'pump') => {
+  const loadKronosTool = async (coin: string) => {
+    setKronosCoin(coin);
+    setToolLoading(true);
+    try {
+      const [cone, opentape] = await Promise.all([
+        api.getCryptoKronosCone(coin),
+        api.getCryptoOpentape(coin),
+      ]);
+      setToolData({ coin, cone, opentape });
+    } catch (e: any) {
+      onToast(e.message || 'Kronos scan failed');
+    } finally {
+      setToolLoading(false);
+    }
+  };
+
+  const openTool = async (tool: 'poly' | 'split_trim' | 'tail_no' | 'kronos' | 'meme' | 'pump', coinOverride?: string) => {
     setToolSheet(tool);
     setToolData(null);
     setToolLoading(true);
     try {
       if (tool === 'poly') setToolData(await api.getPolyLeaderboard(12));
+      if (tool === 'split_trim') setToolData(await api.getPolySplitTrim(Number(splitClip) || 25));
+      if (tool === 'tail_no') setToolData(await api.getPolyTailNo());
+      if (tool === 'kronos') {
+        const c = coinOverride || kronosCoin || 'BTC';
+        setKronosCoin(c);
+        const [cone, opentape] = await Promise.all([
+          api.getCryptoKronosCone(c),
+          api.getCryptoOpentape(c),
+        ]);
+        setToolData({ coin: c, cone, opentape });
+      }
       if (tool === 'meme') setToolData(await api.scanMemecoins(10));
       if (tool === 'pump') setToolData(await api.capturePumpStream());
     } catch (e: any) {
@@ -348,6 +387,27 @@ export function BotsScreen({
           description="Classify top traders & 1-tap follow directional wallets"
           chevron
           onClick={() => openTool('poly')}
+        />
+        <ListRow
+          icon={<Layers size={15} />}
+          title="Polymarket 5m Split & Trim Maker"
+          description="0%-fee passive maker quotes + 100ms WS lag kill-switch"
+          chevron
+          onClick={() => openTool('split_trim')}
+        />
+        <ListRow
+          icon={<Target size={15} />}
+          title="Polymarket Tail-No Harvester"
+          description="94–99¢ weekly barrier NOs gated by Student-t touch math"
+          chevron
+          onClick={() => openTool('tail_no')}
+        />
+        <ListRow
+          icon={<Activity size={15} />}
+          title="Crypto Majors Kronos & OpenTape"
+          description="100-path probabilistic cone, 6D k-NN analog & 6 spot rules"
+          chevron
+          onClick={() => openTool('kronos', 'BTC')}
         />
         <ListRow
           icon={<Coins size={15} />}
@@ -604,65 +664,149 @@ export function BotsScreen({
                   Run 1 cycle
                 </Button>
               </div>
+              <Button
+                tone="secondary"
+                size="compact"
+                fullWidth
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    await api.resetLabBot(selectedBot.bot_id, true);
+                    onToast(`Reset ${selectedBot.bot_id} paper ledger`);
+                    onRefresh();
+                    const detail = await api.getLabBot(selectedBot.bot_id);
+                    setBotDetail(detail);
+                  } catch (e: any) {
+                    onToast(e.message || 'Reset failed');
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <RotateCcw size={13} /> Reset Paper Ledger (Keep Blacklists)
+              </Button>
 
               {/* Live Bybit Demo Exchange Telemetry inside Crypto Majors Bot */}
               {selectedBot.bot_id === 'crypto_majors_autobot' && (
-                <ListSection
-                  title="Bybit Demo exchange link"
-                  trailing={
-                    <span className={`t3-pill ${labStatus?.bybit_demo?.enabled ? 't3-pill-pos' : 't3-pill-neutral'}`}>
-                      {labStatus?.bybit_demo?.enabled ? `ACTIVE (${labStatus?.bybit_demo?.leverage ?? 2}×)` : 'OFF'}
-                    </span>
-                  }
-                >
-                  <ListRow
-                    title="Environment"
-                    detail={String(labStatus?.bybit_demo?.environment || 'api-demo.bybit.com')}
-                  />
-                  {bybitLive?.ok && (
-                    <>
-                      <ListRow
-                        title="Demo Equity"
-                        detail={`$${Number(bybitLive.equity_usd ?? bybitLive.total_equity_usd ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                <>
+                  <ListSection title="Crypto Majors parameters (Persisted)">
+                    <label className="t3-input-row">
+                      <span className="t3-input-label">Risk / Trade %</span>
+                      <input
+                        className="t3-input-field t3-mono"
+                        inputMode="decimal"
+                        value={cmRiskPct}
+                        onChange={(e) => setCmRiskPct(e.target.value)}
                       />
-                      <ListRow
-                        title="Available Balance"
-                        detail={`$${Number(bybitLive.available_usd ?? bybitLive.available_balance_usd ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
-                      />
-                      <ListRow
-                        title="Exchange Open Positions"
-                        detail={String(bybitLive.open_positions_count ?? (Array.isArray(bybitLive.positions) ? bybitLive.positions.length : 0))}
-                      />
-                    </>
-                  )}
-                  <div style={{ padding: '10px 14px' }}>
-                    <Button
-                      tone="secondary"
-                      size="compact"
-                      fullWidth
-                      disabled={bybitTesting}
-                      onClick={async () => {
-                        setBybitTesting(true);
-                        try {
-                          const res = await api.testBybitDemo();
-                          setBybitLive(res);
-                          onToast(res?.ok ? `Bybit Demo synced ($${Number(res.equity_usd ?? 0).toFixed(0)})` : res?.error || 'Bybit check failed');
-                        } catch (e: any) {
-                          onToast(e.message || 'Bybit sync failed');
-                        } finally {
-                          setBybitTesting(false);
-                        }
-                      }}
-                    >
-                      {bybitTesting ? 'Syncing Bybit Demo…' : 'Sync Bybit Demo Balance'}
-                    </Button>
-                  </div>
-                </ListSection>
+                    </label>
+                    <ListRow
+                      title="Kronos VOLATILE 0.5× brake"
+                      description="Halve position size when 100-path cone flags volatile regime"
+                      trailing={
+                        <ToggleSwitch
+                          checked={cmKronosBrake}
+                          disabled={busy}
+                          label="Toggle Kronos volatile brake"
+                          onChange={(next) => setCmKronosBrake(next)}
+                        />
+                      }
+                    />
+                    <div style={{ padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                      <Button
+                        tone="secondary"
+                        size="compact"
+                        fullWidth
+                        disabled={busy}
+                        onClick={async () => {
+                          setBusy(true);
+                          try {
+                            await api.patchCryptoMajorsConfig({
+                              risk_per_trade_pct: Number(cmRiskPct) || 1.0,
+                              enable_kronos_vol_brake: cmKronosBrake,
+                            });
+                            onToast('Saved Crypto Majors settings');
+                            onRefresh();
+                          } catch (e: any) {
+                            onToast(e.message);
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      >
+                        Save Crypto Majors Settings
+                      </Button>
+                      <Button
+                        tone="primary"
+                        size="compact"
+                        fullWidth
+                        onClick={() => {
+                          setSelectedBot(null);
+                          void openTool('kronos', 'BTC');
+                        }}
+                      >
+                        <Activity size={13} /> Open Kronos Cone &amp; OpenTape
+                      </Button>
+                    </div>
+                  </ListSection>
+
+                  <ListSection
+                    title="Bybit Demo exchange link"
+                    trailing={
+                      <span className={`t3-pill ${labStatus?.bybit_demo?.enabled ? 't3-pill-pos' : 't3-pill-neutral'}`}>
+                        {labStatus?.bybit_demo?.enabled ? `ACTIVE (${labStatus?.bybit_demo?.leverage ?? 2}×)` : 'OFF'}
+                      </span>
+                    }
+                  >
+                    <ListRow
+                      title="Environment"
+                      detail={String(labStatus?.bybit_demo?.environment || 'api-demo.bybit.com')}
+                    />
+                    {bybitLive?.ok && (
+                      <>
+                        <ListRow
+                          title="Demo Equity"
+                          detail={`$${Number(bybitLive.equity_usd ?? bybitLive.total_equity_usd ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                        />
+                        <ListRow
+                          title="Available Balance"
+                          detail={`$${Number(bybitLive.available_usd ?? bybitLive.available_balance_usd ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+                        />
+                        <ListRow
+                          title="Exchange Open Positions"
+                          detail={String(bybitLive.open_positions_count ?? (Array.isArray(bybitLive.positions) ? bybitLive.positions.length : 0))}
+                        />
+                      </>
+                    )}
+                    <div style={{ padding: '10px 14px' }}>
+                      <Button
+                        tone="secondary"
+                        size="compact"
+                        fullWidth
+                        disabled={bybitTesting}
+                        onClick={async () => {
+                          setBybitTesting(true);
+                          try {
+                            const res = await api.testBybitDemo();
+                            setBybitLive(res);
+                            onToast(res?.ok ? `Bybit Demo synced ($${Number(res.equity_usd ?? 0).toFixed(0)})` : res?.error || 'Bybit check failed');
+                          } catch (e: any) {
+                            onToast(e.message || 'Bybit sync failed');
+                          } finally {
+                            setBybitTesting(false);
+                          }
+                        }}
+                      >
+                        {bybitTesting ? 'Syncing Bybit Demo…' : 'Sync Bybit Demo Balance'}
+                      </Button>
+                    </div>
+                  </ListSection>
+                </>
               )}
 
               {/* Live Editable Bot Settings right on phone */}
               {selectedBot.bot_id === 'polymarket_autobot' && (
-                <ListSection title="Polymarket bot parameters">
+                <ListSection title="Polymarket bot parameters (Persisted)">
                   <label className="t3-input-row">
                     <span className="t3-input-label">Stake ($)</span>
                     <input className="t3-input-field t3-mono" inputMode="decimal" value={pmStake} onChange={(e) => setPmStake(e.target.value)} />
@@ -674,7 +818,11 @@ export function BotsScreen({
                       <input className="t3-input-field t3-mono" inputMode="decimal" value={pmSl} onChange={(e) => setPmSl(e.target.value)} placeholder="SL %" />
                     </div>
                   </label>
-                  <div style={{ padding: '8px 12px' }}>
+                  <label className="t3-input-row">
+                    <span className="t3-input-label">Max WS Lag (ms)</span>
+                    <input className="t3-input-field t3-mono" inputMode="decimal" value={pmLagMs} onChange={(e) => setPmLagMs(e.target.value)} />
+                  </label>
+                  <div style={{ padding: '8px 12px', display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <Button
                       tone="secondary"
                       size="compact"
@@ -687,6 +835,7 @@ export function BotsScreen({
                             max_stake_per_trade_usd: Number(pmStake) || 50,
                             take_profit_pct: Number(pmTp) || 35,
                             stop_loss_pct: Number(pmSl) || 30,
+                            max_ws_lag_ms: Number(pmLagMs) || 100,
                           });
                           onToast('Saved Polymarket settings');
                           onRefresh();
@@ -699,6 +848,30 @@ export function BotsScreen({
                     >
                       Save Polymarket Settings
                     </Button>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      <Button
+                        tone="secondary"
+                        size="compact"
+                        fullWidth
+                        onClick={() => {
+                          setSelectedBot(null);
+                          void openTool('split_trim');
+                        }}
+                      >
+                        5m Split-Trim
+                      </Button>
+                      <Button
+                        tone="secondary"
+                        size="compact"
+                        fullWidth
+                        onClick={() => {
+                          setSelectedBot(null);
+                          void openTool('tail_no');
+                        }}
+                      >
+                        Tail-No Scan
+                      </Button>
+                    </div>
                   </div>
                 </ListSection>
               )}
@@ -814,18 +987,79 @@ export function BotsScreen({
         })()}
       </Sheet>
 
-      {/* Pro Tool Sheet (Polymarket / Memecoin / Pump.fun) */}
+      {/* Pro Tool Sheet (Polymarket / Split-Trim / Tail-No / Kronos / Memecoin / Pump.fun) */}
       <Sheet
         open={toolSheet !== null}
         onClose={() => setToolSheet(null)}
         title={
           toolSheet === 'poly'
             ? 'Polymarket Whales'
-            : toolSheet === 'meme'
-              ? 'Memecoin Radar'
-              : 'Pump.fun Stream'
+            : toolSheet === 'split_trim'
+              ? '5m Split & Trim Maker'
+              : toolSheet === 'tail_no'
+                ? 'Tail-No Harvester'
+                : toolSheet === 'kronos'
+                  ? `Kronos & OpenTape (${kronosCoin})`
+                  : toolSheet === 'meme'
+                    ? 'Memecoin Radar'
+                    : 'Pump.fun Stream'
         }
       >
+        {toolSheet === 'split_trim' && (
+          <ListSection title="Split-and-trim clip size">
+            <div style={{ padding: 12, display: 'flex', gap: 8 }}>
+              <input
+                className="t3-standalone-input t3-mono"
+                inputMode="decimal"
+                placeholder="Clip USD (e.g. 25)"
+                value={splitClip}
+                onChange={(e) => setSplitClip(e.target.value)}
+              />
+              <Button
+                tone="primary"
+                size="compact"
+                onClick={async () => {
+                  setToolLoading(true);
+                  try {
+                    setToolData(await api.getPolySplitTrim(Number(splitClip) || 25));
+                  } catch (e: any) {
+                    onToast(e.message || 'Scan failed');
+                  } finally {
+                    setToolLoading(false);
+                  }
+                }}
+              >
+                Rescan
+              </Button>
+            </div>
+          </ListSection>
+        )}
+
+        {toolSheet === 'kronos' && (
+          <div className="t3-chips" aria-label="Select major coin">
+            {KRONOS_COINS.map((c) => (
+              <button
+                key={c}
+                type="button"
+                className="t3-chip t3-mono"
+                style={
+                  kronosCoin === c
+                    ? {
+                        background: 'var(--color-prominent-action)',
+                        color: 'var(--color-prominent-action-foreground)',
+                        borderColor: 'transparent',
+                        fontWeight: 700,
+                      }
+                    : undefined
+                }
+                onClick={() => void loadKronosTool(c)}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+        )}
+
         {toolSheet === 'poly' && (
           <ListSection title="Classify or follow wallet">
             <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -921,6 +1155,21 @@ export function BotsScreen({
         )}
 
         {toolLoading && <div style={{ fontSize: 12.5, color: 'var(--color-foreground-muted)' }}>Scanning live feeds…</div>}
+
+        {toolSheet === 'split_trim' && toolData && !toolLoading && (
+          <StructuredOutput kind="split_trim" data={toolData} />
+        )}
+
+        {toolSheet === 'tail_no' && toolData && !toolLoading && (
+          <StructuredOutput kind="tail_no" data={toolData} />
+        )}
+
+        {toolSheet === 'kronos' && toolData && !toolLoading && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            {toolData.cone && <StructuredOutput kind="cone" data={toolData.cone} />}
+            {toolData.opentape && <StructuredOutput kind="analog" data={toolData.opentape} />}
+          </div>
+        )}
 
         {toolData?.classified && (
           <ListSection title="Wallet classification">

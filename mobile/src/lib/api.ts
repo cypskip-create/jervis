@@ -229,17 +229,40 @@ export class JervisApiClient {
   stopLabBot = (botId: string) =>
     this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/stop`, { method: 'POST' }, { retryOnNetworkDrop: true });
   getLabBot = (botId: string) => this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}`);
+  resetLabBot = (botId: string, keepBlacklists = true) =>
+    this.request(`/api/bots-lab/bot/${encodeURIComponent(botId)}/reset?keep_blacklists=${keepBlacklists}`, { method: 'POST' });
   patchPolymarketConfig = (patch: Record<string, any>) =>
     this.request('/api/bots-lab/polymarket/config', { method: 'PATCH', body: JSON.stringify(patch) });
   patchMemecoinConfig = (patch: Record<string, any>) =>
     this.request('/api/bots-lab/memecoin/config', { method: 'PATCH', body: JSON.stringify(patch) });
+  patchCryptoMajorsConfig = (patch: Record<string, any>) =>
+    this.request('/api/bots-lab/crypto-majors/config', { method: 'PATCH', body: JSON.stringify(patch) });
 
   // --- Pro Bot Scanners & Forensics ---
   scanCryptoMajors = () => this.request('/api/bots-lab/crypto-majors/scan');
+  getCryptoKronosCone = (coin: string, horizon = 24, nPaths = 100) =>
+    this.request(`/api/bots-lab/crypto-majors/cone/${encodeURIComponent(coin)}?horizon=${horizon}&n_paths=${nPaths}`);
+  getCryptoOpentape = (coin: string) =>
+    this.request(`/api/bots-lab/crypto-majors/opentape/${encodeURIComponent(coin)}`);
   getPolyLeaderboard = (limit = 12) => this.request(`/api/bots-lab/polymarket/leaderboard?limit=${limit}`);
   classifyPolyWallet = (wallet: string) => this.request(`/api/bots-lab/polymarket/classify/${encodeURIComponent(wallet)}`);
   followPolyWallet = (wallet: string) =>
     this.request('/api/bots-lab/polymarket/follow-wallet', { method: 'POST', body: JSON.stringify({ wallet }) });
+  getPolySplitTrim = (clipUsd?: number) =>
+    this.request(`/api/bots-lab/polymarket/split-trim${clipUsd != null ? `?clip_usd=${clipUsd}` : ''}`);
+  getPolyTailNo = () => this.request('/api/bots-lab/polymarket/tail-no');
+  getPolyLatency = () => this.request('/api/bots-lab/polymarket/latency');
+  validatePolyOrder = (payload: {
+    token_id: string;
+    side: 'BUY' | 'SELL';
+    price: number;
+    shares: number;
+    order_type?: 'GTC' | 'GTD' | 'FOK' | 'FAK';
+    post_only?: boolean;
+    best_bid?: number;
+    best_ask?: number;
+    expiration_ts?: number;
+  }) => this.request('/api/bots-lab/polymarket/validate-order', { method: 'POST', body: JSON.stringify(payload) });
   scanMemecoins = (limit = 10) => this.request(`/api/bots-lab/memecoin/scan?limit=${limit}`);
   capturePumpStream = () => this.request('/api/bots-lab/memecoin/pump-stream?max_seconds=3&max_events=6');
   auditMemecoin = (chain: string, address: string) =>
@@ -260,6 +283,14 @@ export class JervisApiClient {
     this.request(`/api/quant-os/charts/teach/${encodeURIComponent(symbol)}?timeframe=${timeframe}`);
   getAtmOptimize = (symbol: string, timeframe = 'H1') =>
     this.request(`/api/quant-os/charts/atm-optimize/${encodeURIComponent(symbol)}?timeframe=${timeframe}`);
+  getLrlIfvg = (symbol: string, timeframe = 'M15') =>
+    this.request(`/api/quant-os/indicators/lrl-ifvg?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(timeframe)}`);
+  getResearchLuckBar = (trials?: number) =>
+    this.request(`/api/quant-os/research/luck-bar${trials != null ? `?trials=${trials}` : ''}`);
+  getResearchFocusBandit = (recordArm?: string, won?: boolean) => {
+    const qs = recordArm != null && won != null ? `?record_arm=${encodeURIComponent(recordArm)}&won=${won}` : '';
+    return this.request(`/api/quant-os/research/focus-bandit${qs}`);
+  };
   runDebate = (symbol: string) =>
     this.request('/api/terminal/v3/debate', { method: 'POST', body: JSON.stringify({ symbol }) });
   runSkepticExam = (symbol: string) =>
@@ -269,6 +300,69 @@ export class JervisApiClient {
     });
   priceBondYas = (payload: { mode: string; face_value: number; yield_pct: number; tbill_tenor_days?: number; years_to_maturity?: number; coupon_pct?: number }) =>
     this.request('/api/terminal/quant/yas', { method: 'POST', body: JSON.stringify(payload) });
+
+  // --- Bloomberg Terminal Pro Suite (/api/terminal/suite/*) ---
+  getSuiteMon = (sector = 'ALL', limit = 40) =>
+    this.request(`/api/terminal/suite/mon?sector=${encodeURIComponent(sector)}&limit=${limit}`);
+  getSuiteBook = (symbol: string) =>
+    this.request(`/api/terminal/suite/book/${encodeURIComponent(symbol)}`);
+  getSuiteVap = (symbol: string, bins = 20) =>
+    this.request(`/api/terminal/suite/vap/${encodeURIComponent(symbol)}?bins=${bins}`);
+  getSuiteHvt = (symbol: string) =>
+    this.request(`/api/terminal/suite/hvt/${encodeURIComponent(symbol)}`);
+  getSuiteBeta = (symbol: string, benchmark = 'BTCUSDT') =>
+    this.request(`/api/terminal/suite/beta/${encodeURIComponent(symbol)}?benchmark=${encodeURIComponent(benchmark)}`);
+  getSuiteSeag = (symbol: string) =>
+    this.request(`/api/terminal/suite/seag/${encodeURIComponent(symbol)}`);
+  getSuiteCalc = (params: {
+    symbol: string;
+    equity_usd?: number;
+    risk_pct?: number;
+    entry?: number;
+    stop?: number;
+    target?: number;
+    leverage?: number;
+    annual_borrow_pct?: number;
+    fee_roundtrip_pct?: number;
+    token_cost_usd?: number;
+  }) => {
+    const q = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && !Number.isNaN(Number(v) || 0)) {
+        q.set(k, String(v));
+      }
+    });
+    return this.request(`/api/terminal/suite/calc?${q.toString()}`);
+  };
+  getSuiteOvol = (symbol: string, dteFront = 7, dteBack = 30) =>
+    this.request(`/api/terminal/suite/ovol/${encodeURIComponent(symbol)}?dte_front=${dteFront}&dte_back=${dteBack}`);
+  getSuiteOpentape = (probeLive = false) =>
+    this.request(`/api/terminal/suite/opentape?probe_live=${probeLive}`);
+  getSuitePit = () => this.request('/api/terminal/suite/pit');
+  getSuiteProp = (params?: {
+    account_size?: number;
+    ticket_cost_usd?: number;
+    profit_target_usd?: number;
+    max_drawdown_usd?: number;
+    consistency_cap_pct?: number;
+    n_sims?: number;
+  }) => {
+    const q = new URLSearchParams();
+    if (params) {
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== null) q.set(k, String(v));
+      });
+    }
+    const qs = q.toString();
+    return this.request(`/api/terminal/suite/prop${qs ? `?${qs}` : ''}`);
+  };
+  getSuiteVcp = (scope = 'ALL', limit = 15) =>
+    this.request(`/api/terminal/suite/vcp?scope=${encodeURIComponent(scope)}&limit=${limit}`);
+  getSuitePlaybook = () => this.request('/api/terminal/suite/playbook');
+  getSuiteCone = (symbol: string, timeframe = 'H4', horizon = 24, nPaths = 100) =>
+    this.request(`/api/terminal/suite/cone/${encodeURIComponent(symbol)}?timeframe=${encodeURIComponent(timeframe)}&horizon=${horizon}&n_paths=${nPaths}`);
+  getSuiteAnalog = (symbol: string) =>
+    this.request(`/api/terminal/suite/analog/${encodeURIComponent(symbol)}`);
 
   // --- Jervis Connect Gateway ---
   getConnectStatus = () => this.request('/api/connect/status');
