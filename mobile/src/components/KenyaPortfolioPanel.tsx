@@ -402,24 +402,36 @@ export function KenyaPortfolioView({
   const maxMo = Math.max(1, ...cal.map((m) => Number(m.net_kes || 0)));
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: '100%', minWidth: 0 }}>
       {/* Add / Buy Holding Card */}
       <div className="t3-section-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div style={{ fontSize: 13, fontWeight: 700 }}>+ Add / Buy NSE Stock Holding ({symbolItems.length} Listed)</div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
-          <select
-            value={addSym}
-            onChange={(e) => setAddSym(e.target.value)}
-            style={{ padding: '7px 6px', borderRadius: 10, background: 'var(--color-secondary)', color: 'var(--color-foreground)', border: '0.5px solid var(--color-border-subtle)', fontSize: 12 }}
-          >
-            {symbolItems.map((item) => (
-              <option key={item.symbol} value={item.symbol}>
-                {item.symbol}
-                {item.name ? ` — ${item.name}` : ''}
-                {item.is_ipo ? ' [IPO]' : ''}
-              </option>
-            ))}
-          </select>
+        <select
+          value={addSym}
+          onChange={(e) => setAddSym(e.target.value)}
+          style={{
+            width: '100%',
+            minWidth: 0,
+            maxWidth: '100%',
+            padding: '8px 10px',
+            borderRadius: 10,
+            background: 'var(--color-secondary)',
+            color: 'var(--color-foreground)',
+            border: '0.5px solid var(--color-border-subtle)',
+            fontSize: 12.5,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          {symbolItems.map((item) => (
+            <option key={item.symbol} value={item.symbol}>
+              {item.symbol}
+              {item.name ? ` — ${item.name}` : ''}
+              {item.is_ipo ? ' [IPO]' : ''}
+            </option>
+          ))}
+        </select>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 6 }}>
           <input
             type="number"
             inputMode="decimal"
@@ -431,7 +443,7 @@ export function KenyaPortfolioView({
           <input
             type="number"
             inputMode="decimal"
-            placeholder="Avg KES"
+            placeholder="Avg Price (KES)"
             value={addPrice}
             onChange={(e) => setAddPrice(e.target.value)}
             className="t3-input"

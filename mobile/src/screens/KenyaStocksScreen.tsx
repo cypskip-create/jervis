@@ -293,7 +293,7 @@ export function KenyaStocksHub({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: '100%', minWidth: 0 }}>
       {/* Macro & Tax Edge Strip */}
       {macro && (
         <div className="t3-chips" style={{ paddingTop: 2 }}>
@@ -305,7 +305,7 @@ export function KenyaStocksHub({
       )}
 
       {/* 1-Click Quick Stock Picker + Sync NSE & IPOs */}
-      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%', minWidth: 0 }}>
         <select
           value={symbol}
           onChange={(e) => {
@@ -315,13 +315,17 @@ export function KenyaStocksHub({
             if (tab === 'predict') loadCompany(s, false).then(() => runPredict(s, horizon));
           }}
           style={{
-            flex: 1,
-            padding: '8px 10px',
+            width: '100%',
+            minWidth: 0,
+            maxWidth: '100%',
+            padding: '9px 10px',
             borderRadius: 12,
             background: 'var(--color-secondary)',
             color: 'var(--color-foreground)',
             border: '0.5px solid var(--color-border-subtle)',
             fontSize: 13,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
           }}
         >
           {allSymbols.map((s) => {
@@ -333,12 +337,14 @@ export function KenyaStocksHub({
             );
           })}
         </select>
-        <Button size="compact" tone="primary" onClick={() => openDeepDive(symbol)}>
-          <Sparkles size={13} /> Analyze
-        </Button>
-        <Button size="compact" tone="secondary" onClick={syncNseUniverse} disabled={syncingIpos}>
-          <RefreshCw size={13} /> {syncingIpos ? 'Sync…' : 'Sync IPOs'}
-        </Button>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8 }}>
+          <Button size="compact" tone="primary" onClick={() => openDeepDive(symbol)}>
+            <Sparkles size={13} /> Analyze
+          </Button>
+          <Button size="compact" tone="secondary" onClick={syncNseUniverse} disabled={syncingIpos}>
+            <RefreshCw size={13} /> {syncingIpos ? 'Syncing…' : 'Sync IPOs'}
+          </Button>
+        </div>
       </div>
 
       {syncMsg && (
@@ -897,7 +903,7 @@ export function KenyaStocksHub({
             ))}
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
             {[0, 1, 2].map((idx) => (
               <select
                 key={idx}
@@ -909,6 +915,9 @@ export function KenyaStocksHub({
                   loadCompare(next);
                 }}
                 style={{
+                  width: '100%',
+                  minWidth: 0,
+                  maxWidth: '100%',
                   padding: '7px 6px',
                   borderRadius: 10,
                   background: 'var(--color-secondary)',
@@ -951,7 +960,7 @@ export function KenyaStocksHub({
       {/* TAB 5: LIVE COMPANY NEWS & CORPORATE ANNOUNCEMENTS */}
       {tab === 'news' && (
         <>
-          <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 8, width: '100%', minWidth: 0 }}>
             <select
               value={newsSym}
               onChange={(e) => {
@@ -959,7 +968,9 @@ export function KenyaStocksHub({
                 loadNews(e.target.value, false);
               }}
               style={{
-                flex: 1,
+                flex: '1 1 0',
+                minWidth: 0,
+                maxWidth: '100%',
                 padding: '7px 10px',
                 borderRadius: 10,
                 background: 'var(--color-secondary)',

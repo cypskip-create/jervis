@@ -157,6 +157,8 @@ body,
   margin: 0;
   padding: 0;
   min-height: 100dvh;
+  max-width: 100%;
+  overflow-x: clip;
   background: var(--color-screen);
   color: var(--color-foreground);
   font-family: var(--font-sans);
@@ -177,6 +179,11 @@ textarea {
   color: inherit;
 }
 
+select {
+  max-width: 100%;
+  min-width: 0;
+}
+
 button {
   background: none;
   border: none;
@@ -191,6 +198,7 @@ button {
 
 /* ── App Shell ───────────────────────────────────────────────────────────── */
 .t3-app {
+  width: 100%;
   max-width: 500px;
   margin: 0 auto;
   min-height: 100dvh;
@@ -198,6 +206,7 @@ button {
   flex-direction: column;
   background: var(--color-screen);
   position: relative;
+  overflow-x: clip;
 }
 
 /* ── Translucent iOS AppBar (WorkspaceBrandTitle) ────────────────────────── */
