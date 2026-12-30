@@ -3690,4 +3690,16 @@ button:disabled,
 @media (max-width: 1100px) {
   .ks-hero-grid, .ks-grid-2, .ks-grid-news, .ks-sc-grid { grid-template-columns: 1fr; }
 }
+.kp-goal-box { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; }
+.kp-div-chart { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; align-items: end; height: 146px; padding-top: 10px; }
+.kp-div-col { display: flex; flex-direction: column; align-items: center; gap: 4px; height: 100%; }
+.kp-div-val { font-size: 9.5px; color: var(--pos); min-height: 12px; }
+.kp-div-track { flex: 1; width: 100%; max-width: 26px; background: var(--bg); border: 1px solid var(--border); border-radius: 5px; display: flex; align-items: flex-end; overflow: hidden; }
+.kp-div-fill { width: 100%; background: var(--pos); border-radius: 4px 4px 0 0; transition: height 0.25s ease; }
+.kp-div-lbl { font-size: 10px; color: var(--text-muted); }
+.ks-home-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+.ks-home-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 7px; background: var(--bg); border: 1px solid var(--border); color: var(--text); font-size: 11.5px; cursor: pointer; }
+.ks-home-pill:hover { border-color: var(--accent-border); background: var(--bg-hover); }
+.kp-disc-card { display: flex; flex-direction: column; justify-content: space-between; }
+
 

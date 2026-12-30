@@ -2938,7 +2938,10 @@
         document.querySelectorAll(".nav-btn").forEach((b) => b.classList.toggle("active", b === btn));
         document.querySelectorAll(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${state.view}`));
         if (contentEl) contentEl.scrollTop = 0;
-        if (state.view === "dashboard") renderPerfChart();
+        if (state.view === "dashboard") {
+          renderPerfChart();
+          if (window.JervisKenyaPortfolio?.refreshHomeWidget) window.JervisKenyaPortfolio.refreshHomeWidget();
+        }
         if (state.view === "observatory") renderAllMarketCharts();
         if (state.view === "kenya-stocks" && window.JervisKenyaStocks?.activate) window.JervisKenyaStocks.activate();
         if (window.JervisTerminalPro?.onViewActivated) window.JervisTerminalPro.onViewActivated(state.view);

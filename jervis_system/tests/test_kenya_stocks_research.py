@@ -157,7 +157,70 @@ def test_fastapi_routes_and_go_commands(tmp_path: Path) -> None:
     assert r7.json()["breakeven_sell_price_kes"] > 47.25
 
     # Test <GO> commands
-    for cmd in ("KSTOCK", "SCOM KVAL", "EQTY KPROJ", "KCOMP", "SCOM KNEWS"):
+    for cmd in ("KSTOCK", "SCOM KVAL", "EQTY KPROJ", "KCOMP", "SCOM KNEWS", "KPORT", "KDISC"):
         rc = client.post("/api/terminal/command", json={"command": cmd})
         assert rc.status_code == 200, f"GO command failed: {cmd} -> {rc.text}"
         assert rc.json()["ok"] is True
+
+    # Test Portfolio CRUD, weighted-average buy, sell, dividend log, benchmarks & Discovery
+    p_empty = client.get("/api/kenya-stocks/portfolio?benchmark=NASI&range=6M")
+    assert p_empty.status_code == 200
+    assert p_empty.json()["has_holdings"] is False
+
+    # Add SCOM lot 1 + average-in lot 2 + EQTY holding
+    b1 = client.post(
+        "/api/kenya-stocks/portfolio/holdings",
+        json={"symbol": "SCOM", "shares": 1000, "avg_buy_price_kes": 25.00, "purchase_date": "2026-01-15", "include_nse_fees": True},
+    )
+    assert b1.status_code == 200
+    b2 = client.post(
+        "/api/kenya-stocks/portfolio/holdings",
+        json={"symbol": "SCOM", "shares": 1000, "avg_buy_price_kes": 31.00, "purchase_date": "2026-06-15", "include_nse_fees": True},
+    )
+    assert b2.status_code == 200
+    b3 = client.post(
+        "/api/kenya-stocks/portfolio/holdings",
+        json={"symbol": "EQTY", "shares": 500, "avg_buy_price_kes": 42.00, "purchase_date": "2026-03-01", "include_nse_fees": True},
+    )
+    assert b3.status_code == 200
+
+    # Verify weighted avg price for SCOM is 28.00 and live P&L + Snowflake + 12-month dividend calendar + S&P 500 benchmark work
+    p_spx = client.get("/api/kenya-stocks/portfolio?benchmark=SPX500&range=6M")
+    assert p_spx.status_code == 200
+    pd = p_spx.json()
+    assert pd["has_holdings"] is True
+    assert pd["holdings_count"] == 2
+    scom_row = next(h for h in pd["holdings"] if h["symbol"] == "SCOM")
+    assert scom_row["shares"] == 2000.0
+    assert abs(scom_row["avg_buy_price_kes"] - 28.0) < 0.01
+    assert pd["summary"]["total_value_kes"] > 0
+    assert pd["valuation"]["portfolio_fair_value_kes"] > 0
+    assert 0 <= pd["snowflake"]["total"] <= 30
+    assert pd["performance"]["benchmark"] == "SPX500"
+    assert len(pd["performance"]["series"]) >= 20
+    assert len(pd["dividends"]["monthly_calendar"]) == 12
+    assert pd["dividends"]["annual_net_kes"] > 0
+    assert len(pd["dividends"]["contributors"]) == 2
+    assert len(pd["diversification"]["rebalance"]) == 2
+    assert pd["discovery"]["count"] >= 5
+
+    # Record dividend & partial sell + verify realized P&L & logged dividend
+    d_log = client.post("/api/kenya-stocks/portfolio/dividend", json={"symbol": "SCOM", "gross_amount_kes": 4000.0})
+    assert d_log.status_code == 200
+    assert abs(d_log.json()["result"]["net_kes"] - 3800.0) < 0.01  # 5% Resident WHT
+
+    s_res = client.post("/api/kenya-stocks/portfolio/sell", json={"symbol": "SCOM", "shares": 500, "sell_price_kes": 33.00})
+    assert s_res.status_code == 200
+    assert s_res.json()["result"]["remaining_shares"] == 1500.0
+    assert s_res.json()["result"]["realized_pnl_kes"] > 0
+
+    # Update passive income goal & benchmark settings
+    st_res = client.patch("/api/kenya-stocks/portfolio/settings", json={"monthly_dividend_goal_kes": 50000, "default_benchmark": "SPX500"})
+    assert st_res.status_code == 200
+    assert st_res.json()["settings"]["monthly_dividend_goal_kes"] == 50000.0
+
+    # Discovery endpoint directly
+    disc_res = client.get("/api/kenya-stocks/discovery?limit=8")
+    assert disc_res.status_code == 200
+    assert len(disc_res.json()["picks"]) == 8
+

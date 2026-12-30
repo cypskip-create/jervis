@@ -13,6 +13,8 @@ interface Entry {
 }
 
 const QUICK_COMMANDS = [
+  'KPORT',
+  'KDISC',
   'KSTOCK',
   'SCOM KVAL',
   'EQTY KPROJ',

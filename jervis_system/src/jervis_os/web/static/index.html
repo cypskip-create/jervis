@@ -215,6 +215,32 @@
             </div>
           </section>
 
+          <!-- Compact Kenyan Stocks Portfolio Performance Chart (Mirrors Forex Account Performance) -->
+          <section class="card" id="home-stock-perf-card">
+            <div class="card-head">
+              <div class="title-row" style="flex-wrap:wrap;gap:10px">
+                <h2 class="card-title">Kenyan Stocks Portfolio (NSE)</h2>
+                <span id="home-stock-val" class="mono" style="font-size:15px">KES 0</span>
+                <span id="home-stock-sub" style="font-size:12px"></span>
+              </div>
+              <div class="head-actions" style="flex-wrap:wrap;gap:6px">
+                <div class="seg-group" id="home-stock-mode-group" role="group" aria-label="Stock chart mode">
+                  <button type="button" class="seg-btn active" data-hmode="value">Value</button>
+                  <button type="button" class="seg-btn" data-hmode="NASI">vs Kenya (NASI)</button>
+                  <button type="button" class="seg-btn" data-hmode="SPX500">vs S&amp;P 500</button>
+                  <button type="button" class="seg-btn" data-hmode="TBILL364">vs T-Bill</button>
+                </div>
+                <button type="button" id="btn-home-add-kholding" class="btn-secondary ks-btn-xs">+ Add Holding</button>
+                <button type="button" id="btn-home-open-kport" class="link-btn">Open Portfolio →</button>
+              </div>
+            </div>
+            <div class="scrub-hud" id="home-stock-scrub-hud"></div>
+            <div class="chart-wrap" style="height:142px;min-height:142px">
+              <svg id="home-stock-chart-svg" style="width:100%;height:138px;display:block"></svg>
+            </div>
+            <div id="home-stock-holdings-strip" class="ks-home-strip"></div>
+          </section>
+
           <section class="card">
             <div class="card-head">
               <div class="title-row">
@@ -2437,11 +2463,64 @@
             <div class="ks-subtabs-bar">
               <div id="ks-subtabs" class="seg-group" role="tablist">
                 <button type="button" class="seg-btn active" data-ks-tab="screener">Screener &amp; Fair Value</button>
+                <button type="button" class="seg-btn" data-ks-tab="portfolio">My Portfolio</button>
+                <button type="button" class="seg-btn" data-ks-tab="discovery">Discovery (Ideas)</button>
                 <button type="button" class="seg-btn" data-ks-tab="deepdive">Company Deep Dive</button>
                 <button type="button" class="seg-btn" data-ks-tab="predictor">Fair Value Predictor</button>
                 <button type="button" class="seg-btn" data-ks-tab="compare">Compare (3 Stocks)</button>
                 <button type="button" class="seg-btn" data-ks-tab="news">News &amp; Filings</button>
                 <button type="button" class="seg-btn" data-ks-tab="calc">KES Compound &amp; Fees</button>
+              </div>
+            </div>
+
+            <!-- Pane 0A: My Kenyan Stocks Portfolio Tracker (Simply Wall St + IBKR + Snowball) -->
+            <div id="ks-pane-portfolio" class="ks-pane">
+              <div class="ks-card">
+                <div class="ks-card-head">
+                  <h3>+ Add / Buy Kenyan Stock Holding (Auto-Tracks Live Prices, Dividends, Snowflake &amp; Benchmark Alpha)</h3>
+                  <span class="ks-dim">Saved permanently in local SQLite · Weighted average buy price auto-calculated</span>
+                </div>
+                <form id="kp-add-form" class="ks-form-grid">
+                  <div class="ks-field">
+                    <label for="kp-add-symbol">NSE Stock</label>
+                    <select id="kp-add-symbol" class="ks-select"><option value="SCOM">SCOM — Safaricom PLC</option></select>
+                  </div>
+                  <div class="ks-field">
+                    <label for="kp-add-shares">Shares Owned</label>
+                    <input type="number" id="kp-add-shares" step="any" min="0.01" placeholder="e.g. 1000" required />
+                  </div>
+                  <div class="ks-field">
+                    <label for="kp-add-price">Average Buy Price (KES)</label>
+                    <input type="number" id="kp-add-price" step="0.01" min="0.01" placeholder="e.g. 28.50" required />
+                  </div>
+                  <div class="ks-field">
+                    <label for="kp-add-date">Purchase Date</label>
+                    <input type="date" id="kp-add-date" />
+                  </div>
+                  <div class="ks-field">
+                    <label for="kp-add-mode">Mode</label>
+                    <select id="kp-add-mode" class="ks-select">
+                      <option value="buy">Buy / Add Lot (Avg In)</option>
+                      <option value="replace">Set Exact Holding</option>
+                    </select>
+                  </div>
+                  <div class="ks-field" style="justify-content:flex-end">
+                    <label class="ks-check"><input type="checkbox" id="kp-add-fees" checked /> Include 2026 CMA/NSE Fees</label>
+                  </div>
+                  <div class="ks-field" style="justify-content:flex-end">
+                    <button type="submit" class="btn-primary">+ Save Holding</button>
+                  </div>
+                </form>
+              </div>
+              <div id="kp-dashboard-content">
+                <div class="ks-card ks-empty">Loading your Kenyan stock portfolio…</div>
+              </div>
+            </div>
+
+            <!-- Pane 0B: Stock Discovery & Opportunity Radar ("What Stock to Look Into Next") -->
+            <div id="ks-pane-discovery" class="ks-pane">
+              <div id="kp-discovery-content">
+                <div class="ks-card ks-empty">Scanning all 25 NSE companies for undervalued bargains, high growth &amp; portfolio gap fillers…</div>
               </div>
             </div>
 
@@ -2868,5 +2947,6 @@
   <script src="/static/vela_chart_bridge.js?v=3.7"></script>
   <script src="/static/bots_lab_ui.js?v=3.7"></script>
   <script src="/static/kenya_stocks_ui.js?v=1.0"></script>
+  <script src="/static/kenya_portfolio_ui.js?v=1.0"></script>
 </body>
 </html>

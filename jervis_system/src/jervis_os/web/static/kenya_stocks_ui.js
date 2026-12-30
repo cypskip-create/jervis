@@ -134,6 +134,7 @@
   function populateSymbolSelectors(rows) {
     const selects = [
       el("ks-active-symbol"),
+      el("kp-add-symbol"),
       el("ks-cmp-1"),
       el("ks-cmp-2"),
       el("ks-cmp-3"),
@@ -967,7 +968,9 @@
     document.querySelectorAll(".ks-pane").forEach((p) => {
       p.classList.toggle("active", p.id === `ks-pane-${tab}`);
     });
-    if (tab === "deepdive" && (!ksState.company || ksState.company.symbol !== ksState.symbol)) {
+    if (tab === "portfolio" || tab === "discovery") {
+      if (window.JervisKenyaPortfolio?.loadPortfolio) window.JervisKenyaPortfolio.loadPortfolio(false);
+    } else if (tab === "deepdive" && (!ksState.company || ksState.company.symbol !== ksState.symbol)) {
       loadCompanyDeepDive(ksState.symbol);
     } else if (tab === "predictor") {
       if (!ksState.company || ksState.company.symbol !== ksState.symbol) {

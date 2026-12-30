@@ -27,6 +27,7 @@ from .deep_engines import BloombergDeepIntelligence
 from .emsx import EmsxExecutionDesk
 from .gloom_engines import GloomberbAnalyticsEngine
 from .intelligence_bi import TerminalIntelligenceEngine
+from .kenya_portfolio import KenyaPortfolioTrackerEngine
 from .kenya_stocks import KenyaStocksResearchEngine
 from .market_hub import MarketDataHub, compute_chart_studies, world_market_clocks
 from .models import MarketQuote, MarketSegment, TerminalAlert
@@ -157,6 +158,11 @@ class TerminalFunctionsEngine:
         self.kenya_stocks = KenyaStocksResearchEngine(
             market_hub=market_hub,
             allow_network=market_hub.allow_network,
+        )
+        self.kenya_portfolio = KenyaPortfolioTrackerEngine(
+            db_path=supervisor.config.db_path,
+            market_hub=market_hub,
+            kenya_stocks=self.kenya_stocks,
         )
         self._lock = threading.RLock()
         self._deep_intel_cache: tuple[float, dict[str, Any]] | None = None
@@ -646,6 +652,9 @@ class TerminalFunctionsEngine:
             "KPROJ": "KPROJ",
             "KCOMP": "KCOMP",
             "KNEWS": "KNEWS",
+            "KPORT": "KPORT",
+            "KDISC": "KDISC",
+            "KIDEAS": "KDISC",
         }
 
         if len(tokens) == 1:
@@ -1512,6 +1521,12 @@ class TerminalFunctionsEngine:
         elif fn == "KNEWS":
             payload = self.kenya_stocks.get_market_news(limit=24)
             title = "Kenya NSE Market News, Earnings & Dividend Announcements (KNEWS)"
+        elif fn == "KPORT":
+            payload = self.kenya_portfolio.get_portfolio_dashboard()
+            title = "Kenyan Stocks Portfolio Tracker, Snowflake, Dividends & Benchmark Alpha (KPORT)"
+        elif fn == "KDISC":
+            payload = self.kenya_portfolio.get_discovery_picks(limit=10)
+            title = "Kenyan Stocks Discovery & Opportunity Radar — What to Buy Next (KDISC)"
         elif fn in {"BOTSLAB", "PMBOT", "MEME", "PUMP", "MAJORS", "DEPLOY", "CONNECT", "COT", "VIXC", "FUND", "13F", "WALL", "MORN", "VELA"}:
             from ..bots.manager import BotLabManager
             from ..ops.connect_gateway import JervisConnectGateway

@@ -1,4 +1,4 @@
-"""Modular FastAPI Router for Kenyan Stocks Research (NSE 1000x Suite)."""
+"""Modular FastAPI Router for Kenyan Stocks Research, Portfolio Tracking & Discovery (NSE 1000x Suite)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
+
+from ...terminal.kenya_portfolio import compute_stock_snowflake
 
 if TYPE_CHECKING:
     from ...engine.supervisor import JervisSupervisor
@@ -32,6 +34,48 @@ class KenyaCompoundPayload(BaseModel):
     variance_pct: float = Field(default=4.0, ge=0.0, le=15.0)
     tbill_net_pct: float | None = Field(default=None, ge=0.0, le=30.0)
     mmf_net_pct: float | None = Field(default=None, ge=0.0, le=30.0)
+
+
+class KenyaHoldingUpsertPayload(BaseModel):
+    symbol: str = Field(..., min_length=2, max_length=12)
+    shares: float = Field(..., gt=0.0, le=100_000_000.0)
+    avg_buy_price_kes: float = Field(..., gt=0.0, le=100_000.0)
+    purchase_date: str | None = Field(default=None, max_length=24)
+    include_nse_fees: bool = True
+    target_weight_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    notes: str = Field(default="", max_length=240)
+    mode: str = Field(default="buy", pattern="^(buy|replace)$")
+
+
+class KenyaHoldingPatchPayload(BaseModel):
+    shares: float | None = Field(default=None, gt=0.0, le=100_000_000.0)
+    avg_buy_price_kes: float | None = Field(default=None, gt=0.0, le=100_000.0)
+    purchase_date: str | None = Field(default=None, max_length=24)
+    target_weight_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+    notes: str | None = Field(default=None, max_length=240)
+
+
+class KenyaSellPayload(BaseModel):
+    symbol: str = Field(..., min_length=2, max_length=12)
+    shares: float = Field(..., gt=0.0, le=100_000_000.0)
+    sell_price_kes: float = Field(..., gt=0.0, le=100_000.0)
+    tx_date: str | None = Field(default=None, max_length=24)
+    include_nse_fees: bool = True
+    notes: str = Field(default="", max_length=240)
+
+
+class KenyaDividendLogPayload(BaseModel):
+    symbol: str = Field(..., min_length=2, max_length=12)
+    gross_amount_kes: float = Field(..., gt=0.0, le=100_000_000.0)
+    tx_date: str | None = Field(default=None, max_length=24)
+    resident_wht: bool | None = None
+    notes: str = Field(default="", max_length=240)
+
+
+class KenyaPortfolioSettingsPayload(BaseModel):
+    monthly_dividend_goal_kes: float | None = Field(default=None, ge=0.0, le=100_000_000.0)
+    resident_wht: bool | None = None
+    default_benchmark: str | None = Field(default=None, max_length=16)
 
 
 def build_kenya_stocks_router(supervisor: JervisSupervisor) -> APIRouter:
@@ -77,6 +121,7 @@ def build_kenya_stocks_router(supervisor: JervisSupervisor) -> APIRouter:
                 include_news=include_news,
                 refresh_news=refresh_news,
             )
+            data["snowflake"] = compute_stock_snowflake(data)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return {"ok": True, **data}
@@ -159,5 +204,130 @@ def build_kenya_stocks_router(supervisor: JervisSupervisor) -> APIRouter:
     @router.get("/glossary")
     def api_kenya_glossary() -> dict[str, Any]:
         return {"ok": True, "items": supervisor.terminal.kenya_stocks.get_metric_glossary()}
+
+    # ------------------------------------------------------------------
+    # Kenyan Stock Portfolio Tracker, Benchmarks, Dividends & Discovery
+    # ------------------------------------------------------------------
+    @router.get("/portfolio")
+    def api_kenya_portfolio(
+        benchmark: str = Query(default="NASI"),
+        range_key: str = Query(default="6M", alias="range"),
+        include_news: bool = Query(default=True),
+        refresh_news: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            **supervisor.terminal.kenya_portfolio.get_portfolio_dashboard(
+                benchmark=benchmark,
+                range_key=range_key,
+                include_news=include_news,
+                refresh_news=refresh_news,
+            ),
+        }
+
+    @router.post("/portfolio/holdings")
+    def api_kenya_portfolio_add(body: KenyaHoldingUpsertPayload) -> dict[str, Any]:
+        try:
+            res = supervisor.terminal.kenya_portfolio.add_or_buy_holding(
+                symbol=body.symbol,
+                shares=body.shares,
+                avg_buy_price_kes=body.avg_buy_price_kes,
+                purchase_date=body.purchase_date,
+                include_nse_fees=body.include_nse_fees,
+                target_weight_pct=body.target_weight_pct,
+                notes=body.notes,
+                mode=body.mode,
+            )
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "result": res,
+            "portfolio": supervisor.terminal.kenya_portfolio.get_portfolio_dashboard(include_news=False),
+        }
+
+    @router.patch("/portfolio/holdings/{holding_id}")
+    def api_kenya_portfolio_edit(holding_id: str, body: KenyaHoldingPatchPayload) -> dict[str, Any]:
+        try:
+            res = supervisor.terminal.kenya_portfolio.edit_holding(
+                holding_id,
+                shares=body.shares,
+                avg_buy_price_kes=body.avg_buy_price_kes,
+                purchase_date=body.purchase_date,
+                target_weight_pct=body.target_weight_pct,
+                notes=body.notes,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "result": res,
+            "portfolio": supervisor.terminal.kenya_portfolio.get_portfolio_dashboard(include_news=False),
+        }
+
+    @router.delete("/portfolio/holdings/{holding_id}")
+    def api_kenya_portfolio_delete(holding_id: str) -> dict[str, Any]:
+        deleted = supervisor.terminal.kenya_portfolio.delete_holding(holding_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail=f"Holding not found: {holding_id}")
+        return {
+            "ok": True,
+            "deleted": True,
+            "portfolio": supervisor.terminal.kenya_portfolio.get_portfolio_dashboard(include_news=False),
+        }
+
+    @router.post("/portfolio/sell")
+    def api_kenya_portfolio_sell(body: KenyaSellPayload) -> dict[str, Any]:
+        try:
+            res = supervisor.terminal.kenya_portfolio.sell_holding(
+                symbol=body.symbol,
+                shares=body.shares,
+                sell_price_kes=body.sell_price_kes,
+                tx_date=body.tx_date,
+                include_nse_fees=body.include_nse_fees,
+                notes=body.notes,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "result": res,
+            "portfolio": supervisor.terminal.kenya_portfolio.get_portfolio_dashboard(include_news=False),
+        }
+
+    @router.post("/portfolio/dividend")
+    def api_kenya_portfolio_dividend(body: KenyaDividendLogPayload) -> dict[str, Any]:
+        try:
+            res = supervisor.terminal.kenya_portfolio.record_dividend(
+                symbol=body.symbol,
+                gross_amount_kes=body.gross_amount_kes,
+                tx_date=body.tx_date,
+                resident_wht=body.resident_wht,
+                notes=body.notes,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "result": res,
+            "portfolio": supervisor.terminal.kenya_portfolio.get_portfolio_dashboard(include_news=False),
+        }
+
+    @router.patch("/portfolio/settings")
+    def api_kenya_portfolio_settings(body: KenyaPortfolioSettingsPayload) -> dict[str, Any]:
+        settings = supervisor.terminal.kenya_portfolio.update_settings(
+            monthly_dividend_goal_kes=body.monthly_dividend_goal_kes,
+            resident_wht=body.resident_wht,
+            default_benchmark=body.default_benchmark,
+        )
+        return {"ok": True, "settings": settings}
+
+    @router.get("/discovery")
+    def api_kenya_discovery(limit: int = Query(default=10, ge=3, le=25)) -> dict[str, Any]:
+        return {"ok": True, **supervisor.terminal.kenya_portfolio.get_discovery_picks(limit=limit)}
 
     return router

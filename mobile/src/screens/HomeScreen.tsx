@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { JervisApiClient } from '../lib/api';
 import { CandleChart } from '../components/CandleChart';
+import { HomeStockPortfolioCard } from '../components/KenyaPortfolioPanel';
 import { Button, ConnectionStatusDot, ListRow, ListSection, Sheet, Skeleton, SlideToConfirm, Sparkline, ToggleSwitch } from '../components/ui/T3Primitives';
 
 function fmtUsd(v: number | undefined | null): string {
@@ -360,6 +361,9 @@ export function HomeScreen({
           </div>
         </div>
       </div>
+
+      {/* Compact Kenyan Stocks Portfolio Performance Card (Exact Twin of Forex Equity Card) */}
+      <HomeStockPortfolioCard api={api} onToast={onToast} />
 
       {/* Restrained Quick Desk Actions */}
       <div className="t3-action-grid">

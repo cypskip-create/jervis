@@ -423,6 +423,32 @@ export class JervisApiClient {
     this.request(
       `/api/kenya-stocks/fees?amount_kes=${amountKes}&share_price_kes=${sharePriceKes}&include_proposed_cdsc_hike=${includeProposedCdsc}`
     );
+  getKenyaPortfolio = (benchmark = 'NASI', range = '6M', includeNews = true, refreshNews = false) =>
+    this.request(
+      `/api/kenya-stocks/portfolio?benchmark=${encodeURIComponent(benchmark)}&range=${encodeURIComponent(range)}&include_news=${includeNews}&refresh_news=${refreshNews}`
+    );
+  addKenyaHolding = (body: {
+    symbol: string;
+    shares: number;
+    avg_buy_price_kes: number;
+    purchase_date?: string;
+    include_nse_fees?: boolean;
+    mode?: 'buy' | 'replace';
+  }) => this.request('/api/kenya-stocks/portfolio/holdings', { method: 'POST', body: JSON.stringify(body) });
+  editKenyaHolding = (holdingId: string, body: { shares?: number; avg_buy_price_kes?: number; target_weight_pct?: number }) =>
+    this.request(`/api/kenya-stocks/portfolio/holdings/${encodeURIComponent(holdingId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  deleteKenyaHolding = (holdingId: string) =>
+    this.request(`/api/kenya-stocks/portfolio/holdings/${encodeURIComponent(holdingId)}`, { method: 'DELETE' });
+  sellKenyaHolding = (body: { symbol: string; shares: number; sell_price_kes: number; include_nse_fees?: boolean }) =>
+    this.request('/api/kenya-stocks/portfolio/sell', { method: 'POST', body: JSON.stringify(body) });
+  logKenyaDividend = (body: { symbol: string; gross_amount_kes: number }) =>
+    this.request('/api/kenya-stocks/portfolio/dividend', { method: 'POST', body: JSON.stringify(body) });
+  updateKenyaPortfolioSettings = (body: { monthly_dividend_goal_kes?: number; resident_wht?: boolean; default_benchmark?: string }) =>
+    this.request('/api/kenya-stocks/portfolio/settings', { method: 'PATCH', body: JSON.stringify(body) });
+  getKenyaDiscovery = (limit = 10) => this.request(`/api/kenya-stocks/discovery?limit=${limit}`);
 
   // --- Jervis Connect Gateway ---
   getConnectStatus = () => this.request('/api/connect/status');

@@ -671,6 +671,8 @@ def create_app(
             ("KPROJ", "FUNC", "Kenyan Stock Bear/Base/Bull 5Y Fair Value Predictor", "EQTY KPROJ"),
             ("KCOMP", "FUNC", "Compare 3 Kenyan NSE Stocks Side-by-Side (1000x Matrix)", "KCOMP"),
             ("KNEWS", "FUNC", "Kenyan NSE Company News, Earnings & Dividend Announcements", "SCOM KNEWS"),
+            ("KPORT", "FUNC", "Kenyan Stocks Portfolio Tracker, Snowflake, Dividends & Benchmark Alpha", "KPORT"),
+            ("KDISC", "FUNC", "Kenyan Stocks Discovery & Opportunity Radar (What to Buy Next)", "KDISC"),
             ("LAYOUT 6", "LAYOUT", "Switch Workbench to Hyperliquid Multi-Panel Terminal", "LAYOUT 6"),
             ("LAYOUT 7", "LAYOUT", "Switch Workbench to AI Trading Pit & Options Vol Desk", "LAYOUT 7"),
             ("BOTS", "FUNC", "Autonomous MT5 Bot Fleet & Controls", "BOTS"),

@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { ExternalLink, RefreshCw, Sparkles } from 'lucide-react';
 import { JervisApiClient } from '../lib/api';
+import { KenyaDiscoveryView, KenyaPortfolioView } from '../components/KenyaPortfolioPanel';
 import { Button, ListRow, ListSection, SegmentedControl, Skeleton } from '../components/ui/T3Primitives';
 
-type KenyaTab = 'screener' | 'deepdive' | 'predict' | 'compare' | 'news' | 'calc';
+type KenyaTab = 'portfolio' | 'discovery' | 'screener' | 'deepdive' | 'predict' | 'compare' | 'news' | 'calc';
 
 function fmtN(v: any, d = 2): string {
   if (v == null || Number.isNaN(Number(v))) return 'N/A';
@@ -292,6 +293,8 @@ export function KenyaStocksHub({
         {(
           [
             ['screener', 'Screener (25)'],
+            ['portfolio', 'My Portfolio'],
+            ['discovery', 'Discovery'],
             ['deepdive', 'Deep Dive'],
             ['predict', 'Predictor'],
             ['compare', 'Compare 3'],
@@ -324,6 +327,27 @@ export function KenyaStocksHub({
         <div className="t3-section-card" style={{ padding: 12, color: 'var(--color-danger-foreground)', fontSize: 12.5 }}>
           {err}
         </div>
+      )}
+
+      {/* TAB 0A: MY PORTFOLIO */}
+      {tab === 'portfolio' && (
+        <KenyaPortfolioView
+          api={api}
+          prefillSymbol={symbol}
+          onAnalyzeSymbol={(sym) => openDeepDive(sym)}
+        />
+      )}
+
+      {/* TAB 0B: STOCK DISCOVERY & OPPORTUNITY RADAR */}
+      {tab === 'discovery' && (
+        <KenyaDiscoveryView
+          api={api}
+          onAnalyzeSymbol={(sym) => openDeepDive(sym)}
+          onAddSymbol={(sym) => {
+            setSymbol(sym);
+            setTab('portfolio');
+          }}
+        />
       )}
 
       {/* TAB 1: SCREENER */}
