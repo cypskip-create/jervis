@@ -52,12 +52,16 @@ export function KenyaStocksHub({
 
   // Screener state
   const [screener, setScreener] = useState<any>(null);
+  const [universeSymbols, setUniverseSymbols] = useState<any[]>([]);
   const [sector, setSector] = useState('ALL');
   const [sortBy, setSortBy] = useState('score');
   const [undervaluedOnly, setUndervaluedOnly] = useState(false);
   const [beatTbillOnly, setBeatTbillOnly] = useState(false);
+  const [iposOnly, setIposOnly] = useState(false);
   const [search, setSearch] = useState('');
   const [loadingScreener, setLoadingScreener] = useState(false);
+  const [syncingIpos, setSyncingIpos] = useState(false);
+  const [syncMsg, setSyncMsg] = useState<string | null>(null);
 
   // Deep dive state
   const [company, setCompany] = useState<any>(null);
@@ -101,6 +105,18 @@ export function KenyaStocksHub({
 
   const [err, setErr] = useState<string | null>(null);
 
+  const loadUniverseSymbols = async () => {
+    try {
+      const res: any = await api.getKenyaSymbols();
+      if (Array.isArray(res?.symbols) && res.symbols.length > 0) {
+        const sorted = [...res.symbols].sort((a, b) => String(a.symbol).localeCompare(String(b.symbol)));
+        setUniverseSymbols(sorted);
+      }
+    } catch {
+      // fallback to screener rows
+    }
+  };
+
   const loadScreener = async () => {
     setLoadingScreener(true);
     setErr(null);
@@ -110,6 +126,7 @@ export function KenyaStocksHub({
         sort_by: sortBy,
         undervalued_only: undervaluedOnly,
         beat_tbill_only: beatTbillOnly,
+        ipos_only: iposOnly,
         search,
       });
       setScreener(res);
@@ -117,6 +134,26 @@ export function KenyaStocksHub({
       setErr(e?.message || 'Failed to load NSE screener');
     } finally {
       setLoadingScreener(false);
+    }
+  };
+
+  const syncNseUniverse = async () => {
+    setSyncingIpos(true);
+    setErr(null);
+    setSyncMsg(null);
+    try {
+      const res: any = await api.syncKenyaUniverse(true);
+      const found: any[] = Array.isArray(res?.newly_discovered_ipos) ? res.newly_discovered_ipos : [];
+      if (found.length > 0) {
+        setSyncMsg(`Auto-added ${found.length} new NSE IPO(s): ${found.map((x) => x.symbol).join(', ')} (${res.total_companies} total)`);
+      } else {
+        setSyncMsg(`Synced ${res?.total_companies || 74} NSE listings · ${res?.updated_prices || 0} live prices refreshed · ${(res?.all_ipos || []).length} IPOs tracked`);
+      }
+      await Promise.all([loadUniverseSymbols(), loadScreener()]);
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to sync NSE universe');
+    } finally {
+      setSyncingIpos(false);
     }
   };
 
@@ -212,8 +249,12 @@ export function KenyaStocksHub({
   };
 
   useEffect(() => {
+    loadUniverseSymbols();
+  }, []);
+
+  useEffect(() => {
     loadScreener();
-  }, [sector, sortBy, undervaluedOnly, beatTbillOnly]);
+  }, [sector, sortBy, undervaluedOnly, beatTbillOnly, iposOnly]);
 
   useEffect(() => {
     if (tab === 'deepdive' && (!company || company.symbol !== symbol)) {
@@ -235,9 +276,15 @@ export function KenyaStocksHub({
 
   const macro = screener?.macro || company?.macro;
   const allRows: any[] = Array.isArray(screener?.rows) ? screener.rows : [];
-  const allSymbols = allRows.length
-    ? allRows.map((r) => r.symbol)
-    : ['SCOM', 'EQTY', 'KCB', 'EABL', 'COOP', 'ABSA', 'SCBK', 'NCBA', 'BAT', 'SBIC', 'KEGN', 'KPLC', 'DTK', 'IMH', 'BKG', 'JUB', 'BAMB', 'CARB', 'TOTL', 'CTUM', 'NMG', 'BRIT', 'CIC', 'KNRE', 'NSE'];
+  const totalUniverseCount = Number(screener?.summary?.total_companies || universeSymbols.length || allRows.length || 74);
+  const symbolCatalog = universeSymbols.length > 0 ? universeSymbols : allRows;
+  const allSymbols: string[] = symbolCatalog.length
+    ? symbolCatalog.map((r: any) => r.symbol)
+    : ['SCOM', 'EQTY', 'KCB', 'EABL', 'COOP', 'ABSA', 'SCBK', 'NCBA', 'KPC', 'QMRT', 'FMLY', 'DNTE'];
+  const availableSectors: string[] =
+    Array.isArray(screener?.sectors) && screener.sectors.length > 1
+      ? screener.sectors
+      : ['ALL', 'Banking', 'Telecommunication', 'Manufacturing & Allied', 'Energy & Petroleum', 'Insurance', 'Agricultural', 'Commercial & Services', 'Construction & Allied', 'Investment', 'REITs', 'ETFs'];
 
   const openDeepDive = (sym: string) => {
     setSymbol(sym);
@@ -250,15 +297,15 @@ export function KenyaStocksHub({
       {/* Macro & Tax Edge Strip */}
       {macro && (
         <div className="t3-chips" style={{ paddingTop: 2 }}>
+          <span className="t3-chip t3-mono">NSE {totalUniverseCount} ({macro.ipo_count ?? 0} IPOs)</span>
           <span className="t3-chip t3-mono">364d TB {fmtN(macro.tbill_364d_pct, 2)}% ({fmtN(macro.tbill_364d_net_pct, 2)}% net)</span>
           <span className="t3-chip t3-mono" style={{ color: 'var(--color-connected)' }}>5% Div WHT · 0% CGT</span>
-          <span className="t3-chip t3-mono">CBR {fmtN(macro.cbk_cbr_pct, 2)}%</span>
           <span className="t3-chip t3-mono">USD/KES {fmtN(macro.usdkes, 2)}</span>
         </div>
       )}
 
-      {/* 1-Click Quick Stock Picker */}
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+      {/* 1-Click Quick Stock Picker + Sync NSE & IPOs */}
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
         <select
           value={symbol}
           onChange={(e) => {
@@ -277,22 +324,34 @@ export function KenyaStocksHub({
             fontSize: 13,
           }}
         >
-          {allSymbols.map((s) => (
-            <option key={s} value={s}>
-              {s} {allRows.find((r) => r.symbol === s)?.name ? `— ${allRows.find((r) => r.symbol === s)?.name}` : ''}
-            </option>
-          ))}
+          {allSymbols.map((s) => {
+            const meta = symbolCatalog.find((r: any) => r.symbol === s);
+            return (
+              <option key={s} value={s}>
+                {s} {meta?.name ? `— ${meta.name}` : ''}{meta?.is_ipo ? ' [IPO]' : ''}
+              </option>
+            );
+          })}
         </select>
         <Button size="compact" tone="primary" onClick={() => openDeepDive(symbol)}>
           <Sparkles size={13} /> Analyze
         </Button>
+        <Button size="compact" tone="secondary" onClick={syncNseUniverse} disabled={syncingIpos}>
+          <RefreshCw size={13} /> {syncingIpos ? 'Sync…' : 'Sync IPOs'}
+        </Button>
       </div>
+
+      {syncMsg && (
+        <div className="t3-section-card" style={{ padding: '8px 12px', color: 'var(--color-connected)', fontSize: 12 }}>
+          {syncMsg}
+        </div>
+      )}
 
       {/* Sub-Tabs */}
       <div className="t3-chips">
         {(
           [
-            ['screener', 'Screener (25)'],
+            ['screener', `Screener (${totalUniverseCount})`],
             ['portfolio', 'My Portfolio'],
             ['discovery', 'Discovery'],
             ['deepdive', 'Deep Dive'],
@@ -359,7 +418,7 @@ export function KenyaStocksHub({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               onKeyDown={(e) => e.key === 'Enter' && loadScreener()}
-              placeholder="Filter ticker or company…"
+              placeholder="Search ticker, company or IPO (e.g. KPC, Quick Mart)…"
               style={{
                 flex: 1,
                 minWidth: 140,
@@ -394,17 +453,14 @@ export function KenyaStocksHub({
           </div>
 
           <div className="t3-chips">
-            {['ALL', 'Banking', 'Telecommunication', 'Manufacturing & Allied', 'Energy & Petroleum', 'Insurance'].map((sec) => (
-              <button
-                key={sec}
-                type="button"
-                className="t3-chip"
-                style={sector === sec ? { borderColor: 'var(--color-accent)', color: 'var(--color-accent)', fontWeight: 600 } : undefined}
-                onClick={() => setSector(sec)}
-              >
-                {sec === 'ALL' ? 'All Sectors' : sec.replace(' & Allied', '').replace(' & Petroleum', '')}
-              </button>
-            ))}
+            <button
+              type="button"
+              className="t3-chip"
+              style={iposOnly ? { background: 'var(--color-warning-soft, rgba(229,160,13,0.18))', color: '#e5a00d', fontWeight: 700 } : undefined}
+              onClick={() => setIposOnly((v) => !v)}
+            >
+              New IPOs
+            </button>
             <button
               type="button"
               className="t3-chip"
@@ -421,9 +477,20 @@ export function KenyaStocksHub({
             >
               Beats T-Bill
             </button>
+            {availableSectors.map((sec) => (
+              <button
+                key={sec}
+                type="button"
+                className="t3-chip"
+                style={sector === sec ? { borderColor: 'var(--color-accent)', color: 'var(--color-accent)', fontWeight: 600 } : undefined}
+                onClick={() => setSector(sec)}
+              >
+                {sec === 'ALL' ? 'All Sectors' : sec.replace(' & Allied', '').replace(' & Petroleum', '').replace(' & Accessories', '')}
+              </button>
+            ))}
           </div>
 
-          <ListSection title={`NSE 1000x Leaderboard (${allRows.length}) · tap stock for 1-click deep dive`}>
+          <ListSection title={`NSE 1000x Leaderboard (${allRows.length} of ${totalUniverseCount}) · tap stock for 1-click deep dive`}>
             {loadingScreener ? (
               <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <Skeleton height={44} />
@@ -431,12 +498,12 @@ export function KenyaStocksHub({
                 <Skeleton height={44} />
               </div>
             ) : allRows.length === 0 ? (
-              <ListRow title="No matching NSE companies" description="Clear filters to see all 25 stocks" />
+              <ListRow title="No matching NSE companies" description={`Clear filters to see all ${totalUniverseCount} NSE listings`} />
             ) : (
               allRows.map((r) => (
                 <ListRow
                   key={r.symbol}
-                  title={`${r.symbol} · ${r.name}`}
+                  title={`${r.symbol}${r.is_ipo ? ' [NEW IPO]' : ''} · ${r.name}`}
                   description={`${r.sector} · Score ${r.score} (${r.grade}) · P/E ${fmtX(r.ttm_pe)} · Net Div ${fmtPct(r.div_yield_net_pct)} · 5Y ${fmtKes(r.target_5y_base_kes)}`}
                   trailing={
                     <div style={{ textAlign: 'right' }}>
@@ -477,6 +544,11 @@ export function KenyaStocksHub({
                       <span className="t3-mono" style={{ fontSize: 18, fontWeight: 700 }}>
                         {company.symbol}
                       </span>
+                      {company.is_ipo && (
+                        <span className="t3-pill t3-pill-warn" style={{ fontSize: 10 }}>
+                          {company.is_auto_discovered_ipo ? 'AUTO IPO' : `IPO ${company.ipo_year || 2026}`}
+                        </span>
+                      )}
                       <span className={verdictPillClass(company.fair_value?.verdict_tone)}>
                         {company.fair_value?.verdict}
                       </span>
@@ -896,7 +968,7 @@ export function KenyaStocksHub({
                 fontSize: 12.5,
               }}
             >
-              <option value="ALL">All 25 NSE Companies</option>
+              <option value="ALL">All {totalUniverseCount} NSE Companies</option>
               {allSymbols.map((s) => (
                 <option key={s} value={s}>{s}</option>
               ))}

@@ -30,21 +30,32 @@ Exchange (NSE Kenya):
 from __future__ import annotations
 
 import hashlib
+import json
 import math
 import re
 import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import httpx
 
 from ..domain.models import utc_now_iso
+from ..storage.sqlite_safe import connect_sqlite
 from .kenya_nse_scraper import KenyaNSEScraper, tag_kenya_headline
+from .kenya_nse_universe import (
+    EXTENDED_NSE_PROFILES,
+    LIVE_DEC2026_PRICES_TOP25,
+    build_auto_discovered_ipo_profile,
+)
+from .models import MarketSegment
 
 if TYPE_CHECKING:
     from .market_hub import MarketDataHub
+
+_NSE_INDEX_SYMBOLS = frozenset({"NASI", "NSE20", "NSE25", "NSE10", "NSEBOND", "USDKES"})
 
 # ---------------------------------------------------------------------------
 # Kenya Macro Benchmarks & Tax Rules (Verified Dec 2026 CBK / KRA / NSE)
@@ -1399,6 +1410,16 @@ _NSE_COMPANY_PROFILES: dict[str, dict[str, Any]] = {
     },
 }
 
+# Sync top-25 blue-chip baseline prices to live Dec 30, 2026 NSE market prices
+# and merge the remaining 49 official NSE listings (total 74 official NSE securities).
+for _sym, _live_px in LIVE_DEC2026_PRICES_TOP25.items():
+    if _sym in _NSE_COMPANY_PROFILES and float(_live_px) > 0:
+        _NSE_COMPANY_PROFILES[_sym]["default_price"] = float(_live_px)
+
+for _ext_sym, _ext_prof in EXTENDED_NSE_PROFILES.items():
+    if _ext_sym not in _NSE_COMPANY_PROFILES:
+        _NSE_COMPANY_PROFILES[_ext_sym] = _ext_prof
+
 # ---------------------------------------------------------------------------
 # Plain-English Metric Glossary (Adapted from 1000x Stocks for Kenya NSE)
 # ---------------------------------------------------------------------------
@@ -1529,7 +1550,7 @@ def _clamp(v: float, lo: float, hi: float) -> float:
 
 
 class KenyaStocksResearchEngine:
-    """1000x-inspired Kenyan Stocks (NSE) Fundamental Analysis, Fair Value & News Engine."""
+    """1000x-inspired Kenyan Stocks (NSE) Fundamental Analysis, Fair Value, Auto-IPO & News Engine."""
 
     def __init__(
         self,
@@ -1537,6 +1558,7 @@ class KenyaStocksResearchEngine:
         market_hub: MarketDataHub | None = None,
         scraper: KenyaNSEScraper | None = None,
         allow_network: bool | None = None,
+        db_path: Path | str | None = None,
     ) -> None:
         self.market_hub = market_hub
         net_allowed = allow_network if allow_network is not None else (
@@ -1544,16 +1566,377 @@ class KenyaStocksResearchEngine:
         )
         self.allow_network = net_allowed
         self.scraper = scraper or KenyaNSEScraper(allow_network=net_allowed)
+        self.db_path: Path | None = Path(db_path) if db_path is not None else None
         self._lock = threading.RLock()
+        self._profiles: dict[str, dict[str, Any]] = dict(_NSE_COMPANY_PROFILES)
         self._company_rss_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
         self._kws_rss_cache: tuple[float, list[dict[str, Any]]] | None = None
+        self._last_universe_sync_ts: float = 0.0
+        self._last_universe_sync_iso: str = ""
+        if self.db_path is not None:
+            self._init_ipo_db()
+            self._load_persisted_ipos()
+
+    # ------------------------------------------------------------------
+    # Dynamic NSE Universe & Automatic IPO Discovery + SQLite Persistence
+    # ------------------------------------------------------------------
+    def _init_ipo_db(self) -> None:
+        if self.db_path is None:
+            return
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with connect_sqlite(self.db_path) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ke_discovered_ipos (
+                    symbol TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    sector TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    discovered_at TEXT NOT NULL,
+                    profile_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.commit()
+
+    def _load_persisted_ipos(self) -> None:
+        if self.db_path is None or not self.db_path.exists():
+            return
+        try:
+            with connect_sqlite(self.db_path) as conn:
+                rows = conn.execute(
+                    "SELECT symbol, profile_json FROM ke_discovered_ipos ORDER BY discovered_at ASC"
+                ).fetchall()
+            with self._lock:
+                for row in rows:
+                    sym = str(row["symbol"]).upper().strip()
+                    if not sym or sym in _NSE_INDEX_SYMBOLS:
+                        continue
+                    try:
+                        prof = json.loads(str(row["profile_json"]))
+                    except Exception:
+                        continue
+                    if isinstance(prof, dict) and prof.get("history") and prof.get("estimates"):
+                        self._profiles[sym] = prof
+                        if self.market_hub is not None and hasattr(self.market_hub, "register_nse_quote"):
+                            if self.market_hub.get_quote(sym) is None:
+                                self.market_hub.register_nse_quote(
+                                    symbol=sym,
+                                    name=str(prof.get("name", sym)),
+                                    price=float(prof.get("default_price", 10.0)),
+                                    sector=str(prof.get("sector", "New NSE Listing (IPO)")),
+                                    source=str(prof.get("discovered_source", "nse_ipo_db")),
+                                )
+        except Exception:
+            return
+
+    def _persist_ipo_profile(self, symbol: str, prof: dict[str, Any], source: str) -> None:
+        if self.db_path is None:
+            return
+        try:
+            self._init_ipo_db()
+            with connect_sqlite(self.db_path) as conn:
+                conn.execute(
+                    """
+                    INSERT INTO ke_discovered_ipos (symbol, name, sector, source, discovered_at, profile_json)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(symbol) DO UPDATE SET
+                        name = excluded.name,
+                        sector = excluded.sector,
+                        source = excluded.source,
+                        profile_json = excluded.profile_json
+                    """,
+                    (
+                        symbol,
+                        str(prof.get("name", symbol)),
+                        str(prof.get("sector", "Commercial & Services")),
+                        source,
+                        str(prof.get("discovered_at", utc_now_iso())),
+                        json.dumps(prof, ensure_ascii=False),
+                    ),
+                )
+                conn.commit()
+        except Exception:
+            return
+
+    def _absorb_new_hub_nse_quotes(self) -> list[str]:
+        """Passively detect any newly traded NSE equity appearing in MarketDataHub."""
+        if self.market_hub is None:
+            return []
+        added: list[str] = []
+        try:
+            nse_quotes = self.market_hub.list_quotes(market=MarketSegment.NSE_KENYA)
+        except Exception:
+            return []
+        for q in nse_quotes:
+            sym = str(q.symbol).upper().strip()
+            if not sym or sym in _NSE_INDEX_SYMBOLS:
+                continue
+            if not re.match(r"^[A-Z0-9-]{2,12}$", sym):
+                continue
+            with self._lock:
+                if sym in self._profiles:
+                    continue
+            if float(q.price) <= 0:
+                continue
+            self.register_discovered_ipo(
+                symbol=sym,
+                name=str(q.name or sym),
+                price=float(q.price),
+                source=str(q.source or "market_hub_nse"),
+                fetch_live_fundamentals=False,
+            )
+            added.append(sym)
+        return added
+
+    def all_profiles(self) -> dict[str, dict[str, Any]]:
+        """Return the complete live NSE universe (all 74 official listings + any auto-discovered IPOs)."""
+        self._absorb_new_hub_nse_quotes()
+        with self._lock:
+            return dict(self._profiles)
+
+    def register_discovered_ipo(
+        self,
+        *,
+        symbol: str,
+        name: str,
+        price: float,
+        sector: str = "",
+        isin: str = "",
+        source: str = "nse_auto_ipo",
+        fetch_live_fundamentals: bool = True,
+    ) -> dict[str, Any]:
+        """Build, persist, and register a newly discovered NSE IPO / public listing."""
+        sym = symbol.upper().strip()
+        if not sym or sym in _NSE_INDEX_SYMBOLS:
+            raise ValueError(f"Invalid NSE IPO symbol: {symbol}")
+
+        live_fund: dict[str, Any] = {}
+        if fetch_live_fundamentals and self.allow_network:
+            try:
+                live_fund = self.scraper.scrape_stock_fundamentals(sym) or {}
+            except Exception:
+                live_fund = {}
+
+        eff_price = float(price) if float(price) > 0 else float(live_fund.get("price") or 10.0)
+        eff_name = (name or str(live_fund.get("name") or "") or sym).strip()
+        eff_sector = (sector or str(live_fund.get("sector") or "") or "Commercial & Services").strip()
+        eff_isin = (isin or str(live_fund.get("isin") or "") or f"KE000000{sym[:4]}").strip()
+
+        mcap_kes = live_fund.get("market_cap_kes")
+        if mcap_kes is None and live_fund.get("market_cap_bn"):
+            mcap_kes = float(live_fund["market_cap_bn"]) * 1_000_000_000.0
+        now_iso = utc_now_iso()
+        prof = build_auto_discovered_ipo_profile(
+            symbol=sym,
+            name=eff_name,
+            price=eff_price,
+            sector=eff_sector,
+            isin=eff_isin,
+            pe_ratio=live_fund.get("pe_ratio") or live_fund.get("pe"),
+            eps=live_fund.get("eps"),
+            dps=live_fund.get("dps"),
+            market_cap_kes=mcap_kes,
+            profile_text=str(live_fund.get("profile_text") or ""),
+            source=source,
+            discovered_at=now_iso,
+        )
+        prof["discovered_at"] = now_iso
+        prof["discovered_source"] = source
+
+        with self._lock:
+            self._profiles[sym] = prof
+
+        self._persist_ipo_profile(sym, prof, source)
+
+        if self.market_hub is not None and hasattr(self.market_hub, "register_nse_quote"):
+            self.market_hub.register_nse_quote(
+                symbol=sym,
+                name=eff_name,
+                price=eff_price,
+                sector=eff_sector,
+                source=source,
+            )
+        return prof
+
+    def list_ipos(self) -> list[dict[str, Any]]:
+        """Return all recent 2026+ and auto-discovered NSE IPOs with live quote & valuation summary."""
+        profiles = self.all_profiles()
+        out: list[dict[str, Any]] = []
+        for sym, prof in profiles.items():
+            if not prof.get("is_ipo") and not prof.get("is_auto_discovered_ipo"):
+                continue
+            q = self._live_quote(sym)
+            out.append(
+                {
+                    "symbol": sym,
+                    "name": prof["name"],
+                    "sector": prof["sector"],
+                    "isin": prof.get("isin", ""),
+                    "price_kes": q["price"],
+                    "change_pct": q["change_pct"],
+                    "ipo_year": int(prof.get("ipo_year") or 2026),
+                    "is_auto_discovered": bool(prof.get("is_auto_discovered_ipo", False)),
+                    "source": str(prof.get("discovered_source", "nse_official_2026")),
+                    "summary": prof.get("summary", ""),
+                }
+            )
+        out.sort(key=lambda x: (1 if x["is_auto_discovered"] else 0, x["ipo_year"], x["symbol"]), reverse=True)
+        return out
+
+    def sync_nse_universe_and_detect_ipos(self, *, force: bool = False) -> dict[str, Any]:
+        """Poll live NSE listings (AFX Kwayisi + official nse.co.ke directory) to refresh prices and auto-add new IPOs."""
+        now_m = time.monotonic()
+        with self._lock:
+            if not force and self._last_universe_sync_ts and (now_m - self._last_universe_sync_ts) < 300.0:
+                profiles = dict(self._profiles)
+                return {
+                    "total_companies": len(profiles),
+                    "newly_discovered_ipos": [],
+                    "updated_prices": 0,
+                    "all_ipos": self.list_ipos(),
+                    "sources_checked": ["cache"],
+                    "synced_at": self._last_universe_sync_iso or utc_now_iso(),
+                }
+
+        newly_discovered: list[dict[str, Any]] = []
+        updated_prices = 0
+        sources_checked: list[str] = []
+
+        # 1. Absorb any new NSE quotes already observed in MarketDataHub
+        for hub_sym in self._absorb_new_hub_nse_quotes():
+            prof = self._profiles.get(hub_sym)
+            if prof:
+                newly_discovered.append(
+                    {
+                        "symbol": hub_sym,
+                        "name": prof["name"],
+                        "sector": prof["sector"],
+                        "price_kes": prof["default_price"],
+                        "source": str(prof.get("discovered_source", "market_hub_nse")),
+                    }
+                )
+
+        # 2. Scrape AFX Kwayisi live NSE board (all live prices, volumes & new tickers)
+        board_rows: list[dict[str, Any]] = []
+        try:
+            board_res = self.scraper.scrape_nse_board(force=force)
+            if isinstance(board_res, dict):
+                board_rows = list(board_res.get("stocks") or [])
+            elif isinstance(board_res, list):
+                board_rows = list(board_res)
+            sources_checked.append("afx.kwayisi.org/nse")
+        except Exception:
+            board_rows = []
+
+        board_by_sym: dict[str, dict[str, Any]] = {}
+        for row in board_rows:
+            sym = str(row.get("symbol", "")).upper().strip()
+            if not sym or sym in _NSE_INDEX_SYMBOLS:
+                continue
+            if not re.match(r"^[A-Z0-9-]{2,12}$", sym):
+                continue
+            board_by_sym[sym] = row
+            px = float(row.get("price") or 0.0)
+            chg = float(row.get("change") or 0.0)
+            chg_pct = float(row.get("change_pct") or 0.0)
+            vol = float(row.get("volume") or 0.0)
+            name = str(row.get("name") or sym).strip()
+
+            with self._lock:
+                known = sym in self._profiles
+
+            if known:
+                if px > 0 and self.market_hub is not None and hasattr(self.market_hub, "register_nse_quote"):
+                    prev_px = float(row.get("prev_close") or 0.0) or (px - chg if chg else None)
+                    self.market_hub.register_nse_quote(
+                        symbol=sym,
+                        name=self._profiles[sym]["name"],
+                        price=px,
+                        sector=str(self._profiles[sym].get("sector", "NSE Listed Equity")),
+                        prev_close=prev_px,
+                        volume=vol,
+                        source="afx_nse",
+                    )
+                    updated_prices += 1
+            elif px > 0:
+                prof = self.register_discovered_ipo(
+                    symbol=sym,
+                    name=name,
+                    price=px,
+                    source="afx_nse_ipo",
+                    fetch_live_fundamentals=True,
+                )
+                newly_discovered.append(
+                    {
+                        "symbol": sym,
+                        "name": prof["name"],
+                        "sector": prof["sector"],
+                        "price_kes": prof["default_price"],
+                        "source": "afx_nse_ipo",
+                    }
+                )
+
+        # 3. Scrape official NSE Kenya Listed Companies Directory (nse.co.ke/listed-companies/)
+        dir_rows: list[dict[str, Any]] = []
+        try:
+            dir_rows = self.scraper.scrape_nse_official_directory(force=force) or []
+            sources_checked.append("nse.co.ke/listed-companies")
+        except Exception:
+            dir_rows = []
+
+        for drow in dir_rows:
+            sym = str(drow.get("symbol", "")).upper().strip()
+            if not sym or sym in _NSE_INDEX_SYMBOLS:
+                continue
+            if not re.match(r"^[A-Z0-9-]{2,12}$", sym):
+                continue
+            with self._lock:
+                known = sym in self._profiles
+            if known:
+                continue
+            b = board_by_sym.get(sym, {})
+            px = float(b.get("price") or 10.0)
+            prof = self.register_discovered_ipo(
+                symbol=sym,
+                name=str(drow.get("name") or b.get("name") or sym).strip(),
+                price=px,
+                sector=str(drow.get("sector") or "").strip(),
+                isin=str(drow.get("isin") or "").strip(),
+                source="nse_official_directory_ipo",
+                fetch_live_fundamentals=True,
+            )
+            newly_discovered.append(
+                {
+                    "symbol": sym,
+                    "name": prof["name"],
+                    "sector": prof["sector"],
+                    "price_kes": prof["default_price"],
+                    "source": "nse_official_directory_ipo",
+                }
+            )
+
+        synced_iso = utc_now_iso()
+        with self._lock:
+            self._last_universe_sync_ts = now_m
+            self._last_universe_sync_iso = synced_iso
+            total = len(self._profiles)
+
+        return {
+            "total_companies": total,
+            "newly_discovered_ipos": newly_discovered,
+            "updated_prices": updated_prices,
+            "all_ipos": self.list_ipos(),
+            "sources_checked": sources_checked,
+            "synced_at": synced_iso,
+        }
 
     # ------------------------------------------------------------------
     # Live Price & Macro Helpers
     # ------------------------------------------------------------------
     def _live_quote(self, symbol: str) -> dict[str, Any]:
         sym = symbol.upper().strip()
-        prof = _NSE_COMPANY_PROFILES.get(sym)
+        prof = self.all_profiles().get(sym)
         price = float(prof["default_price"]) if prof else 0.0
         prev_close = price
         change_pct = 0.0
@@ -1603,23 +1986,32 @@ class KenyaStocksResearchEngine:
             except Exception:
                 pass
 
+        profiles = self.all_profiles()
+        ipo_count = sum(1 for p in profiles.values() if p.get("is_ipo") or p.get("is_auto_discovered_ipo"))
         return {
             **KENYA_MACRO_BENCHMARKS,
             "usdkes": round(usdkes, 2),
             "nse_indices": indices,
-            "covered_companies": len(_NSE_COMPANY_PROFILES),
+            "covered_companies": len(profiles),
+            "ipo_count": ipo_count,
+            "auto_ipo_detection": True,
             "updated_at": utc_now_iso(),
         }
 
-    def list_symbols(self) -> list[dict[str, str]]:
+    def list_symbols(self) -> list[dict[str, Any]]:
+        profiles = self.all_profiles()
         return [
             {
                 "symbol": sym,
                 "name": p["name"],
                 "sector": p["sector"],
                 "model_type": p["model_type"],
+                "price_kes": self._live_quote(sym)["price"],
+                "is_ipo": bool(p.get("is_ipo") or p.get("is_auto_discovered_ipo")),
+                "ipo_year": p.get("ipo_year"),
+                "is_auto_discovered_ipo": bool(p.get("is_auto_discovered_ipo", False)),
             }
-            for sym, p in _NSE_COMPANY_PROFILES.items()
+            for sym, p in profiles.items()
         ]
 
     # ------------------------------------------------------------------
@@ -1627,16 +2019,17 @@ class KenyaStocksResearchEngine:
     # ------------------------------------------------------------------
     def _compute_company_core(self, symbol: str) -> dict[str, Any]:
         sym = symbol.upper().strip()
-        prof = _NSE_COMPANY_PROFILES.get(sym)
+        profiles = self.all_profiles()
+        prof = profiles.get(sym)
         if prof is None:
-            raise KeyError(f"Unsupported NSE symbol: {sym}. Covered: {', '.join(_NSE_COMPANY_PROFILES.keys())}")
+            raise KeyError(f"Unsupported NSE symbol: {sym}. Covered: {len(profiles)} NSE listings.")
 
         quote = self._live_quote(sym)
         price = quote["price"]
         hist: list[dict[str, Any]] = prof["history"]
         latest = hist[-1]
-        prev = hist[-2]
-        prev2 = hist[-3]
+        prev = hist[-2] if len(hist) >= 2 else latest
+        prev2 = hist[-3] if len(hist) >= 3 else prev
         earliest = hist[0]
         est = prof["estimates"]
         shares_m = float(prof["shares_m"])
@@ -2142,6 +2535,9 @@ class KenyaStocksResearchEngine:
             "isin": prof["isin"],
             "model_type": model_type,
             "reporting_cadence": prof["reporting_cadence"],
+            "is_ipo": bool(prof.get("is_ipo") or prof.get("is_auto_discovered_ipo")),
+            "ipo_year": prof.get("ipo_year"),
+            "is_auto_discovered_ipo": bool(prof.get("is_auto_discovered_ipo", False)),
             "beta": beta,
             "cost_of_equity_pct": ke_pct,
             "quote": quote,
@@ -2303,15 +2699,17 @@ class KenyaStocksResearchEngine:
         sort_by: str = "score",
         undervalued_only: bool = False,
         beat_tbill_only: bool = False,
+        ipos_only: bool = False,
         search: str = "",
     ) -> dict[str, Any]:
-        """Screen and rank all 25 NSE companies with live Fair Value, MoS %, Score & T-Bill Edge."""
+        """Screen and rank all NSE public companies (74+ & auto-discovered IPOs) with Fair Value, MoS %, Score & T-Bill Edge."""
+        profiles = self.all_profiles()
         rows: list[dict[str, Any]] = []
         sectors: set[str] = set()
         q_search = search.strip().lower()
         sec_filter = sector.strip().upper()
 
-        for sym in _NSE_COMPANY_PROFILES:
+        for sym in profiles:
             c = self._compute_company_core(sym)
             sectors.add(c["sector"])
             if sec_filter and sec_filter != "ALL" and c["sector"].upper() != sec_filter:
@@ -2319,6 +2717,8 @@ class KenyaStocksResearchEngine:
             if undervalued_only and c["fair_value"]["margin_of_safety_pct"] < 10.0:
                 continue
             if beat_tbill_only and not c["ratios"]["beats_tbill_on_div_alone"]:
+                continue
+            if ipos_only and not c.get("is_ipo"):
                 continue
             if q_search and (q_search not in sym.lower() and q_search not in c["name"].lower() and q_search not in c["sector"].lower()):
                 continue
@@ -2330,6 +2730,9 @@ class KenyaStocksResearchEngine:
                     "name": c["name"],
                     "sector": c["sector"],
                     "model_type": c["model_type"],
+                    "is_ipo": bool(c.get("is_ipo", False)),
+                    "ipo_year": c.get("ipo_year"),
+                    "is_auto_discovered_ipo": bool(c.get("is_auto_discovered_ipo", False)),
                     "price_kes": c["price_kes"],
                     "change_pct": c["quote"]["change_pct"],
                     "market_cap_bn": c["market_cap_bn"],
@@ -2371,12 +2774,14 @@ class KenyaStocksResearchEngine:
         key_fn = sort_map.get(sort_by.lower(), sort_map["score"])
         rows.sort(key=key_fn, reverse=True)
 
+        total_ipos = sum(1 for p in profiles.values() if p.get("is_ipo") or p.get("is_auto_discovered_ipo"))
         return {
             "macro": self.get_kenya_macro_context(),
             "sectors": ["ALL", *sorted(sectors)],
             "count": len(rows),
             "summary": {
-                "total_companies": len(_NSE_COMPANY_PROFILES),
+                "total_companies": len(profiles),
+                "ipo_count": total_ipos,
                 "undervalued_count": sum(1 for r in rows if r["margin_of_safety_pct"] >= 10.0),
                 "beats_tbill_count": sum(1 for r in rows if r["beats_tbill"]),
                 "avg_div_yield_net_pct": round(sum(r["div_yield_net_pct"] for r in rows) / len(rows), 2) if rows else 0.0,
@@ -2570,10 +2975,11 @@ class KenyaStocksResearchEngine:
 
     def compare_stocks(self, symbols: list[str]) -> dict[str, Any]:
         """1000x 3-Stock Side-by-Side Comparison with automatic per-metric winner highlighting."""
+        profiles = self.all_profiles()
         cleaned: list[str] = []
         for s in symbols:
             up = s.upper().strip()
-            if up in _NSE_COMPANY_PROFILES and up not in cleaned:
+            if up in profiles and up not in cleaned:
                 cleaned.append(up)
         if not cleaned:
             cleaned = ["SCOM", "EQTY", "KCB"]
@@ -2860,7 +3266,7 @@ class KenyaStocksResearchEngine:
 
     def _get_company_google_news_rss(self, symbol: str, *, refresh: bool = False) -> list[dict[str, Any]]:
         sym = symbol.upper().strip()
-        prof = _NSE_COMPANY_PROFILES.get(sym)
+        prof = self.all_profiles().get(sym)
         if not prof or not self.allow_network:
             return []
         now_m = time.monotonic()
@@ -2882,7 +3288,7 @@ class KenyaStocksResearchEngine:
     def get_company_news(self, symbol: str, *, refresh: bool = False, limit: int = 12) -> dict[str, Any]:
         """Aggregate live & verified company-specific news, earnings, revenue & dividend announcements."""
         sym = symbol.upper().strip()
-        prof = _NSE_COMPANY_PROFILES.get(sym)
+        prof = self.all_profiles().get(sym)
         if prof is None:
             raise KeyError(f"Unsupported NSE symbol: {sym}")
 
@@ -2997,9 +3403,9 @@ class KenyaStocksResearchEngine:
                     }
                 )
 
-        # Append curated recent 2026 corporate announcements across all 25 NSE stocks
+        # Append curated recent 2026 corporate announcements across all NSE public companies & IPOs
         curated: list[dict[str, Any]] = []
-        for sym, prof in _NSE_COMPANY_PROFILES.items():
+        for sym, prof in self.all_profiles().items():
             for idx, ann in enumerate(prof.get("announcements", [])):
                 curated.append(
                     {

@@ -455,7 +455,7 @@ class KenyaPortfolioTrackerEngine:
         mode: str = "buy",  # "buy" averages into existing lot; "replace" overwrites shares/avg
     ) -> dict[str, Any]:
         sym = symbol.upper().strip()
-        if sym not in _NSE_COMPANY_PROFILES:
+        if sym not in self.kenya_stocks.all_profiles():
             raise KeyError(f"Unsupported NSE symbol: {sym}")
         qty = float(shares)
         px = float(avg_buy_price_kes)
@@ -1202,10 +1202,11 @@ class KenyaPortfolioTrackerEngine:
         limit: int = 8,
     ) -> dict[str, Any]:
         """Analyze all 25 NSE stocks and surface high-conviction undervalued & growth ideas."""
+        profiles = self.kenya_stocks.all_profiles()
         if enriched is None:
             raw = self.list_raw_holdings()
             held_syms = {h["symbol"] for h in raw}
-            held_sectors = {_NSE_COMPANY_PROFILES[h["symbol"]]["sector"] for h in raw if h["symbol"] in _NSE_COMPANY_PROFILES}
+            held_sectors = {profiles[h["symbol"]]["sector"] for h in raw if h["symbol"] in profiles}
         else:
             held_syms = {h["symbol"] for h in enriched}
             held_sectors = {h["sector"] for h in enriched}
@@ -1213,7 +1214,7 @@ class KenyaPortfolioTrackerEngine:
         empty_div_months = {m["month"] for m in (monthly_cal or []) if m.get("net_kes", 0) <= 0}
 
         picks: list[dict[str, Any]] = []
-        for sym in _NSE_COMPANY_PROFILES:
+        for sym in profiles:
             c = self.kenya_stocks.get_company_analysis(sym, include_news=False)
             sf = compute_stock_snowflake(c)
             fv = c["fair_value"]

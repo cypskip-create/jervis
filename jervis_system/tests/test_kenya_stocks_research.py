@@ -19,22 +19,37 @@ def _make_engine() -> KenyaStocksResearchEngine:
     return KenyaStocksResearchEngine(market_hub=hub, allow_network=False)
 
 
-def test_all_25_nse_companies_screener_and_ratios() -> None:
+def test_all_nse_public_companies_screener_and_ratios() -> None:
     eng = _make_engine()
     res = eng.get_screener()
-    assert res["count"] == 25
-    assert res["summary"]["total_companies"] == 25
+    assert res["count"] >= 74
+    assert res["summary"]["total_companies"] >= 74
+    assert res["summary"]["ipo_count"] >= 5
     assert res["macro"]["tbill_364d_pct"] == 9.00
     assert res["macro"]["tbill_364d_net_pct"] == 7.65
     assert res["macro"]["resident_div_wht_pct"] == 5.0
     assert res["macro"]["nse_cgt_pct"] == 0.0
 
-    # Every single one of the 25 stocks produces valid fair value, score & 5Y target
+    # Verify key NSE sectors, mid/small caps, REITs, ETFs & 2026 IPOs are all covered
+    syms = {r["symbol"] for r in res["rows"]}
+    for expected in (
+        "SCOM", "EQTY", "KCB", "KPC", "QMRT", "FMLY", "DNTE", "SKL",
+        "KUKZ", "WTK", "HFCB", "KQ", "CRWN", "PORT", "LBTY", "SLAM",
+        "BOC", "UNGA", "LAPR", "ALP", "GLD", "SMWF", "WSAB",
+    ):
+        assert expected in syms, f"Missing official NSE listing: {expected}"
+
+    # Every single one of the 74 NSE securities produces valid fair value, score & 5Y target
     for row in res["rows"]:
         assert row["price_kes"] > 0
         assert row["fair_value_kes"] > 0
         assert 0 <= row["score"] <= 100
-        assert row["target_5y_base_kes"] > 0
+        assert row["target_5y_base_kes"] is not None and row["target_5y_base_kes"] > 0
+
+    # IPO filter returns 2026+ listings including KPC, QMRT, FMLY, DNTE
+    ipos = eng.get_screener(ipos_only=True)
+    ipo_syms = {r["symbol"] for r in ipos["rows"]}
+    assert {"KPC", "QMRT", "FMLY", "DNTE"}.issubset(ipo_syms)
 
 
 def test_bank_vs_corporate_valuation_and_tool_separation() -> None:
@@ -130,7 +145,15 @@ def test_fastapi_routes_and_go_commands(tmp_path: Path) -> None:
     assert r1.status_code == 200
     d1 = r1.json()
     assert d1["ok"] is True
-    assert d1["count"] == 10
+    assert d1["count"] == 12
+
+    r_ipos = client.get("/api/kenya-stocks/ipos")
+    assert r_ipos.status_code == 200
+    assert r_ipos.json()["count"] >= 5
+
+    r_sync = client.post("/api/kenya-stocks/sync-universe?force=true")
+    assert r_sync.status_code == 200
+    assert r_sync.json()["total_companies"] >= 74
 
     r2 = client.get("/api/kenya-stocks/company/EQTY")
     assert r2.status_code == 200
@@ -167,7 +190,7 @@ def test_fastapi_routes_and_go_commands(tmp_path: Path) -> None:
     assert p_empty.status_code == 200
     assert p_empty.json()["has_holdings"] is False
 
-    # Add SCOM lot 1 + average-in lot 2 + EQTY holding
+    # Add SCOM lot 1 + average-in lot 2 + EQTY holding + 2026 IPO KPC holding!
     b1 = client.post(
         "/api/kenya-stocks/portfolio/holdings",
         json={"symbol": "SCOM", "shares": 1000, "avg_buy_price_kes": 25.00, "purchase_date": "2026-01-15", "include_nse_fees": True},
@@ -180,7 +203,7 @@ def test_fastapi_routes_and_go_commands(tmp_path: Path) -> None:
     assert b2.status_code == 200
     b3 = client.post(
         "/api/kenya-stocks/portfolio/holdings",
-        json={"symbol": "EQTY", "shares": 500, "avg_buy_price_kes": 42.00, "purchase_date": "2026-03-01", "include_nse_fees": True},
+        json={"symbol": "KPC", "shares": 500, "avg_buy_price_kes": 9.00, "purchase_date": "2026-03-10", "include_nse_fees": True},
     )
     assert b3.status_code == 200
 
@@ -223,4 +246,79 @@ def test_fastapi_routes_and_go_commands(tmp_path: Path) -> None:
     disc_res = client.get("/api/kenya-stocks/discovery?limit=8")
     assert disc_res.status_code == 200
     assert len(disc_res.json()["picks"]) == 8
+
+
+def test_automatic_ipo_detection_and_sqlite_persistence(tmp_path: Path) -> None:
+    from jervis_os.terminal.kenya_nse_scraper import parse_nse_official_directory_html
+
+    # 1. Verify official nse.co.ke/listed-companies/ HTML parser extracts new IPO cleanly
+    sample_html = """
+    <html><body>
+    <h3>BANKING</h3>
+    <table>
+      <tr><th>COMPANY</th><th>ISIN CODE</th><th>Trading Symbol</th></tr>
+      <tr><td>Kenya Fintech Bank PLC</td><td>KE9999000123</td><td>KFTB</td></tr>
+    </table>
+    </body></html>
+    """
+    parsed = parse_nse_official_directory_html(sample_html)
+    assert any(r["symbol"] == "KFTB" and r["sector"] == "Banking" and r["isin"] == "KE9999000123" for r in parsed)
+
+    # 2. Simulate brand-new IPOs appearing on AFX Kwayisi + official NSE directory + MarketDataHub
+    from jervis_os.terminal.kenya_nse_scraper import KenyaNSEScraper
+
+    class _StubScraper(KenyaNSEScraper):
+        def scrape_nse_board(self, *, force: bool = False) -> dict:
+            return {
+                "stocks": [
+                    {"symbol": "TESTIPO", "name": "Nairobi Solar Power PLC", "price": 18.50, "prev_close": 16.00, "change": 2.50, "change_pct": 15.63, "volume": 420000},
+                    {"symbol": "SCOM", "name": "Safaricom PLC", "price": 34.00, "prev_close": 33.40, "change": 0.60, "change_pct": 1.80, "volume": 5000000},
+                ]
+            }
+
+        def scrape_nse_official_directory(self, *, force: bool = False) -> list[dict[str, str]]:
+            return parsed
+
+    db_file = tmp_path / "jervis_ipo_test.db"
+    hub = MarketDataHub(allow_network=False)
+    eng = KenyaStocksResearchEngine(
+        market_hub=hub,
+        scraper=_StubScraper(allow_network=False),
+        allow_network=False,
+        db_path=db_file,
+    )
+
+    sync_res = eng.sync_nse_universe_and_detect_ipos(force=True)
+    found_syms = {x["symbol"] for x in sync_res["newly_discovered_ipos"]}
+    assert "TESTIPO" in found_syms
+    assert "KFTB" in found_syms
+    assert sync_res["updated_prices"] >= 1
+    assert hub.get_quote("TESTIPO") is not None
+    assert hub.get_quote("TESTIPO").price == 18.50
+    assert hub.get_quote("SCOM").price == 34.00
+
+    # Both new IPOs work seamlessly in 1000x Deep Dive & Screener
+    test_dd = eng.get_company_analysis("TESTIPO", include_news=True)
+    assert test_dd["is_ipo"] is True
+    assert test_dd["is_auto_discovered_ipo"] is True
+    assert test_dd["fair_value"]["composite_kes"] > 0
+    assert len(test_dd["multi_horizon"]) == 5
+
+    kftb_dd = eng.get_company_analysis("KFTB", include_news=False)
+    assert kftb_dd["model_type"] == "bank"  # Auto-detected Banking sector -> Bank valuation model!
+    assert kftb_dd["isin"] == "KE9999000123"
+
+    # Passive enrollment: a new NSE quote appearing directly in MarketDataHub is auto-enrolled too!
+    hub.register_nse_quote(symbol="HUBIPO", name="Mombasa Ports REIT", price=22.40, source="afx_nse_live")
+    assert "HUBIPO" in eng.all_profiles()
+    assert eng.get_company_analysis("HUBIPO", include_news=False)["price_kes"] == 22.40
+
+    # 3. Verify SQLite persistence across restart (fresh engine + fresh MarketDataHub)
+    hub2 = MarketDataHub(allow_network=False)
+    eng2 = KenyaStocksResearchEngine(market_hub=hub2, allow_network=False, db_path=db_file)
+    profs2 = eng2.all_profiles()
+    assert {"TESTIPO", "KFTB", "HUBIPO"}.issubset(profs2.keys())
+    assert hub2.get_quote("TESTIPO") is not None
+    assert eng2.get_company_analysis("TESTIPO", include_news=False)["price_kes"] == 18.50
+
 

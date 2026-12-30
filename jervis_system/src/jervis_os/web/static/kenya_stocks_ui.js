@@ -23,6 +23,7 @@
       sortBy: "score",
       undervaluedOnly: false,
       beatTbillOnly: false,
+      iposOnly: false,
       search: "",
     },
     newsFilter: {
@@ -86,6 +87,12 @@
     return `<span class="ks-badge ${cls}">${esc(verdict)}</span>`;
   }
 
+  function ipoBadge(item) {
+    if (!item || !item.is_ipo) return "";
+    const tag = item.is_auto_discovered_ipo ? "AUTO IPO" : `IPO ${item.ipo_year || 2026}`;
+    return ` <span class="ks-badge ks-badge-warn" style="font-size:10px;padding:1px 5px">${esc(tag)}</span>`;
+  }
+
   function sentBadge(sent) {
     const s = String(sent || "NEUTRAL").toUpperCase();
     const cls = s === "BULLISH" ? "ks-badge-pos" : s === "BEARISH" ? "ks-badge-neg" : "ks-badge-muted";
@@ -124,6 +131,7 @@
       .join("");
     box.innerHTML = `
       ${idxHtml}
+      <div class="ks-macro-pill"><span class="ks-dim">NSE Listed</span> <strong class="mono">${macro.covered_companies || 74}</strong> <span class="ks-muted mono">(${macro.ipo_count || 0} IPOs)</span></div>
       <div class="ks-macro-pill"><span class="ks-dim">364d T-Bill</span> <strong class="mono">${fmtNum(macro.tbill_364d_pct, 2)}%</strong> <span class="ks-muted mono">(${fmtNum(macro.tbill_364d_net_pct, 2)}% net)</span></div>
       <div class="ks-macro-pill"><span class="ks-dim">CBK CBR</span> <strong class="mono">${fmtNum(macro.cbk_cbr_pct, 2)}%</strong></div>
       <div class="ks-macro-pill"><span class="ks-dim">KE Tax Edge</span> <strong class="ks-pos mono">5% Div WHT · 0% CGT</strong></div>
@@ -146,9 +154,9 @@
       const prev = sel.value;
       const isNews = sel.id === "ks-news-sym-filter";
       const opts = isNews
-        ? `<option value="ALL">All 25 NSE Companies</option>` +
-          sorted.map((r) => `<option value="${esc(r.symbol)}">${esc(r.symbol)} — ${esc(r.name)}</option>`).join("")
-        : sorted.map((r) => `<option value="${esc(r.symbol)}">${esc(r.symbol)} — ${esc(r.name)} (${esc(r.sector)})</option>`).join("");
+        ? `<option value="ALL">All ${sorted.length} NSE Companies</option>` +
+          sorted.map((r) => `<option value="${esc(r.symbol)}">${esc(r.symbol)} — ${esc(r.name)}${r.is_ipo ? " [IPO]" : ""}</option>`).join("")
+        : sorted.map((r) => `<option value="${esc(r.symbol)}">${esc(r.symbol)} — ${esc(r.name)} (${esc(r.sector)})${r.is_ipo ? " [IPO]" : ""}</option>`).join("");
       sel.innerHTML = opts;
       if (prev && [...sel.options].some((o) => o.value === prev)) {
         sel.value = prev;
@@ -170,22 +178,23 @@
       sort_by: f.sortBy,
       undervalued_only: String(f.undervaluedOnly),
       beat_tbill_only: String(f.beatTbillOnly),
+      ipos_only: String(f.iposOnly),
       search: f.search,
     });
-    setStatus("Loading 25 NSE companies & Fair Value rankings…");
+    setStatus("Loading all NSE listed companies, Fair Value rankings & IPOs…");
     const data = await req(`/api/kenya-stocks/screener?${params.toString()}`);
     ksState.screener = data;
     renderMacroStrip(data.macro);
 
-    // Populate sector dropdown once
+    // Populate sector dropdown dynamically whenever new sectors appear
     const secSel = el("ks-sector-filter");
-    if (secSel && secSel.options.length <= 1 && Array.isArray(data.sectors)) {
+    if (secSel && Array.isArray(data.sectors) && secSel.options.length !== data.sectors.length) {
       secSel.innerHTML = data.sectors
         .map((s) => `<option value="${esc(s)}">${s === "ALL" ? "All NSE Sectors" : esc(s)}</option>`)
         .join("");
       secSel.value = f.sector;
     }
-    if (f.sector === "ALL" && !f.undervaluedOnly && !f.beatTbillOnly && !f.search) {
+    if (f.sector === "ALL" && !f.undervaluedOnly && !f.beatTbillOnly && !f.iposOnly && !f.search) {
       populateSymbolSelectors(data.rows);
     }
 
@@ -193,7 +202,7 @@
     const kpiBox = el("ks-screener-kpis");
     if (kpiBox) {
       kpiBox.innerHTML = `
-        <div class="ks-kpi"><div class="ks-kpi-lbl">Covered NSE Stocks</div><div class="ks-kpi-val mono">${sum.total_companies || 25}</div><div class="ks-kpi-sub">Pre-loaded FY22–FY26</div></div>
+        <div class="ks-kpi"><div class="ks-kpi-lbl">Covered NSE Securities</div><div class="ks-kpi-val mono">${sum.total_companies || data.count || 74}</div><div class="ks-kpi-sub">All NSE · ${sum.ipo_count ?? 0} New IPOs · Auto-Detect</div></div>
         <div class="ks-kpi"><div class="ks-kpi-lbl">Undervalued (MoS ≥10%)</div><div class="ks-kpi-val mono ks-pos">${sum.undervalued_count ?? 0}</div><div class="ks-kpi-sub">Discounted @ KES Ke</div></div>
         <div class="ks-kpi"><div class="ks-kpi-lbl">Beat 364d T-Bill (Div Only)</div><div class="ks-kpi-val mono ks-pos">${sum.beats_tbill_count ?? 0}</div><div class="ks-kpi-sub">&gt;7.65% Net Div Yield</div></div>
         <div class="ks-kpi"><div class="ks-kpi-lbl">Avg Net Div Yield</div><div class="ks-kpi-val mono">${fmtPct(sum.avg_div_yield_net_pct)}</div><div class="ks-kpi-sub">After 5% Resident WHT</div></div>
@@ -210,7 +219,7 @@
           .map(
             (r) => `
           <tr class="ks-click-row ${r.symbol === ksState.symbol ? "ks-row-active" : ""}" data-sym="${esc(r.symbol)}">
-            <td><strong>${esc(r.symbol)}</strong><div class="ks-subcell">${esc(r.name)}</div></td>
+            <td><strong>${esc(r.symbol)}</strong>${ipoBadge(r)}<div class="ks-subcell">${esc(r.name)}</div></td>
             <td><span class="ks-pill">${esc(r.sector)}</span></td>
             <td class="mono num"><strong>${fmtNum(r.price_kes, 2)}</strong><div class="ks-subcell ${toneClass(r.change_pct)}">${fmtPct(r.change_pct, true)}</div></td>
             <td class="mono num"><strong>${fmtNum(r.fair_value_kes, 2)}</strong></td>
@@ -397,6 +406,7 @@
             <div>
               <div class="ks-ticker-line">
                 <span class="ks-ticker-big mono">${esc(c.symbol)}</span>
+                ${ipoBadge(c)}
                 <span class="ks-pill">${esc(c.sector)}</span>
                 <span class="ks-pill">${esc(c.reporting_cadence)}</span>
                 ${verdictBadge(fv.verdict, fv.verdict_tone)}
@@ -1004,6 +1014,27 @@
       openCompanyDeepDive(sym, false);
     });
 
+    el("ks-btn-sync-ipos")?.addEventListener("click", async () => {
+      const btn = el("ks-btn-sync-ipos");
+      if (btn) btn.disabled = true;
+      setStatus("Scanning AFX Kwayisi & official nse.co.ke directory for live prices and new Kenyan IPOs…");
+      try {
+        const res = await req("/api/kenya-stocks/sync-universe?force=true", { method: "POST" });
+        const found = res.newly_discovered_ipos || [];
+        if (found.length > 0) {
+          const syms = found.map((x) => `${x.symbol} (${x.name})`).join(", ");
+          setStatus(`🎉 Auto-added ${found.length} new NSE IPO(s): ${syms} · Total universe: ${res.total_companies} securities.`);
+        } else {
+          setStatus(`NSE Universe synced (${res.total_companies} public listings · ${res.updated_prices || 0} live prices refreshed · ${(res.all_ipos || []).length} recent IPOs tracked).`);
+        }
+        await loadScreener();
+      } catch (err) {
+        setStatus(`Sync error: ${err.message}`);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
     el("ks-btn-refresh-all")?.addEventListener("click", async () => {
       await loadScreener();
       if (ksState.tab === "deepdive") await loadCompanyDeepDive(ksState.symbol, true);
@@ -1025,6 +1056,10 @@
     });
     el("ks-chk-tbill")?.addEventListener("change", (e) => {
       ksState.filters.beatTbillOnly = e.target.checked;
+      loadScreener();
+    });
+    el("ks-chk-ipos")?.addEventListener("change", (e) => {
+      ksState.filters.iposOnly = e.target.checked;
       loadScreener();
     });
     let searchTimer = null;

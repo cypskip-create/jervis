@@ -375,11 +375,16 @@ export class JervisApiClient {
 
   // --- Kenyan Stocks Research (NSE 1000x Suite) ---
   getKenyaMacro = () => this.request('/api/kenya-stocks/macro');
+  getKenyaSymbols = () => this.request('/api/kenya-stocks/symbols');
+  getKenyaIpos = () => this.request('/api/kenya-stocks/ipos');
+  syncKenyaUniverse = (force = true) =>
+    this.request(`/api/kenya-stocks/sync-universe?force=${force}`, { method: 'POST' }, { timeoutMs: 25000 });
   getKenyaScreener = (params?: {
     sector?: string;
     sort_by?: string;
     undervalued_only?: boolean;
     beat_tbill_only?: boolean;
+    ipos_only?: boolean;
     search?: string;
   }) => {
     const q = new URLSearchParams();
@@ -387,6 +392,7 @@ export class JervisApiClient {
     if (params?.sort_by) q.set('sort_by', params.sort_by);
     if (params?.undervalued_only) q.set('undervalued_only', 'true');
     if (params?.beat_tbill_only) q.set('beat_tbill_only', 'true');
+    if (params?.ipos_only) q.set('ipos_only', 'true');
     if (params?.search) q.set('search', params.search);
     const qs = q.toString();
     return this.request(`/api/kenya-stocks/screener${qs ? `?${qs}` : ''}`);

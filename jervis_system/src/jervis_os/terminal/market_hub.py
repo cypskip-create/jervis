@@ -571,6 +571,46 @@ class MarketDataHub:
                 digits=2,
                 source="nse_baseline",
             )
+        # Seed all 74 official NSE listed equities, 2026 IPOs, REITs, ETFs & GDRs
+        try:
+            from .kenya_nse_universe import EXTENDED_NSE_PROFILES, LIVE_DEC2026_PRICES_TOP25
+
+            for sym, live_px in LIVE_DEC2026_PRICES_TOP25.items():
+                if sym in self._quotes and live_px > 0:
+                    q = self._quotes[sym]
+                    q.price = float(live_px)
+                    q.prev_close = round(float(live_px) * 0.996, 2)
+                    q.change = round(q.price - q.prev_close, 2)
+                    q.change_pct = round((q.change / q.prev_close) * 100.0, 2) if q.prev_close else 0.0
+                    q.high_24h = round(q.price * 1.015, 2)
+                    q.low_24h = round(q.price * 0.985, 2)
+            for sym, prof in EXTENDED_NSE_PROFILES.items():
+                if sym in self._quotes:
+                    continue
+                px = float(prof.get("default_price", 10.0))
+                prev = round(px * 0.996, 2)
+                chg = round(px - prev, 2)
+                pct = round((chg / prev) * 100.0, 2) if prev else 0.0
+                shares_m = float(prof.get("shares_m", 100.0))
+                self._quotes[sym] = MarketQuote(
+                    symbol=sym,
+                    name=str(prof.get("name", sym)),
+                    market=MarketSegment.NSE_KENYA,
+                    price=px,
+                    prev_close=prev,
+                    change=chg,
+                    change_pct=pct,
+                    high_24h=round(px * 1.015, 2),
+                    low_24h=round(px * 0.985, 2),
+                    volume=25_000.0,
+                    market_cap_usd=((px * shares_m) / 130.12) * 1_000_000.0,
+                    currency="KES",
+                    sector=str(prof.get("sector", "NSE Listed Equity")),
+                    digits=2,
+                    source="nse_baseline_all",
+                )
+        except Exception:
+            pass
         for sym, name, seg, sec, px, prev, digs in _MACRO_INDICES_COMMODITIES_SEED:
             chg = px - prev
             pct = (chg / prev) * 100.0 if prev else 0.0
@@ -1222,6 +1262,60 @@ class MarketDataHub:
             q.updated_at = utc_now_iso()
             if sym == "USDKES":
                 self._cbk_macro["usdkes_indicative"] = round(price, 2)
+            return q
+
+    def register_nse_quote(
+        self,
+        *,
+        symbol: str,
+        name: str,
+        price: float,
+        sector: str = "New NSE Listing (IPO)",
+        prev_close: float | None = None,
+        volume: float = 0.0,
+        source: str = "nse_ipo_auto",
+    ) -> MarketQuote:
+        """Register or update a newly discovered NSE equity / IPO quote in MarketDataHub."""
+        sym = symbol.upper().strip()
+        px = max(0.05, float(price))
+        prev = float(prev_close) if prev_close and prev_close > 0 else round(px * 0.996, 2)
+        chg = round(px - prev, 2)
+        chg_pct = round((chg / prev) * 100.0, 2) if prev > 0 else 0.0
+        now_iso = utc_now_iso()
+        with self._lock:
+            if sym in self._quotes:
+                q = self._quotes[sym]
+                q.price = px
+                q.prev_close = prev
+                q.change = chg
+                q.change_pct = chg_pct
+                q.high_24h = max(q.high_24h, px)
+                q.low_24h = min(q.low_24h, px) if q.low_24h > 0 else px
+                if volume > 0:
+                    q.volume = volume
+                if sector:
+                    q.sector = sector
+                q.source = source
+                q.updated_at = now_iso
+                return q
+            q = MarketQuote(
+                symbol=sym,
+                name=name or sym,
+                market=MarketSegment.NSE_KENYA,
+                price=px,
+                prev_close=prev,
+                change=chg,
+                change_pct=chg_pct,
+                high_24h=round(px * 1.015, 2),
+                low_24h=round(px * 0.985, 2),
+                volume=volume,
+                currency="KES",
+                sector=sector or "New NSE Listing (IPO)",
+                digits=2,
+                source=source,
+                updated_at=now_iso,
+            )
+            self._quotes[sym] = q
             return q
 
     def get_quote(self, symbol: str) -> MarketQuote | None:

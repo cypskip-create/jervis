@@ -2446,14 +2446,15 @@
           <div class="ks-shell">
             <div class="ks-header">
               <div>
-                <h1 class="ks-title">Kenyan Stocks Research <span class="ks-pill" style="vertical-align:middle">NSE 1000x Suite</span></h1>
-                <div class="ks-dim" id="ks-status-line">All 25 NSE companies pre-loaded · 1-Click Ratios, Bank KPIs, Fair Value, Bear/Base/Bull Forecasts &amp; Live Company News</div>
+                <h1 class="ks-title">Kenyan Stocks Research <span class="ks-pill" style="vertical-align:middle">All NSE · 1000x Suite</span></h1>
+                <div class="ks-dim" id="ks-status-line">All NSE public companies (74+ &amp; Auto-IPO Detection) · 1-Click Ratios, Bank KPIs, Fair Value, Bear/Base/Bull Forecasts &amp; Live Company News</div>
               </div>
               <div class="ks-header-controls">
                 <select id="ks-active-symbol" class="ks-select" aria-label="Select Kenyan NSE company">
                   <option value="SCOM">SCOM — Safaricom PLC</option>
                 </select>
                 <button type="button" id="ks-btn-quick-analyze" class="btn-primary">⚡ 1-Click Analyze</button>
+                <button type="button" id="ks-btn-sync-ipos" class="btn-secondary" title="Poll AFX Kwayisi &amp; official nse.co.ke directory to refresh prices and automatically add any newly listed Kenyan IPO">🛰 Sync NSE &amp; IPOs</button>
                 <button type="button" id="ks-btn-refresh-all" class="btn-secondary">↻ Refresh Live</button>
               </div>
             </div>
@@ -2520,7 +2521,7 @@
             <!-- Pane 0B: Stock Discovery & Opportunity Radar ("What Stock to Look Into Next") -->
             <div id="ks-pane-discovery" class="ks-pane">
               <div id="kp-discovery-content">
-                <div class="ks-card ks-empty">Scanning all 25 NSE companies for undervalued bargains, high growth &amp; portfolio gap fillers…</div>
+                <div class="ks-card ks-empty">Scanning all NSE public companies &amp; new IPOs for undervalued bargains, high growth &amp; portfolio gap fillers…</div>
               </div>
             </div>
 
@@ -2529,7 +2530,7 @@
               <div id="ks-screener-kpis" class="ks-hero-kpis"></div>
               <div class="ks-card">
                 <div class="ks-filter-bar">
-                  <input type="text" id="ks-search-input" class="ks-input" placeholder="Search ticker, company or sector (e.g. SCOM, Equity, Bank)…" />
+                  <input type="text" id="ks-search-input" class="ks-input" placeholder="Search ticker, company or sector (e.g. SCOM, KPC, Quick Mart, Bank)…" />
                   <select id="ks-sector-filter" class="ks-select"><option value="ALL">All NSE Sectors</option></select>
                   <select id="ks-sort-filter" class="ks-select">
                     <option value="score">Sort: 1000x Quality Score</option>
@@ -2544,6 +2545,7 @@
                   </select>
                   <label class="ks-check"><input type="checkbox" id="ks-chk-undervalued" /> Undervalued (MoS ≥10%)</label>
                   <label class="ks-check"><input type="checkbox" id="ks-chk-tbill" /> Beats 364d T-Bill</label>
+                  <label class="ks-check"><input type="checkbox" id="ks-chk-ipos" /> New IPOs Only</label>
                 </div>
                 <div class="table-wrap">
                   <table class="data-table ks-table">
@@ -2556,7 +2558,7 @@
                       </tr>
                     </thead>
                     <tbody id="ks-screener-tbody">
-                      <tr><td colspan="14" class="ks-empty">Loading 25 NSE companies…</td></tr>
+                      <tr><td colspan="14" class="ks-empty">Loading all NSE public companies…</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -2632,7 +2634,7 @@
                     <button type="button" id="ks-btn-refresh-news" class="btn-secondary ks-btn-xs">↻ Refresh Live RSS</button>
                   </div>
                   <div class="ks-filter-bar" style="margin-bottom:10px">
-                    <select id="ks-news-sym-filter" class="ks-select"><option value="ALL">All 25 NSE Companies</option></select>
+                    <select id="ks-news-sym-filter" class="ks-select"><option value="ALL">All NSE Companies</option></select>
                     <select id="ks-news-type-filter" class="ks-select">
                       <option value="ALL">All Event Types</option>
                       <option value="EARNINGS">Earnings &amp; Profit</option>

@@ -90,12 +90,23 @@ def build_kenya_stocks_router(supervisor: JervisSupervisor) -> APIRouter:
         items = supervisor.terminal.kenya_stocks.list_symbols()
         return {"ok": True, "count": len(items), "symbols": items}
 
+    @router.get("/ipos")
+    def api_kenya_ipos() -> dict[str, Any]:
+        items = supervisor.terminal.kenya_stocks.list_ipos()
+        return {"ok": True, "count": len(items), "ipos": items}
+
+    @router.post("/sync-universe")
+    def api_kenya_sync_universe(force: bool = Query(default=True)) -> dict[str, Any]:
+        data = supervisor.terminal.kenya_stocks.sync_nse_universe_and_detect_ipos(force=force)
+        return {"ok": True, **data}
+
     @router.get("/screener")
     def api_kenya_screener(
         sector: str = Query(default="ALL"),
         sort_by: str = Query(default="score"),
         undervalued_only: bool = Query(default=False),
         beat_tbill_only: bool = Query(default=False),
+        ipos_only: bool = Query(default=False),
         search: str = Query(default=""),
     ) -> dict[str, Any]:
         return {
@@ -105,6 +116,7 @@ def build_kenya_stocks_router(supervisor: JervisSupervisor) -> APIRouter:
                 sort_by=sort_by,
                 undervalued_only=undervalued_only,
                 beat_tbill_only=beat_tbill_only,
+                ipos_only=ipos_only,
                 search=search,
             ),
         }

@@ -371,13 +371,28 @@
     } catch (_) {}
   }
 
-  function populatePortfolioSymbolDropdown() {
+  async function populatePortfolioSymbolDropdown() {
     const sel = el("kp-add-symbol");
     const master = el("ks-active-symbol");
     if (!sel) return;
-    if (master && master.options.length > 1 && sel.options.length <= 1) {
+    if (master && master.options.length > 1 && sel.options.length !== master.options.length) {
+      const prev = sel.value || "SCOM";
       sel.innerHTML = master.innerHTML;
-      sel.value = "SCOM";
+      sel.value = prev;
+      return;
+    }
+    if (sel.options.length <= 1) {
+      try {
+        const res = await req("/api/kenya-stocks/symbols");
+        const list = (res.symbols || []).slice().sort((a, b) => a.symbol.localeCompare(b.symbol));
+        if (list.length > 0) {
+          const prev = sel.value || "SCOM";
+          sel.innerHTML = list
+            .map((r) => `<option value="${esc(r.symbol)}">${esc(r.symbol)} — ${esc(r.name)} (${esc(r.sector)})${r.is_ipo ? " [IPO]" : ""}</option>`)
+            .join("");
+          sel.value = [...sel.options].some((o) => o.value === prev) ? prev : list[0].symbol;
+        }
+      } catch (_) {}
     }
   }
 
@@ -815,7 +830,7 @@
           <span class="ks-badge ks-badge-pos">${picks.length} Ranked NSE Ideas</span>
         </div>
         <div class="ks-dim" style="line-height:1.45">
-          Automatically scans all 25 NSE companies for undervalued bargains, high future EPS/revenue compounding, T-Bill-beating dividends,
+          Automatically scans all NSE public companies (74+ &amp; auto-detected IPOs) for undervalued bargains, high future EPS/revenue compounding, T-Bill-beating dividends,
           ${hasHoldings ? "missing sectors that diversify YOUR portfolio, and stocks that fill empty months in YOUR dividend calendar." : "and top 30-check Simply Wall St Snowflake quality."}
         </div>
       </div>

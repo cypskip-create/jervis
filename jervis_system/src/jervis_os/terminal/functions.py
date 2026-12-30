@@ -158,6 +158,7 @@ class TerminalFunctionsEngine:
         self.kenya_stocks = KenyaStocksResearchEngine(
             market_hub=market_hub,
             allow_network=market_hub.allow_network,
+            db_path=supervisor.config.db_path,
         )
         self.kenya_portfolio = KenyaPortfolioTrackerEngine(
             db_path=supervisor.config.db_path,

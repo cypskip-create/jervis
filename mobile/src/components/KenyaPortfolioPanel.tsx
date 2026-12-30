@@ -318,12 +318,28 @@ export function KenyaPortfolioView({
   const [loading, setLoading] = useState(false);
 
   // Add/Buy form
+  const [symbolItems, setSymbolItems] = useState<{ symbol: string; name?: string; is_ipo?: boolean }[]>(
+    NSE_SYMBOLS.map((s) => ({ symbol: s }))
+  );
   const [addSym, setAddSym] = useState(prefillSymbol || 'SCOM');
   const [addShares, setAddShares] = useState('');
   const [addPrice, setAddPrice] = useState('');
   const [addFees, setAddFees] = useState(true);
   const [goalInput, setGoalInput] = useState('25000');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api
+      .getKenyaSymbols()
+      .then((res: any) => {
+        const list = Array.isArray(res?.symbols) ? res.symbols : [];
+        if (list.length > 0) {
+          list.sort((a: any, b: any) => String(a.symbol).localeCompare(String(b.symbol)));
+          setSymbolItems(list);
+        }
+      })
+      .catch(() => {});
+  }, [api]);
 
   useEffect(() => {
     if (prefillSymbol) setAddSym(prefillSymbol);
@@ -389,15 +405,19 @@ export function KenyaPortfolioView({
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       {/* Add / Buy Holding Card */}
       <div className="t3-section-card" style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <div style={{ fontSize: 13, fontWeight: 700 }}>+ Add / Buy NSE Stock Holding</div>
+        <div style={{ fontSize: 13, fontWeight: 700 }}>+ Add / Buy NSE Stock Holding ({symbolItems.length} Listed)</div>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 6 }}>
           <select
             value={addSym}
             onChange={(e) => setAddSym(e.target.value)}
             style={{ padding: '7px 6px', borderRadius: 10, background: 'var(--color-secondary)', color: 'var(--color-foreground)', border: '0.5px solid var(--color-border-subtle)', fontSize: 12 }}
           >
-            {NSE_SYMBOLS.map((s) => (
-              <option key={s} value={s}>{s}</option>
+            {symbolItems.map((item) => (
+              <option key={item.symbol} value={item.symbol}>
+                {item.symbol}
+                {item.name ? ` — ${item.name}` : ''}
+                {item.is_ipo ? ' [IPO]' : ''}
+              </option>
             ))}
           </select>
           <input

@@ -108,17 +108,42 @@ _NSE_KEYWORD_MAP: dict[str, str] = {
     "TREASURY BILL": "KE_TB91",
     "TREASURY BOND": "KE_TB364",
     "SHILLING": "USDKES",
-    "KENYA PIPELINE": "NASI",
-    "KPC": "NASI",
-    "DANGOTE": "NASI",
+    "KENYA PIPELINE": "KPC",
+    "KPC": "KPC",
+    "QUICK MART": "QMRT",
+    "QUICKMART": "QMRT",
+    "FAMILY BANK": "FMLY",
+    "DANGOTE": "DNTE",
+    "SHRI KRISHANA": "SKL",
+    "HF GROUP": "HFCB",
+    "HFCB": "HFCB",
+    "HFCK": "HFCB",
+    "BOC KENYA": "BOC",
+    "CAR AND GENERAL": "CGEN",
+    "CAR & GENERAL": "CGEN",
+    "KENYA AIRWAYS": "KQ",
+    "CROWN PAINTS": "CRWN",
+    "EAST AFRICAN PORTLAND": "PORT",
+    "LIBERTY KENYA": "LBTY",
+    "SANLAM": "SLAM",
+    "AFRICA MEGA AGRICORP": "AMAC",
+    "FLAME TREE": "FTGH",
+    "LAPTRUST": "LAPR",
+    "SATRIX": "SMWF",
+    "NEWGOLD": "GLD",
 }
 
 _NSE_DIRECT_TICKERS: frozenset[str] = frozenset(
     {
         "SCOM", "EQTY", "KCB", "EABL", "COOP", "ABSA", "SCBK", "NCBA", "BAT",
-        "SBIC", "KEGN", "JUB", "BKG", "KPLC", "DTK", "IMH", "BAMB", "CTUM",
-        "CARB", "NMG", "TOTL", "BRIT", "CIC", "KNRE", "NSE", "KUKZ", "WTKL",
-        "HF", "SGL", "SLAM", "SMER", "SASN", "UNGA", "NASI", "NSE20", "NSE25",
+        "SBIC", "KEGN", "JUB", "BKG", "KPLC", "KPLC-P4", "KPLC-P7", "DTK", "IMH",
+        "BAMB", "CTUM", "CARB", "NMG", "TOTL", "BRIT", "CIC", "KNRE", "NSE",
+        "KPC", "QMRT", "FMLY", "DNTE", "SKL", "HFCB", "HFCK", "BOC", "CGEN", "KQ",
+        "CRWN", "PORT", "CABL", "ARM", "UMME", "LBTY", "SLAM", "OCH", "HAFR",
+        "TCL", "KURV", "UNGA", "AMAC", "FTGH", "EVRD", "MSC", "KUKZ", "WTK",
+        "WTKL", "KAPC", "SASN", "EGAD", "LIMT", "SMER", "TPSE", "SCAN", "SGL",
+        "LKL", "XPRS", "NBV", "UCHM", "DCON", "HBE", "LAPR", "ALP", "TRFC",
+        "GLD", "SMWF", "WSAB", "NASI", "NSE20", "NSE25", "NSE10",
     }
 )
 
@@ -896,3 +921,121 @@ class KenyaNSEScraper:
         with self._lock:
             self._news_cache = (now_m, dedup)
         return list(dedup)
+
+    def scrape_nse_official_directory(self, *, force: bool = False) -> list[dict[str, str]]:
+        """Scrape official nse.co.ke/listed-companies/ issuer directory to auto-detect new NSE IPOs."""
+        if not self.allow_network:
+            return []
+        try:
+            resp = httpx.get(
+                "https://www.nse.co.ke/listed-companies/",
+                headers=_HEADERS,
+                timeout=8.0,
+                follow_redirects=True,
+            )
+            if resp.status_code == 200 and "Trading Symbol" in resp.text:
+                return parse_nse_official_directory_html(resp.text)
+        except Exception:
+            pass
+        return []
+
+
+def parse_nse_official_directory_html(html_text: str) -> list[dict[str, str]]:
+    """Parse Trading Symbol, Company Name, Sector and ISIN from nse.co.ke/listed-companies/ HTML."""
+    plain = _strip_tags(
+        re.sub(r"<(script|style)[^>]*>.*?</\1>", "\n", html_text, flags=re.S | re.I)
+    )
+    known_sectors = {
+        "AGRICULTURAL": "Agricultural",
+        "AUTOMOBILES AND ACCESSORIES": "Automobiles & Accessories",
+        "BANKING": "Banking",
+        "COMMERCIAL AND SERVICES": "Commercial & Services",
+        "CONSTRUCTION AND ALLIED": "Construction & Allied",
+        "ENERGY AND PETROLEUM": "Energy & Petroleum",
+        "INSURANCE": "Insurance",
+        "INVESTMENT": "Investment",
+        "INVESTMENT SERVICES": "Investment Services",
+        "MANUFACTURING AND ALLIED": "Manufacturing & Allied",
+        "TELECOMMUNICATION AND TECHNOLOGY": "Telecommunication",
+        "REAL ESTATE INVESTMENT TRUST": "Real Estate Investment Trust",
+        "EXCHANGE TRADED FUND": "Exchange Traded Fund",
+        "GLOBAL DEPOSITORY RECEIPTS": "Global Depository Receipts",
+    }
+    current_sector = "New NSE Listing (IPO)"
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    # Match patterns like: "<Name> Trading Symbol: <SYM> ISIN CODE: <ISIN>"
+    for m in re.finditer(
+        r"([A-Za-z0-9 &.,'()/-]{3,90}?)\s+Trading\s+Symbol\s*:\s*([A-Z0-9.-]{2,12})(?:\s+ISIN(?:\s+CODE)?\s*:\s*([A-Z0-9]{10,14}))?",
+        plain,
+        flags=re.I,
+    ):
+        # Detect most recent sector heading before this match
+        prefix = plain[max(0, m.start() - 600): m.start()].upper()
+        best_pos = -1
+        for k, nice in known_sectors.items():
+            pos = prefix.rfind(k)
+            if pos > best_pos:
+                best_pos = pos
+                current_sector = nice
+
+        raw_name = m.group(1).strip(" -|:\n\t")
+        # Strip trailing sector label glued to start of name
+        for k in known_sectors:
+            if raw_name.upper().startswith(k):
+                raw_name = raw_name[len(k):].strip(" -|:")
+        sym = m.group(2).upper().split(".")[0].strip()
+        isin = (m.group(3) or "").upper().strip()
+        if not re.match(r"^[A-Z0-9-]{2,8}$", sym) or sym in seen:
+            continue
+        seen.add(sym)
+        entries.append(
+            {
+                "symbol": sym,
+                "name": raw_name or sym,
+                "sector": current_sector,
+                "isin": isin,
+            }
+        )
+
+    # Also support HTML table rows: <tr><td>Company</td><td>ISIN</td><td>Symbol</td></tr>
+    for tr in re.finditer(r"<tr[^>]*>(.*?)</tr>", html_text, flags=re.S | re.I):
+        cells = [
+            _strip_tags(c).strip()
+            for c in re.findall(r"<td[^>]*>(.*?)</td>", tr.group(1), flags=re.S | re.I)
+        ]
+        if len(cells) < 2:
+            continue
+        isin_val = ""
+        sym_val = ""
+        name_val = ""
+        for c in cells:
+            cu = c.upper().strip()
+            if not isin_val and re.match(r"^[A-Z]{2}[A-Z0-9]{10}$", cu):
+                isin_val = cu
+            elif not sym_val and re.match(r"^[A-Z][A-Z0-9-]{1,7}$", cu) and cu == c.strip():
+                sym_val = cu
+            elif not name_val and len(c) >= 3:
+                name_val = c
+        if not sym_val or sym_val in seen:
+            continue
+        prefix = _strip_tags(html_text[max(0, tr.start() - 600): tr.start()]).upper()
+        sec = current_sector
+        best_pos = -1
+        for k, nice in known_sectors.items():
+            pos = prefix.rfind(k)
+            if pos > best_pos:
+                best_pos = pos
+                sec = nice
+        seen.add(sym_val)
+        entries.append(
+            {
+                "symbol": sym_val,
+                "name": name_val or sym_val,
+                "sector": sec,
+                "isin": isin_val,
+            }
+        )
+    return entries
+
